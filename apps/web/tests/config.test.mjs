@@ -16,11 +16,22 @@ async function config(env, window) {
   return webConfig();
 }
 
-test('standalone Web defaults to the preview API and an empty selector', async () => {
-  const expected = { endpoint: 'https://preview-screenroom.holdenitdown.net', user_id: '' };
+test('standalone Web defaults to the preview API and its shared selector', async () => {
+  const expected = { endpoint: 'https://preview-screenroom.holdenitdown.net', user_id: '2f0a7280-084b-55e6-7eb5-3fbec79a4075' };
   assert.deepEqual(await config({}, browser), expected);
   assert.deepEqual(await config({ VITE_SCREENROOM_API_ENDPOINT: '' }, browser), expected);
   assert.deepEqual(await config({}), expected);
+  assert.equal((await config({ VITE_SCREENROOM_USER_ID: '' }, browser)).user_id, '');
+  assert.equal((await config({ VITE_SCREENROOM_USER_ID: 'override' }, browser)).user_id, 'override');
+  assert.deepEqual(await config({ VITE_SCREENROOM_SAME_ORIGIN: '1' }, {
+    location: { origin: expected.endpoint }
+  }), expected);
+});
+
+test('custom origins do not inherit the shared preview selector', async () => {
+  for (const endpoint of ['http://127.0.0.1:50051', 'https://preview-screenroom.holdenitdown.net.example.org', 'https://preview-screenroom.holdenitdown.net:8443']) {
+    assert.deepEqual(await config({ VITE_SCREENROOM_API_ENDPOINT: endpoint }, browser), { endpoint, user_id: '' });
+  }
 });
 
 test('standalone Web uses the explicit build endpoint and selector', async () => {

@@ -103,6 +103,9 @@ Create one core `Client` with an explicit `ClientConfig`:
 
 The core sends a nonempty `user_id` as `x-screenroom-user-id` on RPCs.
 It selects an enabled local user; it is not authentication, a token, or a security boundary.
+While preview lacks sign-in, the apps use a shared preview user by default only at `https://preview-screenroom.holdenitdown.net`.
+An explicit selector, including an empty selector for anonymous use, takes priority. Web uses the runtime selector for deployed Web and the build selector for standalone Web.
+Preview downloads share the linked Jellyfin profile and watch progress. Before preview requires sign-in, remove the app default and enforce authentication for personal operations on the server so old downloads cannot use the selector alone.
 Construct another client when endpoint or user changes. Configuration remains immutable.
 The shared `Client` exposes catalog, common, user, and playback operations. It does not expose internal RPC bindings or backend SQLx dependencies.
 The bindings also expose the separate, explicit [operator capability](#operator-capability).

@@ -86,7 +86,7 @@ private object NearestVisibleFocus : BringIntoViewSpec {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPOINT, userId: String = "", settingsNamespace: String = "default", debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {}) {
+fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPOINT, userId: String? = null, settingsNamespace: String = "default", debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {}) {
     val configurationError = remember(endpoint, debug) { endpointError(endpoint, debug) }
     if (configurationError != null) {
         Column(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -97,7 +97,7 @@ fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPO
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val settingsStore = remember(context, settingsNamespace, settings) { settings ?: SettingsStore(context, settingsNamespace) }
-    val store = remember(endpoint, userId, settingsStore) { CoreStore(endpoint, userId, settingsStore) }
+    val store = remember(endpoint, userId, settingsStore) { CoreStore(endpoint, userSelector(endpoint, userId), settingsStore) }
     DisposableEffect(store) { onDispose { store.artworkRequests.close(); store.client.cancelAll(); store.client.close() } }
     key(store) { CompositionLocalProvider(LocalCore provides store) { CoreHomeScreen(television, registerBack) } }
 }

@@ -20,9 +20,22 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
             .expect("Tokio runtime")
     })
 }
+const PREVIEW_ENDPOINT: &str = "https://preview-screenroom.holdenitdown.net";
+const PREVIEW_USER_ID: &str = "2f0a7280-084b-55e6-7eb5-3fbec79a4075";
+
+fn user_selector(endpoint: &str, explicit: Option<String>) -> String {
+    explicit.unwrap_or_else(|| {
+        if endpoint == PREVIEW_ENDPOINT {
+            PREVIEW_USER_ID.into()
+        } else {
+            String::new()
+        }
+    })
+}
+
 pub fn client() -> Result<Arc<Client>, core::ClientError> {
-    let endpoint = std::env::var("SCREENROOM_API_ENDPOINT")
-        .unwrap_or_else(|_| "https://preview-screenroom.holdenitdown.net".into());
+    let endpoint =
+        std::env::var("SCREENROOM_API_ENDPOINT").unwrap_or_else(|_| PREVIEW_ENDPOINT.into());
     for alias in ["SCREENROOM_ENDPOINT", "SCREENROOM_E2E_API_ENDPOINT"] {
         if std::env::var(alias).is_ok_and(|value| value != endpoint) {
             return Err(core::ClientError::InvalidResponse {
@@ -31,10 +44,28 @@ pub fn client() -> Result<Arc<Client>, core::ClientError> {
         }
     }
     Client::new(ClientConfig {
+        user_id: user_selector(&endpoint, std::env::var("SCREENROOM_USER_ID").ok()),
         endpoint,
-        user_id: std::env::var("SCREENROOM_USER_ID").unwrap_or_default(),
         timeout_ms: 3000,
     })
+}
+
+#[test]
+fn preview_selector_only_defaults_on_preview() {
+    assert_eq!(user_selector(PREVIEW_ENDPOINT, None), PREVIEW_USER_ID);
+    assert_eq!(user_selector(PREVIEW_ENDPOINT, Some(String::new())), "");
+    assert_eq!(
+        user_selector(PREVIEW_ENDPOINT, Some("override".into())),
+        "override"
+    );
+    assert_eq!(user_selector("http://127.0.0.1:50051", None), "");
+    assert_eq!(
+        user_selector(
+            "https://preview-screenroom.holdenitdown.net.example.org",
+            None
+        ),
+        ""
+    );
 }
 fn invalid(reason: &str) -> core::ClientError {
     core::ClientError::InvalidResponse {

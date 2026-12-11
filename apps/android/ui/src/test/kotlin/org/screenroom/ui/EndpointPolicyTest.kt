@@ -2,9 +2,18 @@ package org.screenroom.ui
 
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class EndpointPolicyTest {
+    @Test fun previewSelectorDoesNotApplyToOtherOrigins() {
+        assertEquals("2f0a7280-084b-55e6-7eb5-3fbec79a4075", userSelector(DEFAULT_API_ENDPOINT, null))
+        assertEquals("override", userSelector(DEFAULT_API_ENDPOINT, "override"))
+        assertEquals("", userSelector(DEFAULT_API_ENDPOINT, ""))
+        assertEquals("", userSelector("https://preview-screenroom.holdenitdown.net.example.org", null))
+        assertEquals("", userSelector("https://preview-screenroom.holdenitdown.net:8443", null))
+    }
+
     @Test fun defaultEndpointIsAllowedInBothBuildTypes() {
         assertNull(endpointError(DEFAULT_API_ENDPOINT, true))
         assertNull(endpointError(DEFAULT_API_ENDPOINT, false))

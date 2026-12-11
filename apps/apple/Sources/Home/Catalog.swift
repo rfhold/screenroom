@@ -657,9 +657,11 @@ final class CatalogStore {
             return env[name] ?? fallback
         }
         do {
-            let endpoint = config("SCREENROOM_API_ENDPOINT", "https://preview-screenroom.holdenitdown.net")
+            let previewEndpoint = "https://preview-screenroom.holdenitdown.net"
+            let endpoint = config("SCREENROOM_API_ENDPOINT", previewEndpoint)
             try Self.validateEndpoint(endpoint)
-            let context = ClientConfig(endpoint: endpoint, userId: config("SCREENROOM_USER_ID", ""), timeoutMs: 5000)
+            let defaultUser = endpoint == previewEndpoint ? "2f0a7280-084b-55e6-7eb5-3fbec79a4075" : ""
+            let context = ClientConfig(endpoint: endpoint, userId: config("SCREENROOM_USER_ID", defaultUser), timeoutMs: 5000)
             let reads = try Client(config: context)
             // Core mutation settlement invalidates reads on its owning client.
             let profiles = try Client(config: context)

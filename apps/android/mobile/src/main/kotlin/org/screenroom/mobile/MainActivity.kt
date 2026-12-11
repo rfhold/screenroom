@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ScreenroomTheme {
                 BackHandler { if (!navigateBack()) finish() }
-                HomeScreen(endpoint = intent.getStringExtra("SCREENROOM_API_ENDPOINT") ?: DEFAULT_API_ENDPOINT, userId = intent.getStringExtra("SCREENROOM_USER_ID") ?: "", settingsNamespace = intent.getStringExtra("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?: "default", debug = BuildConfig.DEBUG, registerBack = { navigateBack = it })
+                HomeScreen(endpoint = intent.getStringExtra("SCREENROOM_API_ENDPOINT") ?: DEFAULT_API_ENDPOINT, userId = intent.getStringExtra("SCREENROOM_USER_ID"), settingsNamespace = intent.getStringExtra("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?: "default", debug = BuildConfig.DEBUG, registerBack = { navigateBack = it })
             }
         }
     }
