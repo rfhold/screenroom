@@ -23,6 +23,8 @@ case "$1:$2" in
         esac ;;
     build:macos|build:ios|build:tvos|check:macos|check:ios|check:tvos)
         exec bash packaging/apple.sh "$2" "$1" ;;
-    check:release) exec bash packaging/tests/release.sh ;;
+    check:release)
+        bash packaging/tests/release.sh
+        exec bash packaging/tests/publish-linux.sh ;;
     *) die "unknown command or target: $1 $2" ;;
 esac

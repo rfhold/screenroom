@@ -29,11 +29,20 @@ proto:
     buf lint
     PATH="$PWD/target/buf-tools/bin:$PATH" buf generate
 
-package target version build:
-    bash packaging/package.sh {{ quote(target) }} {{ quote(version) }} {{ quote(build) }}
+package distro:
+    ./packaging/package.sh {{ quote(distro) }}
 
-publish release_dir mode="":
-    bash packaging/publish.sh {{ quote(release_dir) }} {{ quote(mode) }}
+publish platform mode="":
+    #!/usr/bin/env bash
+    case {{ quote(platform) }}:{{ quote(mode) }} in
+        macos:) exec bash packaging/macos/package.sh --upload ;;
+        linux:) exec bash packaging/publish-linux.sh ;;
+        linux:--dry-run) exec bash packaging/publish-linux.sh --dry-run ;;
+        ios:|tvos:|android:|android-tv:) exec bash packaging/publish-archive.sh {{ quote(platform) }} ;;
+        ios:--dry-run|tvos:--dry-run|android:--dry-run|android-tv:--dry-run)
+            exec bash packaging/publish-archive.sh {{ quote(platform) }} --dry-run ;;
+        *) echo 'usage: just publish macos | just publish PLATFORM [--dry-run] (linux, ios, tvos, android, android-tv)' >&2; exit 1 ;;
+    esac
 
-publish-target release_dir target mode="":
-    bash packaging/publish.sh {{ quote(release_dir) }} {{ quote(mode) }} {{ quote(target) }}
+publish-archive mode="":
+    @bash packaging/publish-archive.sh archive {{ quote(mode) }}

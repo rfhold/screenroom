@@ -1,46 +1,49 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/common.sh"
-cd "$root"
-[[ $# == 3 ]] || die 'usage: just package TARGET VERSION BUILD'
-target=$1 version=$2 build=$3
-release_inputs "$version" "$build"
-artifact_metadata "$target" "$version" "$build"
-need git jq shasum
+umask 022
+unset FORGEJO_ACCESS_TOKEN token
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+cd -- "$root"
 
-if [[ ${SCREENROOM_PACKAGE_LOCAL:-0} == 1 ]]; then
-    commit=local
-    release_dir="$root/target/packages/local/v$version-$build"
-    if [[ $target == macos ]]; then signature=ad-hoc; fi
-else
-    [[ -z $(git status --porcelain --untracked-files=normal) ]] ||
-        die 'a publishable package needs a clean tree (SCREENROOM_PACKAGE_LOCAL=1 for a local check)'
-    commit=$(git rev-parse HEAD)
-    release_dir="$root/target/packages/v$version-$build"
-fi
-dest="$release_dir/$target"
-[[ ! -e $dest ]] || die "package already exists: $dest"
-mkdir -p "$release_dir"
-work=$(mktemp -d "$release_dir/.build-$target.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-
-case "$target" in
-    linux-*) bash packaging/linux.sh "$target" "$version" "$build" "$work" "$artifact" ;;
-    macos|ios|tvos) bash packaging/apple.sh "$target" package "$version" "$build" "$work" "$artifact" ;;
-    android|android-tv) bash packaging/android.sh "$target" "$version" "$build" "$work/$artifact" ;;
+usage='usage: just package arch|debian|macos|ios|tvos|android|android-tv'
+[[ $# == 1 ]] || die "$usage"
+format=$1
+case "$format" in
+    arch|debian) ;;
+    macos) exec bash packaging/macos/package.sh ;;
+    ios|tvos|android|android-tv)
+        need git cargo jq shasum
+        package_release "$format"
+        exit ;;
+    *) die "$usage" ;;
 esac
 
-file="$work/$artifact"
-[[ -s $file ]] || die "missing artifact: $artifact"
-if [[ $commit != local ]]; then
-    [[ -z $(git status --porcelain --untracked-files=normal) && $(git rev-parse HEAD) == "$commit" ]] ||
-        die 'source changed during the build'
-fi
-jq -n --arg app screenroom --arg target "$target" --arg architecture "$architecture" \
-    --arg version "$version" --argjson build "$build" --arg commit "$commit" \
-    --arg signature "$signature" --arg file "$artifact" \
-    --argjson size "$(size "$file")" --arg sha256 "$(sha256 "$file")" \
-    '{$app,$target,$architecture,$version,$build,$commit,$signature,$file,$size,$sha256}' >"$work/manifest.json"
-mkdir "$dest"
-mv -- "$file" "$work/manifest.json" "$dest/"
-printf '%s\n' "$dest"
+[[ $(uname -s) == Linux ]] || die 'packages must be built natively on Linux'
+machine=$(uname -m)
+case "$machine" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+    *) die "unsupported architecture: $machine; use x86_64 or aarch64" ;;
+esac
+triple="$machine-unknown-linux-gnu"
+
+[[ -r /etc/os-release ]] || die 'cannot identify the build distribution'
+source /etc/os-release
+case "$format" in
+    arch)
+        [[ $machine == x86_64 ]] || die 'Arch packages must be built on x86_64'
+        [[ ${ID:-} == arch && $EUID != 0 ]] || die 'use Arch Linux as an unprivileged user'
+        need makepkg bsdtar
+        target=linux-arch-amd64 ;;
+    debian)
+        [[ ${ID:-} == debian && ${VERSION_ID:-} == 13 ]] || die 'use Debian 13 (trixie)'
+        need dpkg dpkg-deb dpkg-shlibdeps
+        [[ $(dpkg --print-architecture) == "$arch" ]] || die "use Debian $arch"
+        target="linux-deb-$arch" ;;
+esac
+need git cargo rustc make jq shasum desktop-file-validate readelf
+[[ $(rustc -vV | sed -n 's/^host: //p') == "$triple" ]] ||
+    die "use a native Rust toolchain with host target $triple"
+
+source packaging/linux.sh
+package_release "$target"
