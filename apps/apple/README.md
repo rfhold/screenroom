@@ -66,21 +66,20 @@ Bounded in-memory restoration retains scroll targets and focus for 64 library/qu
 Entry-owned snapshots retain result prefixes, pagination tokens, continuation errors, and search context for up to 16 entries and 10,000 records.
 Back restores those snapshots before scroll and focus; refresh, profile changes, source changes, and new clients discard stale snapshots.
 
-The Jellyfin profile destination lists server-provided sources and profiles, the current mapping, Save, and Unlink.
+The Jellyfin profile destination lists server-provided sources and profiles, the current mapping, Save profile, and Unlink profile.
 After one write, the app invalidates reads and checks server state. Retry only reloads that state; it never repeats an ambiguous write.
 Unavailable linked profiles remain distinct from an unlinked selector. Confirmed or reconciled changes refresh Home reads.
 Continue Watching errors show a sanitized row message and Retry; other rows remain available.
 
 Search uses stable server library IDs and titles and waits 350 ms after query edits. Local settings supply selected types.
-Search capabilities supply available sources, types, methods, query length, and the semantic description.
-Protocol label mappings only format those capabilities; they do not add choices.
-All catalog, item-type, Text, Fuzzy, Semantic, and Title only
-controls live inside initially closed Settings. Query, Clear, and Settings remain outside.
-Provider choices intersect the installation source, library, types, and query; they do not establish a live provider connection.
-Semantic uses exact backend vector search. The interface displays explicit lexical degradation when semantic coverage or availability fails.
-At least one type and method stays selected.
-Title only disables Semantic; turning it off does not select Semantic again.
-The sidebar's Search titles action starts a fresh search, even from an existing search:
+The server specifies the catalog choices, media types, search methods, and maximum query length.
+Open **Settings** to change the catalog or media types. Search methods include **Keyword match**, **Similar spellings**, **Search by meaning**, and **Title only**.
+The search field and **Clear search** remain outside **Settings**.
+The catalog filter narrows the search without opening a live provider connection.
+If **Search by meaning** is unavailable, Search shows a notice and uses the other selected methods.
+Keep at least one media type selected. Keep **Keyword match** or **Similar spellings** selected.
+**Title only** disables **Search by meaning**. When you turn **Title only** off, **Search by meaning** stays unselected.
+The sidebar's Search action starts a fresh search, even from an existing search:
 it clears the query, restores All catalogs and all methods, turns Title only off, and closes Settings.
 Selected item types persist in local settings. Detail breadcrumbs and Back preserve the active
 query, catalog filter, item types, methods, title-only state, and library scope instead.

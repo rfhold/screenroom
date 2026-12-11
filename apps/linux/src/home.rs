@@ -24,7 +24,7 @@ pub struct App {
     pub generation: crate::paging::Generation,
     pub loading: Cell<bool>,
     pub error: RefCell<Option<String>>,
-    settings_warning: RefCell<Option<String>>,
+    settings_warning: RefCell<Option<SettingsWarning>>,
     settings_notice: gtk::Box,
     pub preferences: RefCell<screenroom_client_core::ClientSettings>,
     pub capabilities: RefCell<screenroom_client_core::SearchCapabilities>,
@@ -32,7 +32,7 @@ pub struct App {
     pub search_task: RefCell<Option<tokio::task::AbortHandle>>,
     load_task: RefCell<Option<tokio::task::AbortHandle>>,
     pub search_results: RefCell<gtk::glib::WeakRef<gtk::Box>>,
-    pub search_count: RefCell<gtk::glib::WeakRef<gtk::Label>>,
+    pub search_notice: RefCell<gtk::glib::WeakRef<gtk::Label>>,
     pub browse_paging: RefCell<crate::paging::Paging>,
     pub search_paging: RefCell<crate::paging::Paging>,
     pub browse_grid: RefCell<gtk::glib::WeakRef<gtk::FlowBox>>,
@@ -51,6 +51,12 @@ pub struct App {
     pub player: RefCell<Option<Rc<crate::playback::Player>>>,
     playback_error: RefCell<Option<String>>,
     playback_notice: gtk::Label,
+}
+
+enum SettingsWarning {
+    Read,
+    Invalid,
+    Save,
 }
 
 struct HistoryEntry {
@@ -85,7 +91,7 @@ pub fn view() -> gtk::Box {
         generation: crate::paging::Generation::default(),
         loading: Cell::new(true),
         error: RefCell::new(None),
-        settings_warning: RefCell::new(settings_warning),
+        settings_warning: RefCell::new(settings_warning.then_some(SettingsWarning::Read)),
         settings_notice: column(6),
         preferences: RefCell::new(preferences),
         capabilities: RefCell::default(),
@@ -93,7 +99,7 @@ pub fn view() -> gtk::Box {
         search_task: RefCell::default(),
         load_task: RefCell::default(),
         search_results: RefCell::new(gtk::glib::WeakRef::new()),
-        search_count: RefCell::default(),
+        search_notice: RefCell::default(),
         browse_paging: RefCell::default(),
         search_paging: RefCell::default(),
         browse_grid: RefCell::default(),
@@ -418,10 +424,8 @@ impl App {
                     let accepted = app.browse_paging.borrow_mut().accept(ids, snapshot.next);
                     drop(state);
                     if accepted.is_err() {
-                        app.error.replace(Some(
-                            "Catalog exceeded the item limit. Retry to read the server state."
-                                .into(),
-                        ));
+                        eprintln!("Catalog page exceeded the item limit");
+                        app.error.replace(Some(app.load_copy().1.into()));
                         app.render();
                         return;
                     }
@@ -437,15 +441,11 @@ impl App {
                 }
                 Ok(Err(error)) => {
                     eprintln!("Catalog read failed: {error}");
-                    app.error.replace(Some(
-                        "Catalog could not be loaded. Retry to read the server state.".into(),
-                    ));
+                    app.error.replace(Some(app.load_copy().1.into()));
                 }
                 Err(error) => {
                     eprintln!("Catalog task failed: {error}");
-                    app.error.replace(Some(
-                        "Catalog could not be loaded. Retry to read the server state.".into(),
-                    ));
+                    app.error.replace(Some(app.load_copy().1.into()));
                 }
             }
             app.render();
@@ -508,7 +508,6 @@ impl App {
     pub fn page_controls(self: &Rc<Self>, search: bool) -> gtk::Box {
         let controls = column(8);
         controls.append(&label("", "muted"));
-        controls.append(&label("", "muted"));
         controls.append(&self.button("Load more", move |app| {
             if search {
                 app.request_search_more();
@@ -538,17 +537,20 @@ impl App {
         } else {
             self.browse_paging.borrow()
         };
-        let Some(count) = controls.first_child().and_downcast::<gtk::Label>() else {
-            return;
-        };
-        let Some(status) = count.next_sibling().and_downcast::<gtk::Label>() else {
+        let Some(status) = controls.first_child().and_downcast::<gtk::Label>() else {
             return;
         };
         let Some(button) = status.next_sibling().and_downcast::<gtk::Button>() else {
             return;
         };
-        count.set_text(&format!("{} loaded", paging.ids.len()));
-        status.set_text(if paging.failed { "More items could not be loaded. Loaded items are still available." } else if paging.stopped { "Loading stopped because the server returned an invalid continuation or exceeded the page limit." } else { "" });
+        let status_copy = match (search, paging.failed, paging.stopped) {
+            (true, true, _) => "Couldn’t load more results.",
+            (false, true, _) => "Couldn’t load more titles.",
+            (true, _, true) => "No more results could be loaded. Try a narrower search.",
+            (false, _, true) => "No more titles could be loaded.",
+            _ => "",
+        };
+        status.set_text(status_copy);
         status.set_visible(paging.failed || paging.stopped);
         button.set_label(if paging.failed {
             "Retry loading more"
@@ -657,13 +659,17 @@ impl App {
                 return;
             }
             app.home_retry_task.borrow_mut().take();
-            if let Ok(Ok(rows)) = result {
-                app.home_dirty.set(false);
-                catalog::replace_home(&app.state.borrow().library.id(), rows);
-                let scroll = app.page.vadjustment().value();
-                app.render_page();
-                app.page.vadjustment().set_value(scroll);
-                app.request_artwork();
+            match result {
+                Ok(Ok(rows)) => {
+                    app.home_dirty.set(false);
+                    catalog::replace_home(&app.state.borrow().library.id(), rows);
+                    let scroll = app.page.vadjustment().value();
+                    app.render_page();
+                    app.page.vadjustment().set_value(scroll);
+                    app.request_artwork();
+                }
+                Ok(Err(error)) => eprintln!("Home retry failed: {error}"),
+                Err(error) => eprintln!("Home retry task failed: {error}"),
             }
         });
     }
@@ -693,7 +699,9 @@ impl App {
                 self.persist_preferences();
             }
             Err(error) => {
-                self.settings_warning.replace(Some(error.to_string()));
+                eprintln!("Invalid local settings: {error}");
+                self.settings_warning
+                    .replace(Some(SettingsWarning::Invalid));
                 self.render_settings_notice();
             }
         }
@@ -703,19 +711,34 @@ impl App {
             crate::settings::save(self.preferences.borrow().clone())
                 .err()
                 .map(|error| {
-                    format!(
-                        "Local settings not saved: {error}. Choices remain active in this session."
-                    )
+                    eprintln!("Local settings not saved: {error}");
+                    SettingsWarning::Save
                 }),
         );
         self.render_settings_notice();
     }
     fn render_settings_notice(self: &Rc<Self>) {
         clear(&self.settings_notice);
-        if let Some(warning) = self.settings_warning.borrow().as_deref() {
+        if let Some(warning) = self.settings_warning.borrow().as_ref() {
+            let (warning, action) = match warning {
+                SettingsWarning::Read => (
+                    "Couldn’t read saved settings. Screenroom is using its defaults.",
+                    Some("Save default settings"),
+                ),
+                SettingsWarning::Invalid => (
+                    "These settings aren’t available. Try a different selection.",
+                    None,
+                ),
+                SettingsWarning::Save => (
+                    "Couldn’t save settings. Your choices still apply until you close Screenroom.",
+                    Some("Retry saving settings"),
+                ),
+            };
             self.settings_notice.append(&label(warning, "muted"));
-            self.settings_notice
-                .append(&self.button("Retry saving settings", |app| app.persist_preferences()));
+            if let Some(action) = action {
+                self.settings_notice
+                    .append(&self.button(action, |app| app.persist_preferences()));
+            }
         }
     }
     pub fn button(
@@ -808,7 +831,7 @@ impl App {
                 Library::default(),
             ),
             (
-                "Search titles".to_owned(),
+                "Search".to_owned(),
                 "system-search-symbolic",
                 Screen::Search,
                 state.library.clone(),
@@ -867,6 +890,7 @@ impl App {
             button.add_css_class("nav-button");
             if state.screen == screen && (screen != Screen::Browse || state.library == library) {
                 button.add_css_class("selected");
+                button.update_property(&[gtk::accessible::Property::Description("Current page")]);
             }
             content.append(&button);
         }
@@ -888,6 +912,17 @@ impl App {
             self.ensure_profile();
         }
         self.sidebar.set_child(Some(&content));
+    }
+    fn load_copy(&self) -> (&'static str, &'static str) {
+        let state = self.state.borrow();
+        if state.detail.is_some() {
+            return ("Loading details…", "Couldn’t load title details.");
+        }
+        match state.screen {
+            Screen::Home => ("Loading Home…", "Couldn’t load Home."),
+            Screen::Browse => ("Loading titles…", "Couldn’t load titles."),
+            Screen::Search => ("Loading Search…", "Couldn’t open Search."),
+        }
     }
     pub fn render_page(self: &Rc<Self>) {
         let content = column(28);
@@ -915,11 +950,9 @@ impl App {
         content.append(&self.settings_notice);
         self.render_settings_notice();
         if self.loading.get() || self.error.borrow().is_some() {
-            if self.loading.get() && self.state.borrow().search_pending {
-                content.append(&label("Searching titles…", "muted"));
-            }
+            let (loading, _) = self.load_copy();
             content.append(&label(
-                self.error.borrow().as_deref().unwrap_or("Loading catalog…"),
+                self.error.borrow().as_deref().unwrap_or(loading),
                 "muted",
             ));
             if !self.loading.get() {
@@ -933,6 +966,8 @@ impl App {
         if let Some(id) = &state.detail {
             if let Some(index) = items.iter().position(|i| &i.id == id) {
                 content.append(&self.detail(index));
+            } else {
+                content.append(&label("This title is no longer available.", "muted"));
             }
         } else {
             match state.screen {
@@ -953,17 +988,21 @@ impl App {
                     }));
                     content.append(&heading);
                     if catalog::home_rows(&state.library.id()).is_empty() {
-                        content.append(&label("No titles are available on Home.", "muted"));
+                        content.append(&label("No titles on Home yet.", "muted"));
                     }
                     for (title, items) in catalog::home_rows(&state.library.id()) {
                         let section = column(16);
                         section.append(&label(&title, "row-heading"));
                         if items.is_empty() && catalog::home_error(&title).is_none() {
-                            section.append(&label("No titles in this row.", "muted"));
+                            section.append(&label("No titles yet.", "muted"));
                         }
                         if let Some(error) = catalog::home_error(&title) {
                             section.append(&label(&error, "muted"));
-                            section.append(&self.button("Retry row", |app| app.retry_home()));
+                            section.append(&self.button("Retry Home", |app| app.retry_home()));
+                        }
+                        if items.is_empty() {
+                            content.append(&section);
+                            continue;
                         }
                         let row = gtk::Box::new(gtk::Orientation::Horizontal, 28);
                         row.add_css_class("poster-row");
@@ -1022,7 +1061,7 @@ impl App {
                         .filter_map(|id| items.iter().position(|item| &item.id == id))
                         .collect::<Vec<_>>();
                     if indices.is_empty() {
-                        content.append(&label("No titles are available in this view.", "muted"));
+                        content.append(&label("No titles here.", "muted"));
                     }
                     let grid = self.grid(&indices);
                     self.browse_grid.replace(grid.downgrade());
@@ -1038,7 +1077,7 @@ impl App {
         let items = catalog::catalog();
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.add_css_class("breadcrumbs");
-        accessible_label(&line, "Breadcrumb");
+        accessible_label(&line, "Page navigation");
         line.append(&self.button("Home", |app| {
             app.navigate(Screen::Home, app.default_library())
         }));
@@ -1058,7 +1097,7 @@ impl App {
                     .iter()
                     .find(|i| &i.id == id)
                     .map(|i| i.title.as_str())
-                    .unwrap_or("");
+                    .unwrap_or("Titles");
                 line.append(&self.button(title, move |app| {
                     app.remember();
                     {
@@ -1073,7 +1112,12 @@ impl App {
         }
         if state.screen == Screen::Search || state.search_origin {
             line.append(&label("›", "muted"));
-            line.append(&self.button("Search", |app| {
+            let title = if state.search_origin {
+                "Back to search"
+            } else {
+                "Refresh search"
+            };
+            line.append(&self.button(title, |app| {
                 app.remember();
                 {
                     let mut state = app.state.borrow_mut();
@@ -1092,7 +1136,7 @@ impl App {
                     .iter()
                     .find(|i| &i.id == id)
                     .map(|i| i.title.as_str())
-                    .unwrap_or(""),
+                    .unwrap_or("Details"),
                 "muted",
             );
             current.set_wrap(false);
@@ -1171,8 +1215,10 @@ impl App {
         let meta = label(
             &if item.kind == Kind::Episode {
                 item.title.clone()
-            } else {
+            } else if item.year != 0 {
                 format!("{} · {}", item.year, item.kind.label())
+            } else {
+                item.kind.label().to_owned()
             },
             "card-meta",
         );
@@ -1226,6 +1272,7 @@ impl App {
         header.append(&desktop_poster);
         let text = column(16);
         text.set_hexpand(true);
+        text.append(&label(&item.title, "heading"));
         text.append(&label(
             &if item.year == 0 {
                 item.kind.label().to_owned()
@@ -1234,8 +1281,9 @@ impl App {
             },
             "muted",
         ));
-        text.append(&label(&item.title, "heading"));
-        text.append(&label(&item.meta, "muted"));
+        if !item.meta.is_empty() {
+            text.append(&label(&item.meta, "muted"));
+        }
         if item.kind == Kind::Episode && !catalog::text(&item.metadata, "date").is_empty() {
             text.append(&label(
                 &format!("Aired {}", catalog::text(&item.metadata, "date")),
@@ -1245,7 +1293,15 @@ impl App {
         let playback = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let id = item.id.clone();
         let title = item.title.clone();
-        playback.append(&self.button("Play", move |app| {
+        let play = if item
+            .progress
+            .is_some_and(|progress| (1..100).contains(&progress))
+        {
+            "Resume"
+        } else {
+            "Play"
+        };
+        playback.append(&self.button(play, move |app| {
             app.play_item(id.clone(), title.clone(), false)
         }));
         let id = item.id.clone();
@@ -1266,12 +1322,9 @@ impl App {
             .map(|reference| catalog::text(reference, "url"))
             .unwrap_or("");
         if !crate::presentation::safe_external_url(rating_url) {
-            row.append(&label(&format!("★ {score}"), "muted"));
+            row.append(&label(&score, "muted"));
         } else {
-            row.append(&gtk::LinkButton::with_label(
-                rating_url,
-                &format!("★ {score}"),
-            ));
+            row.append(&gtk::LinkButton::with_label(rating_url, &score));
         }
         for reference in item.metadata["providers"].as_array().into_iter().flatten() {
             let provider = catalog::text(reference, "provider");
@@ -1292,36 +1345,26 @@ impl App {
             }
         }
         let info = gtk::MenuButton::builder()
+            .label("Provider information")
             .tooltip_text("Provider information")
             .build();
-        let info_icon = gtk::DrawingArea::builder()
-            .content_width(20)
-            .content_height(20)
-            .build();
-        info_icon.set_draw_func(|_, cr, width, height| {
-            cr.set_source_rgb(0.75, 0.75, 0.75);
-            cr.set_line_width(1.5);
-            let (x, y) = (width as f64 / 2.0, height as f64 / 2.0);
-            cr.arc(x, y, 8.0, 0.0, std::f64::consts::TAU);
-            let _ = cr.stroke();
-            cr.arc(x, y - 4.0, 1.0, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
-            cr.move_to(x, y - 1.0);
-            cr.line_to(x, y + 5.0);
-            let _ = cr.stroke();
-        });
-        info.set_child(Some(&info_icon));
         accessible_label(&info, "Provider information");
         let popover = gtk::Popover::new();
-        let provider = label(
-            &format!(
-                "{}\nRelease date: {}\n{}",
-                rating_info,
-                catalog::text(&item.metadata, "date"),
-                catalog::provider_info(&item.metadata)
-            ),
-            "muted",
-        );
+        let date = catalog::text(&item.metadata, "date");
+        let provider_info = [
+            rating_info,
+            if date.is_empty() {
+                String::new()
+            } else {
+                format!("Release date: {date}")
+            },
+            catalog::provider_info(&item.metadata),
+        ]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        let provider = label(&provider_info, "muted");
         provider.set_max_width_chars(48);
         popover.set_child(Some(&provider));
         info.set_popover(Some(&popover));
@@ -1397,7 +1440,7 @@ impl App {
                     initials.add_css_class("portrait-placeholder");
                     accessible_label(
                         &initials,
-                        &format!("No portrait included for {}", catalog::text(person, "name")),
+                        &format!("No portrait for {}", catalog::text(person, "name")),
                     );
                     card.append(&initials);
                 }
@@ -1421,10 +1464,7 @@ impl App {
             }
             if line.first_child().is_none() {
                 people.append(&label(
-                    &format!(
-                        "No {} credits listed in this snapshot.",
-                        heading.to_lowercase()
-                    ),
+                    &format!("No {} credits listed.", heading.to_lowercase()),
                     "muted",
                 ));
             }

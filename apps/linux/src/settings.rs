@@ -27,18 +27,13 @@ pub fn path() -> Result<PathBuf, String> {
     }))
 }
 
-pub fn load() -> (ClientSettings, Option<String>) {
+pub fn load() -> (ClientSettings, bool) {
     let result = path().and_then(load_at);
     match result {
-        Ok(settings) => (settings, None),
+        Ok(settings) => (settings, false),
         Err(error) => {
             eprintln!("Local settings unavailable; using defaults: {error}");
-            (
-                default_settings(),
-                Some(
-                    "Local settings could not be read. Defaults are active in this session.".into(),
-                ),
-            )
+            (default_settings(), true)
         }
     }
 }

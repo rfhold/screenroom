@@ -38,9 +38,10 @@ test('cards render contextual headings, episode subtitles, accessible links, and
     if (seasonContext) assert.doesNotMatch(html, /class="series-name/);
     else assert.match(html, /class="series-name[^\"]*">Series: Subtitle<\/span>/);
     assert.match(html, /class="metadata[^\"]*">Actual episode title<\/span>/);
-    assert.match(html, new RegExp(`class="art-title[^\"]*">${heading}</span>`));
+    assert.match(html, new RegExp(`class="art-title[^\"]*" aria-hidden="true">${heading}</span>`));
     assert.match(html, /width: 42%/);
     assert.doesNotMatch(html, /S05E09/);
+    assert.doesNotMatch(html, /POSTER NOT INCLUDED/);
   }
   const missing = render({ item: { ...item, meta: '' }, href: '/episode' });
   assert.match(missing, /class="title[^\"]*">Episode<\/span>/);

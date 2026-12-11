@@ -50,12 +50,21 @@ test('exact explicit creation retry preserves UUID/body and never replays automa
   const state = setup({ async create_playback_session(body) { bodies.push(structuredClone(body)); throw { code: 'playback_uncertain' }; } });
   await state.player.create('movie', context, caps);
   assert.equal(bodies.length, 1);
+  assert.equal(state.player.canRetryCreate, true);
   await state.player.retryCreate();
   assert.deepEqual(bodies[0], bodies[1]);
   assert.deepEqual(bodies[0].scope, context);
   assert.equal(state.player.session, null);
   assert.match(state.player.status, /not confirmed/);
   state.player.exit();
+  assert.equal(state.player.canRetryCreate, false);
+});
+test('playback failures use actionable copy instead of exposing service codes', async () => {
+  const { player } = setup({ async create_playback_session() { throw { playback_code: 'profile_required', message: 'internal detail' }; } });
+  await player.create('movie', context, caps);
+  assert.match(player.status, /Link your Jellyfin profile/);
+  assert.doesNotMatch(player.status, /profile_required|internal detail/);
+  player.exit();
 });
 test('start once, serialized monotonic sequences allow backwards seek and heartbeat', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
@@ -130,6 +139,33 @@ test('transport uncertainty reads once and an explicit retry retains the exact U
   await state.player.update({ audio_track_id: id, subtitle_track_id: null, subtitles_off: false });
   assert.equal(bodies.length, 1);
   assert.equal(state.calls.filter(([kind]) => kind === 'get').length, 1);
+  await state.player.retryUpdate();
+  assert.deepEqual(bodies[0], bodies[1]);
+  state.player.exit(); await state.player.settled();
+});
+test('failed playback check directs viewers to the manual read before an exact retry', async () => {
+  const state = setup(), bodies = [];
+  const read = state.client.get_playback_session;
+  const update = state.client.update_playback_session;
+  let reads = 0;
+  state.client.get_playback_session = body => {
+    if (++reads === 1) throw new Error('Read unavailable');
+    return read(body);
+  };
+  state.client.update_playback_session = async body => {
+    bodies.push(structuredClone(body));
+    if (bodies.length === 1) throw { code: 'playback_uncertain' };
+    return update(body);
+  };
+  await state.player.create('movie', context, caps);
+  await state.player.update({ audio_track_id: id, subtitle_track_id: null, subtitles_off: false });
+  assert.match(state.player.status, /could not check playback status.*Playback settings.*Check playback status/);
+  assert.equal(state.player.canRetryTransport, false);
+  assert.equal(reads, 1);
+  await state.player.check();
+  assert.equal(reads, 2);
+  assert.equal(bodies.length, 1);
+  assert.equal(state.player.canRetryTransport, true);
   await state.player.retryUpdate();
   assert.deepEqual(bodies[0], bodies[1]);
   state.player.exit(); await state.player.settled();

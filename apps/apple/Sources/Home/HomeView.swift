@@ -34,11 +34,9 @@ struct HomeView: View {
     @State private var library = "all"
     @State private var path: [CatalogItem] = []
     @State private var query = ""
-    @State private var settled = ""
+    @State private var settled: CatalogNavigationKey?
     @State private var options = SearchOptions()
     @State private var settings = false
-    #if os(tvOS)
-    #endif
     @State private var status = ""
     @State private var searchOrigin = "Home"
     @State private var searchOriginPath: [CatalogItem] = []
@@ -89,15 +87,16 @@ struct HomeView: View {
         .tint(.white)
         .environment(catalog)
         .task(id: "\(catalog.scope.sourceId)|\(screen)|\(library)|\(path.last?.id ?? "")|\(refresh)|\(query)|\(options)|\(catalog.jellyfinProfile.revision)") {
-            let requested = query
+            let requested = viewKey
             let requestedRefresh = refresh
             let refreshing = requestedRefresh > completedRefresh
             if refreshing { status = "" }
-            let accepted = await catalog.visit(viewKey, options: options, forceBootstrap: refreshing)
+            if requested.screen == "Search" && requested.itemID.isEmpty { settled = nil }
+            let accepted = await catalog.visit(requested, options: options, forceBootstrap: refreshing)
             if accepted && screen == "Search" && path.isEmpty { settled = requested }
             if refreshing && !Task.isCancelled {
                 completedRefresh = requestedRefresh
-                status = catalog.error.isEmpty ? "Catalog refreshed from core." : "Refresh failed."
+                if catalog.error.isEmpty { status = "Catalog refreshed." }
             }
         }
         .onChange(of: catalog.capabilities) { _, capabilities in
@@ -172,7 +171,7 @@ struct HomeView: View {
             } catch {
                 if !Task.isCancelled && current == navigationGeneration {
                     failedOpen = item
-                    catalog.error = "Unable to open title: \(error.localizedDescription)"
+                    catalog.error = "Couldn’t open \(item.title)."
                 }
             }
         }
@@ -184,7 +183,7 @@ struct HomeView: View {
             searchOriginPath = path
         }
         query = ""
-        settled = ""
+        settled = nil
         settings = false
         options.source = "all"
         options.titleOnly = false
@@ -193,12 +192,13 @@ struct HomeView: View {
         go("Search")
     }
 
-    private func menuButton(_ title: String, _ icon: String, libraryID: String? = nil, action: @escaping () -> Void) -> some View {
-        let selected = (screen == "Home" && title == "Home") || (screen == "Search" && title == "Search titles") || (screen == "Jellyfin profile" && title == "Jellyfin profile") || (screen == "Library" && libraryID == library)
+    private func menuButton(_ title: String, _ icon: String, libraryID: String? = nil, testName: String? = nil, action: @escaping () -> Void) -> some View {
+        let selected = libraryID.map { screen == "Library" && library == $0 } ?? (screen == title)
+        let identifier = "menu.\(testName ?? title)"
         #if os(tvOS)
         return tvSidebarRow(title, icon, selected: selected, action: action)
             .accessibilityValue(selected ? "Selected" : "Not selected")
-            .accessibilityIdentifier("menu.\(title)")
+            .accessibilityIdentifier(identifier)
         #else
         return Button(action: action) {
             HStack(spacing: 12) {
@@ -212,14 +212,18 @@ struct HomeView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(title)
-        .accessibilityIdentifier("menu.\(title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+        #if os(macOS)
+        .help(title)
+        #endif
         #endif
     }
 
     private var navigationButtons: some View {
         Group {
             menuButton("Home", "house") { go("Home") }
-            menuButton("Search titles", "magnifyingglass") { startSearch() }
+            menuButton("Search", "magnifyingglass", testName: "Search titles") { startSearch() }
             menuButton("Jellyfin profile", "person.crop.circle") { go("Jellyfin profile") }
             if expanded { Text("Libraries").font(.caption).foregroundStyle(.secondary).padding(.top, 12) }
             ForEach(catalog.libraries, id: \.id) { value in
@@ -242,7 +246,7 @@ struct HomeView: View {
                         navigationButtons
                         if expanded {
                             Divider().padding(.vertical, 12)
-                             Button("Refresh") { reload() }.frame(minHeight: ScreenroomTheme.controlSize)
+                            Button("Refresh") { reload() }.frame(minHeight: ScreenroomTheme.controlSize)
                         }
                     }
                 }
@@ -260,16 +264,13 @@ struct HomeView: View {
     }
 
     #if os(tvOS)
-    private func tvSidebarRow(_ title: String, _ icon: String, selected: Bool = false, value: String? = nil, action: @escaping () -> Void) -> some View {
+    private func tvSidebarRow(_ title: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.system(size: 24, weight: .regular))
                     .frame(width: 28, height: 28)
                 if expanded {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title == "Search titles" ? "Search" : title).font(.system(size: 23, weight: .medium)).lineLimit(1)
-                        if let value { Text(value).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(1) }
-                    }
+                    Text(title).font(.system(size: 23, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 0)
                 }
             }
@@ -287,7 +288,7 @@ struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     menuButton("Home", "house") { go("Home") }
-                    menuButton("Search titles", "magnifyingglass") { startSearch() }
+                    menuButton("Search", "magnifyingglass", testName: "Search titles") { startSearch() }
                     menuButton("Jellyfin profile", "person.crop.circle") { go("Jellyfin profile") }
                     if expanded {
                         Text("Libraries").font(.system(size: 18, weight: .medium)).foregroundStyle(.secondary)
@@ -328,6 +329,9 @@ struct HomeView: View {
         #endif
         .accessibilityLabel(expanded ? "Collapse sidebar" : "Expand sidebar")
         .accessibilityIdentifier("sidebar.toggle")
+        #if os(macOS)
+        .help(expanded ? "Collapse sidebar" : "Expand sidebar")
+        #endif
     }
 
     private var viewKey: CatalogNavigationKey {
@@ -352,7 +356,7 @@ struct HomeView: View {
                         if let item = failedOpen { open(item) } else { reload() }
                     }.accessibilityIdentifier("core.retry")
                 }
-                if catalog.loading { ProgressView("Loading catalog…").accessibilityIdentifier("core.loading") }
+                if catalog.loading { ProgressView(loadingLabel).accessibilityIdentifier("core.loading") }
                 if !path.isEmpty {
                     breadcrumbs
                     if let item = catalog.detail, item.id == path.last?.id {
@@ -361,16 +365,17 @@ struct HomeView: View {
                 } else if screen == "Home" {
                     heading("Home")
                     Button("Browse libraries") { library = "all"; go("Library") }
-                    Text("Catalog membership, not playback availability.").font(.caption).foregroundStyle(.secondary)
+                    Text("Some titles in your libraries may not be available to play.").font(.caption).foregroundStyle(.secondary)
                     ForEach(Array(catalog.rows.enumerated()), id: \.offset) { index, row in
                         VStack(alignment: .leading, spacing: 14) {
                             Text(row.title).font(.title3.weight(.semibold)).accessibilityIdentifier("home.row.\(index)")
                             if let failure = row.readError {
                                 Text(homeRowError(failure.code)).font(.caption).foregroundStyle(.secondary)
-                                Button("Retry \(row.title)") { Task { await catalog.retryHomeRows() } }
+                                Button("Retry") { Task { await catalog.retryHomeRows() } }
+                                    .accessibilityLabel("Retry \(row.title)")
                             }
                             if row.items.isEmpty && row.readError == nil && !catalog.loading {
-                                Text("No titles in this row.").foregroundStyle(.secondary)
+                                Text("No titles to show.").foregroundStyle(.secondary)
                             }
                             ScrollViewReader { reader in
                                 ScrollView(.horizontal) {
@@ -387,16 +392,15 @@ struct HomeView: View {
                         }.id("home.row.\(index)")
                     }
                     if catalog.rows.isEmpty && !catalog.loading && catalog.error.isEmpty {
-                        Text("No home rows are available. Browse libraries or refresh the catalog.").foregroundStyle(.secondary)
+                        Text("Nothing to show on Home yet. Browse libraries or refresh to check again.").foregroundStyle(.secondary)
                     }
                 } else if screen == "Library" {
                     heading(catalog.libraryTitle(library))
-                    Text(loadedItemCount(catalog.items.count)).foregroundStyle(.secondary).accessibilityIdentifier("catalog.loadedCount")
                     grid(catalog.items, compact: compact)
                     if catalog.items.isEmpty && !catalog.loading && catalog.error.isEmpty {
-                        Text("No titles in this library.").foregroundStyle(.secondary)
+                        Text("No titles in this library.").foregroundStyle(.secondary).accessibilityIdentifier("catalog.empty")
                     }
-                    loadMore(search: false)
+                    loadMore(search: false, shown: (catalog.items.count, "title", "titles"))
                 } else if screen == "Search" {
                     search(compact: compact)
                 } else if screen == "Jellyfin profile" {
@@ -433,6 +437,16 @@ struct HomeView: View {
         Text(title).font(.largeTitle.weight(.semibold)).accessibilityAddTraits(.isHeader).accessibilityIdentifier("page.title")
     }
 
+    private var loadingLabel: String {
+        if !path.isEmpty { return "Loading title details…" }
+        return switch screen {
+        case "Home": "Loading Home…"
+        case "Library": "Loading library…"
+        case "Search": "Loading Search…"
+        default: "Loading libraries…"
+        }
+    }
+
     private var breadcrumbs: some View {
         ScrollView(.horizontal) {
             HStack {
@@ -455,7 +469,7 @@ struct HomeView: View {
                     .focused($navigationFocus, equals: "breadcrumb.root")
                     .accessibilityIdentifier("breadcrumb.root")
                 ForEach(Array(path.enumerated()), id: \.element.id) { index, item in
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                     Button(item.title) { setPath(Array(path.prefix(index + 1))) }
                         .buttonStyle(CompactNavigationStyle(focused: navigationFocus == item.id))
                         .focused($navigationFocus, equals: item.id)
@@ -484,7 +498,6 @@ struct HomeView: View {
         .id(item.id)
         .focused($navigationFocus, equals: "card.\(item.id)")
         .accessibilityLabel([labels.heading, labels.subtitle, item.playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", "))
-        .accessibilityValue(item.artwork == nil ? "Designed placeholder; poster not included" : catalog.loadedArtwork.contains(item.artwork!.url) ? "Core artwork ready" : "Artwork loading")
         .accessibilityIdentifier("card.\(item.id)")
     }
 
@@ -517,12 +530,16 @@ struct HomeView: View {
             }
             if catalog.detail?.id == item.id {
                 if item.kind == "Series" || item.kind == "Season" {
-                    Text(loadedItemCount(catalog.children.count)).foregroundStyle(.secondary).accessibilityIdentifier("catalog.loadedCount")
+                    Text(item.kind == "Series" ? "Seasons" : "Episodes").font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                     grid(catalog.children, compact: compact, parent: item)
                     if catalog.children.isEmpty && !catalog.loading && catalog.error.isEmpty {
-                        Text(item.kind == "Series" ? "No seasons are available." : "No episodes are available.").foregroundStyle(.secondary)
+                        Text(item.kind == "Series" ? "No seasons are available." : "No episodes are available.")
+                            .foregroundStyle(.secondary).accessibilityIdentifier("catalog.empty")
                     }
-                    loadMore(search: false)
+                    loadMore(search: false, shown: item.kind == "Series"
+                        ? (catalog.children.count, "season", "seasons")
+                        : (catalog.children.count, "episode", "episodes"))
                 }
                 PeopleView(title: "Cast", people: catalog.credits.filter { $0.department.lowercased() == "cast" })
                 PeopleView(title: "Crew", people: catalog.credits.filter { $0.department.lowercased() != "cast" })
@@ -532,9 +549,10 @@ struct HomeView: View {
 
     private func detailSummary(_ item: CatalogItem) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("\(item.kind) · \(String(item.year))").foregroundStyle(.secondary)
             heading(item.title)
-            Text(item.meta).foregroundStyle(.secondary)
+            Text(item.year > 0 ? "\(item.kind) · \(item.year)" : item.kind)
+                .foregroundStyle(.secondary).accessibilityIdentifier("detail.kind")
+            if !item.meta.isEmpty { Text(item.meta).foregroundStyle(.secondary) }
             if item.kind == "Movie" || item.kind == "Episode" {
                 Button("Play", systemImage: "play.fill") {
                     guard let client = catalog.client else { return }
@@ -550,7 +568,7 @@ struct HomeView: View {
                 if item.kind == "Episode" { Text("Aired \(record.date)").font(.caption).foregroundStyle(.secondary) }
                 ProviderRow(record: record)
             }
-            Text(item.overview).fixedSize(horizontal: false, vertical: true)
+            if !item.overview.isEmpty { Text(item.overview).fixedSize(horizontal: false, vertical: true) }
         }
     }
 
@@ -560,13 +578,20 @@ struct HomeView: View {
         }.buttonStyle(.borderless).disabled(disabled).accessibilityValue(selected ? "Selected" : "Not selected")
     }
 
-    private func loadMore(search: Bool) -> some View {
+    private func loadMore(search: Bool, shown: (count: Int, singular: String, plural: String)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !catalog.pageError.isEmpty { Text(catalog.pageError).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("catalog.pageError") }
             if !(search ? catalog.searchPage.token : catalog.itemPage.token).isEmpty {
-                Button(catalog.pageError.isEmpty ? "Load more" : "Retry loading more") { Task { await catalog.loadMore(search: search) } }
+                if let shown, shown.count > 0 {
+                    Text("\(shown.count) \(shown.count == 1 ? shown.singular : shown.plural) shown")
+                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("catalog.loadedCount")
+                }
+                if !catalog.pageError.isEmpty {
+                    Text(catalog.pageError).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("catalog.pageError")
+                }
+                Button(catalog.pageError.isEmpty ? "Load more" : "Retry") { Task { await catalog.loadMore(search: search) } }
                     .frame(minHeight: ScreenroomTheme.controlSize)
                     .disabled(catalog.pageLoading)
+                    .accessibilityLabel(catalog.pageError.isEmpty ? "Load more" : "Retry loading more")
                     .accessibilityIdentifier("catalog.loadMore")
             }
             if catalog.pageLoading { ProgressView("Loading more…") }
@@ -584,55 +609,92 @@ struct HomeView: View {
                 .padding(14).background(ScreenroomTheme.sidebar, in: RoundedRectangle(cornerRadius: 8))
                 .onChange(of: query) { _, value in
                     if let limit = catalog.capabilities?.maximumQueryLength, value.count > limit { query = String(value.prefix(Int(limit))) }
-                    if value.isEmpty { settled = "" }
+                    if value.isEmpty { settled = nil }
                 }
-            if !query.isEmpty { Button("Clear query") { query = ""; settled = "" } }
-             Button("Settings", systemImage: "slider.horizontal.3") { settings.toggle() }
-                .frame(minHeight: ScreenroomTheme.controlSize).accessibilityIdentifier("search.options")
-            if settings {
-                 VStack(alignment: .leading, spacing: 12) {
-                     Text("Catalog").font(.headline)
-                     HStack {
-                          ForEach(catalog.capabilities?.sources ?? [], id: \.self) { source in
-                               selection(choiceLabel(source), selected: options.source == source) { options.source = source; saveSettings() }
-                                  .accessibilityIdentifier("search.source.\(choiceLabel(source))")
-                         }
-                     }
-                     Text("Catalog membership, not playback availability.").font(.caption).foregroundStyle(.secondary)
-                     Text("Media types").font(.headline)
-                     ViewThatFits(in: .horizontal) {
-                         HStack { typeChoices }
-                         VStack(alignment: .leading) { typeChoices }
-                     }
-                    Text("Search methods").font(.headline)
-                    Text("Keep at least one method selected.").font(.caption).foregroundStyle(.secondary)
-                     if catalog.capabilities?.methods.contains("title_only") == true { selection("Title only", selected: options.titleOnly) {
-                        options.titleOnly.toggle()
-                         if options.titleOnly {
-                             options.methods.remove("semantic")
-                             if options.methods.isEmpty, let method = catalog.capabilities?.methods.first(where: { $0 != "semantic" && $0 != "title_only" }) { options.methods.insert(method) }
-                         }
-                         saveSettings()
-                     } }
-                     ForEach(catalog.capabilities?.methods.filter { $0 != "title_only" } ?? [], id: \.self) { method in
-                          selection(choiceLabel(method), selected: options.methods.contains(method), disabled: (method == "semantic" && options.titleOnly) || (options.methods.contains(method) && (options.methods.count == 1 || (["text", "fuzzy"].contains(method) && options.methods.intersection(["text", "fuzzy"]).count == 1)))) {
-                             if options.methods.contains(method) { options.methods.remove(method) } else { options.methods.insert(method) }
-                             saveSettings()
-                         }.accessibilityIdentifier("search.method.\(choiceLabel(method))")
-                    }
-                     if let description = catalog.capabilities?.semanticDescription { Text(description).font(.caption).foregroundStyle(.secondary) }
-                }.padding(20).background(ScreenroomTheme.sidebar, in: RoundedRectangle(cornerRadius: 12))
+            if !query.isEmpty {
+                Button("Clear search") { query = ""; settled = nil }.accessibilityIdentifier("search.clear")
             }
-             let results = catalog.results
-             if !catalog.searchDegradation.isEmpty { Text(catalog.searchDegradation).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("search.degradation") }
-             if let effective = catalog.effectiveSearchMethods, !query.isEmpty, query == settled {
-                 Text("Effective methods: \([(effective.text, "Text"), (effective.fuzzy, "Fuzzy"), (effective.semantic, "Semantic")].filter { $0.0 }.map { $0.1 }.joined(separator: ", "))")
-                     .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("search.effectiveMethods")
-             }
-              Text(query.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter a title to search \(catalog.libraryTitle(library))." : query != settled ? "Searching titles…" : results.isEmpty ? "No matches in \(catalog.libraryTitle(library)). Try another search." : "\(results.count) \(results.count == 1 ? "result" : "results") in \(catalog.libraryTitle(library))")
-                .foregroundStyle(.secondary).accessibilityIdentifier("search.status")
-            if !query.isEmpty && query == settled { grid(results, compact: compact); loadMore(search: true) }
+            Button(settings ? "Hide settings" : "Settings") { settings.toggle() }
+                .frame(minHeight: ScreenroomTheme.controlSize)
+                .accessibilityLabel(settings ? "Hide search settings" : "Show search settings")
+                .accessibilityIdentifier("search.options")
+            if settings { searchSettings }
+            searchResults(compact: compact)
         }
+    }
+
+    private var searchSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            Text("Catalog").font(.headline).accessibilityAddTraits(.isHeader)
+            HStack {
+                ForEach(catalog.capabilities?.sources ?? [], id: \.self) { source in
+                    selection(choiceLabel(source), selected: options.source == source) { options.source = source; saveSettings() }
+                        .accessibilityIdentifier("search.source.\(choiceLabel(source))")
+                }
+            }
+            Text("This filter changes where you search, not whether a title can play.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Media types").font(.headline).accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack { typeChoices }
+                VStack(alignment: .leading) { typeChoices }
+            }
+            Text("Search methods").font(.headline).accessibilityAddTraits(.isHeader)
+            if let methods = catalog.capabilities?.methods, methods.contains("text") && methods.contains("fuzzy") {
+                Text("Keep Keyword match or Similar spellings selected.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if catalog.capabilities?.methods.contains("title_only") == true {
+                selection("Title only", selected: options.titleOnly) {
+                    options.titleOnly.toggle()
+                    if options.titleOnly {
+                        options.methods.remove("semantic")
+                        if options.methods.isEmpty, let method = catalog.capabilities?.methods.first(where: { $0 != "semantic" && $0 != "title_only" }) {
+                            options.methods.insert(method)
+                        }
+                    }
+                    saveSettings()
+                }
+            }
+            ForEach(catalog.capabilities?.methods.filter { $0 != "title_only" } ?? [], id: \.self) { method in
+                selection(searchMethodLabel(method), selected: options.methods.contains(method), disabled: (method == "semantic" && options.titleOnly) || (options.methods.contains(method) && (options.methods.count == 1 || (["text", "fuzzy"].contains(method) && options.methods.intersection(["text", "fuzzy"]).count == 1)))) {
+                    if options.methods.contains(method) { options.methods.remove(method) } else { options.methods.insert(method) }
+                    saveSettings()
+                }.accessibilityIdentifier("search.method.\(choiceLabel(method))")
+            }
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func searchResults(compact: Bool) -> some View {
+        let scope = catalog.libraryTitle(library)
+        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            searchStatus("Enter a title to search \(scope).")
+        } else if catalog.error.isEmpty || failedOpen != nil {
+            if settled != viewKey || catalog.loading {
+                if !catalog.loading {
+                    ProgressView("Searching titles…").accessibilityIdentifier("search.status")
+                }
+            } else {
+                if !catalog.searchDegradation.isEmpty {
+                    Text("Search by meaning is unavailable. Other search methods still work.")
+                        .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("search.degradation")
+                }
+                if catalog.results.isEmpty {
+                    searchStatus("No matches in \(scope). Try a different search.")
+                } else {
+                    searchStatus("Results in \(scope)")
+                    grid(catalog.results, compact: compact)
+                }
+                loadMore(search: true)
+            }
+        }
+    }
+
+    private func searchStatus(_ text: String) -> some View {
+        Text(text).foregroundStyle(.secondary).accessibilityIdentifier("search.status")
     }
 
     private var typeChoices: some View {
@@ -646,51 +708,42 @@ struct HomeView: View {
 }
 
 struct PosterView: View {
+    @Environment(CatalogStore.self) private var catalog
     let item: CatalogItem
     var seasonContext = false
 
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
-             ZStack(alignment: .topLeading) {
-                if item.artwork == nil {
-                LinearGradient(colors: [Color(hex: item.ink), Color(hex: item.light).opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                Circle().stroke(Color(hex: item.light).opacity(0.6), lineWidth: 1)
-                    .frame(width: width * 0.85, height: width * 0.85).offset(x: width * 0.28, y: geometry.size.height * 0.14)
-                RoundedRectangle(cornerRadius: width * 0.4)
-                    .fill(LinearGradient(colors: [.black.opacity(0.15), Color(hex: item.light)], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: width * 1.7, height: geometry.size.height).rotationEffect(.degrees(-32)).opacity(0.45)
-                    .offset(x: -width * 0.2, y: geometry.size.height * 0.48)
-                 Text(item.labels(seasonContext: seasonContext).heading)
-                    .font(.system(size: width * 0.155, design: .serif)).lineLimit(3).minimumScaleFactor(0.6).foregroundStyle(Color(hex: "fff5e5"))
-                    .frame(width: width * 0.78, alignment: .leading).offset(x: width * 0.12, y: geometry.size.height * 0.42)
-                  Text("POSTER NOT INCLUDED")
-                    .font(.system(size: max(6, width * 0.038))).tracking(2).foregroundStyle(.white.opacity(0.6))
-                     .offset(x: width * 0.12, y: geometry.size.height - 24)
+            ZStack {
+                ScreenroomTheme.sidebar
+                if let art = item.artwork {
+                    CoreImage(url: art.url).scaledToFill().frame(width: width, height: geometry.size.height).clipped()
+                } else {
+                    Text("No poster").font(.caption).foregroundStyle(.secondary)
                 }
-                 if let art = item.artwork {
-                      CoreImage(url: art.url).scaledToFill().frame(width: width, height: geometry.size.height).clipped()
-                 }
-                 if let progress = item.progress {
+                if let progress = item.progress {
                     VStack { Spacer(); ZStack(alignment: .leading) {
                         Rectangle().fill(.white.opacity(0.2))
                         Rectangle().fill(.white.opacity(0.9)).frame(width: width * progress / 100)
                     }.frame(height: 4) }
                 }
             }
-            .frame(width: width, height: geometry.size.height, alignment: .topLeading)
+            .frame(width: width, height: geometry.size.height)
             .overlay(alignment: .topTrailing) {
                 if item.watched {
                     Image(systemName: "checkmark")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(hex: "e3f4e9"))
+                        .foregroundStyle(.white)
                         .frame(width: 26, height: 26)
-                        .background(Color(hex: "16251f").opacity(0.93), in: Circle())
+                        .background(.black.opacity(0.85), in: Circle())
                         .padding(8).accessibilityHidden(true)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10))
-        }.accessibilityElement(children: .ignore)
-            .accessibilityLabel([item.labels(seasonContext: seasonContext).heading, item.kind == "Episode" ? item.title : "", "Poster", item.playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", "))
+        }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([item.labels(seasonContext: seasonContext).heading, item.kind == "Episode" ? item.title : "", item.artwork == nil ? "No poster" : "Poster", item.playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityValue(item.artwork.map { catalog.failedArtwork.contains($0.url) ? "Artwork unavailable" : "" } ?? "")
     }
 }

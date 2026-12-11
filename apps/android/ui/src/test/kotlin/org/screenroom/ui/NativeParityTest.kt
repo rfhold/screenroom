@@ -29,8 +29,8 @@ class NativeParityTest {
     }
 
     @Test fun rowErrorNeverIncludesPrivateServerText() {
-        assertTrue(progressError("progress_unavailable").startsWith("Continue Watching is unavailable."))
-        assertEquals("This row could not be loaded. Other catalog rows remain available.", progressError("private-id"))
+        assertEquals("Could not load your watch progress from Jellyfin.", progressError("progress_unavailable"))
+        assertEquals("Could not load this row.", progressError("private-id"))
     }
 
     @Test fun incrementalPagesDisplayFirstHundredThenAppendInApiOrderAndRetainRetryToken() = runBlocking {

@@ -8,7 +8,7 @@ class CatalogPresentationTest {
     @Test fun providerIdentityStatusAndLinkAreNotInvented() {
         val rating = Rating("archive", 4.5, 5.0, null, "date")
         assertEquals(ProviderPresentation("Archive · 4.5/5", "https://archive.example/item"), ProviderReference("Archive", "Available", "https://archive.example/item").presentation(rating, "4.5/5"))
-        assertEquals(ProviderPresentation("Library: Ready", null), ProviderReference("Library", "Ready", "").presentation(rating, "4.5/5"))
+        assertEquals(ProviderPresentation("Library", null), ProviderReference("Library", "Ready", "").presentation(rating, "4.5/5"))
         assertEquals(ProviderPresentation("Provider · 4.5/5", "https://example.com"), ProviderReference("Provider", "Listed", "https://example.com").presentation(rating.copy(provider = "provider"), "4.5/5"))
         assertNull(ProviderReference("Other", "Linked", "javascript:alert(1)").presentation(null, "—").url)
     }
@@ -17,12 +17,6 @@ class CatalogPresentationTest {
         assertEquals("collection-9", libraries.resolveLibrary("")!!.id)
         assertEquals("Archive", libraries.resolveLibrary("shelf-2")!!.title)
         assertNull(emptyList<MediaLibrary>().resolveLibrary("movies"))
-    }
-
-    @Test fun colorsUseServerPaletteAndNeutralFallbackOnly() {
-        assertEquals(0xff123abc, presentationColor("#123abc", 0xff202020))
-        assertEquals(0xff202020, presentationColor(null, 0xff202020))
-        assertEquals(0xff555555, presentationColor("not-a-color", 0xff555555))
     }
 
     @Test fun capabilitiesLimitAvailableDefaults() {
@@ -67,8 +61,7 @@ class CatalogPresentationTest {
         assertNotEquals(title.rights!!.attribution, title.artwork!!.creator)
         assertNotEquals(title.rights!!.licenseUrl, title.artwork!!.licenseUrl)
         assertEquals("https://archive.example/poster-source", title.artwork!!.source)
-        assertEquals(0xff123abc, title.ink)
-        assertEquals(0xffabcdef, title.light)
+        assertEquals(listOf("#123abc", "#abcdef"), title.record.colors)
         assertEquals(rating, title.record.rating)
         assertEquals(runtime, title.record.runtime)
         assertEquals(listOf(provider), title.record.providerReferences)
@@ -86,9 +79,15 @@ class CatalogPresentationTest {
         assertEquals("jellyfin", caps.allowedSource("jellyfin"))
         assertEquals("jellyfin", caps.copy(sources = listOf("jellyfin")).allowedSource("all"))
         assertEquals("", caps.copy(sources = emptyList()).allowedSource("tmdb"))
+    }
+
+    @Test fun sourceDisclosureUsesReadableKnownStatusesWithoutRawCodes() {
         for (provider in listOf("Imdb", "Tmdb")) {
-            assertEquals(ProviderPresentation("$provider: Identifier supplied by Jellyfin", "https://example.test/item"),
+            assertEquals(ProviderPresentation(provider, "https://example.test/item"),
                 ProviderReference(provider, "source_supplied", "https://example.test/item").presentation(null, "—"))
         }
+        assertEquals("Listing supplied by Jellyfin", providerStatus("source_supplied"))
+        assertEquals("Listing unavailable", providerStatus("unavailable"))
+        assertNull(providerStatus("private_server_state"))
     }
 }

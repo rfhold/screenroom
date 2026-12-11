@@ -10,15 +10,16 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 ## Interface
 
 - Home contains server-defined poster rows; mapped local users receive actual provider progress or explicit read errors.
-- Row failures show a sanitized message and Retry row; other rows remain usable.
-- The expanded sidebar offers server-saved Jellyfin profile choices, current state, Save and Unlink. These controls do not provide sign-in or credentials.
-- An uncertain profile change requires a server read. Retry never repeats a write; confirmed or reconciled changes refresh Home.
+- If a Home row fails, **Retry Home** reloads all Home rows. The other rows stay usable.
+- The expanded sidebar shows the current Jellyfin profile and offers Link profile and Unlink profile. These controls do not sign you in.
+- If the profile list fails to load, choose **Retry loading profiles**.
+- If Screenroom cannot confirm a change, **Check linked profile** reads the current link without a new write. Confirmed or reconciled changes refresh Home.
 - Profile tasks end when the panel departs. Later reads reconcile uncertain writes; profile reads never invalidate the catalog client's requests.
 - The sidebar expands within the layout and stays available across Home, libraries, search, and details.
 - Libraries contain responsive poster grids; series open seasons, and seasons open episodes.
 - Title details place a 200×300 poster beside the summary, provider row and synopsis, followed by full-width Cast and Crew sections.
 - Below 640 logical content pixels, the header stacks with a 160×240 poster.
-- Movie and Episode details expose Play and Play from beginning. Play requests the current personal resume position from the gateway.
+- Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Play from beginning** starts at zero.
 - General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
 - People use adaptive grids with 140×140 portraits or honest placeholders, wrapping names and roles, and labels identifying character stills.
 - The provider row uses server identities, statuses, URLs, rating provider and scale. Its native disclosure shows vote counts, snapshot dates, and provider references; unknown votes, zero votes, and absent ratings remain distinct.
@@ -121,7 +122,7 @@ The core uses a three-second request timeout.
 `src/backend.rs` loads core metadata pages and decodes artwork.
 Library IDs, titles, order, Home rows and membership come from server responses, not local media-kind filters. Navigation retains stable library and item IDs across reordered records.
 Library IDs are opaque; literal `movies` and `tv` values imply no special behavior.
-Library, child and search grids publish the first 100 results, then offer Load more and a loaded count.
+Library, child and search grids show the first 100 results, then offer Load more when more results are available.
 Append preserves API order and stable IDs. A continuation failure retains visible entries and its token for Retry.
 Context changes cancel obsolete requests. Repeated tokens, page limits and operation deadlines bound further reads.
 Metadata choices and credits still consume their continuations before display.

@@ -37,10 +37,6 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
     var viewport = "unknown"
     fun exists(matcher: SemanticsMatcher) = onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
     fun text(value: String) = exists(hasText(value, substring = true))
-    fun visibleTexts() = onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()
-        .flatMap { root -> fun walk(node: androidx.compose.ui.semantics.SemanticsNode): List<String> =
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.children.flatMap { walk(it) }
-            walk(root) }.distinct()
     fun row(key: String, status: String, observation: String, reason: String? = null, label: String = key.replace('-', ' ')) {
         check(recorded.add(key))
         val state = JSONObject().put("id", key).put("label", label).put("status", status)
@@ -72,16 +68,20 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
     fun reveal() { if (exists(hasContentDescription("Show playback controls"))) click(hasContentDescription("Show playback controls")) }
     fun settings() {
         reveal()
-        click(hasContentDescription("Playback settings and recovery") or hasContentDescription("Audio, subtitles, settings and recovery"))
+        click(hasContentDescription("Playback settings") or hasContentDescription("Playback settings, audio and subtitles"))
     }
-    fun errorVisible() = text("Media could not be played.")
+    val mediaError = "Could not play this video."
+    val pauseReady = hasContentDescription("Pause") and isEnabled()
+    fun errorVisible() = text(mediaError)
+    fun progressVisible() = exists(hasTestTag("playback-progress"))
+    fun stopObserved() = exists(hasText("Stop playback") and isNotEnabled()) && text("Playback stopped")
     fun selectionEvidence(node: SemanticsNodeInteraction) = trackSelectionEvidence(
         selected = node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected) == true,
         controlsEnabled = node.isEnabled() && onNodeWithContentDescription("Playback position").isEnabled(),
         preparing = text("Preparing playback…"),
-        loading = text("Loading media…"),
+        loading = progressVisible(),
         mediaError = errorVisible(),
-        transportUnconfirmed = text("Transport change is unconfirmed."),
+        transportUnconfirmed = text("Could not confirm the playback change."),
     )
     fun searchCard(item: Item) = ShowcaseSearchCard(item.id, item.title, item.year.toString(),
         showcaseCardDescription(item.title, item.kind, item.subtitle, item.watched == true, item.progressPercent?.toInt()))
@@ -97,7 +97,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
             val stop = onNodeWithText("Stop playback")
             if (stop.isEnabled()) {
                 stop.performScrollTo().performClick()
-                waitUntil(15_000) { visibleTexts().any { it.contains("stopped", true) || it.contains("cleanup", true) } }
+                waitUntil(15_000) { stopObserved() }
                 focusedCleanup = "stop-observed-provider-unconfirmed"
             } else focusedCleanup = "stop-disabled-provider-unconfirmed"
         } finally {
@@ -172,13 +172,13 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
         }
         searchStage = "search-navigation"
         if (exists(navigationButton("Expand sidebar", "sidebar"))) clickNavigation("Expand sidebar", "sidebar")
-        clickNavigation("Search titles", "sidebar")
+        clickNavigation("Search", "sidebar")
         clickNavigation("Search settings", "content")
         setSearchOption("Title only", true)
         // The Text label depends on the actual settled Title only state.
         onNode(hasContentDescription("Title only") and isToggleable() and checkboxRole and searchContent).assertIsOn()
         for ((label, enabled) in listOf("Movies" to true, "Shows" to true, "Episodes" to false,
-            "Text (titles only)" to true, "Fuzzy titles" to true)) {
+            "Text (titles only)" to true, "Match similar titles" to true)) {
             setSearchOption(label, enabled)
         }
         setSearchOption("All", true)
@@ -186,14 +186,26 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
         searchStage = "exact-card-query"
         onAllNodesWithTag("search-query").assertCountEquals(1)
         onNodeWithTag("search-query").performTextReplacement(title)
-        val cardMatcher = hasTestTag(selectedCard.selector) and hasClickAction() and hasAnyAncestor(hasTestTag("content"))
+        val inResults = hasAnyAncestor(hasTestTag("search-results"))
+        val cardMatcher = hasTestTag(selectedCard.selector) and hasClickAction() and inResults
+        val nextPage = navigationButton("Load more", "search-results") and isEnabled()
+        val emptyResults = hasText("No matches in ", substring = true) and inResults
+        val failedResults = (hasText("Could not load results.") or hasText("Could not load more results.")) and inResults
+        val resultCard = SemanticsMatcher("catalog result card") {
+            it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("screenroom_item_") == true
+        } and hasClickAction() and inResults
+        val busyResults = (hasText("Searching titles…") or hasText("Loading more results…")) and inResults
         var uiPages = 0
         while (true) {
             check(uiPages++ < 16) { "Explicit UI card not found within sixteen search pages" }
-            waitUntil(15_000) { exists(hasTestTag("search-effective-methods")) && !text("Searching titles…") && !text("Loading items…") }
+            waitUntil(15_000) {
+                exists(cardMatcher or nextPage or emptyResults or failedResults) ||
+                    (exists(resultCard) && !exists(busyResults))
+            }
+            check(!exists(failedResults)) { "Search results could not be loaded in the UI" }
             if (exists(cardMatcher)) break
-            check(exists(navigationButton("Load more", "content"))) { "Explicit search result is missing from actual UI cards" }
-            clickNavigation("Load more", "content")
+            check(exists(nextPage)) { "Explicit search result is missing from actual UI cards" }
+            clickNavigation("Load more", "search-results")
         }
         onAllNodes(cardMatcher).assertCountEquals(1)
         val card = onNode(cardMatcher)
@@ -219,9 +231,9 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
         runOnIdle { activity.window.decorView.windowInsetsController?.hide(android.view.WindowInsets.Type.ime()) }
         click(hasText("Play") or hasText("Resume"))
         started = true
-        waitUntil(30_000) { text("Preparing playback…") || exists(hasContentDescription("Pause")) || errorVisible() }
-        if (!playbackOnly && (text("Preparing playback…") || text("Loading media…"))) row("loading", "captured", "Visible playback loading indicator")
-        waitUntil(45_000) { errorVisible() || (!text("Preparing playback…") && !text("Loading media…") && exists(hasContentDescription("Pause"))) }
+        waitUntil(30_000) { progressVisible() || exists(pauseReady) || errorVisible() }
+        if (!playbackOnly && progressVisible()) row("loading", "captured", "Visible playback loading indicator")
+        waitUntil(45_000) { errorVisible() || (exists(pauseReady) && !progressVisible()) }
         blocked = errorVisible()
         if (playbackOnly) {
             check(!blocked) { "Natural media error visible; no retry attempted" }
@@ -287,7 +299,8 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
                         node.config.contains(SemanticsProperties.Heading)
                     )) return@mapNotNull null
                 val name = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text } ?: return@mapNotNull null
-                if (name in listOf("Close menu", "Off", "Check session state", "Stop playback") || name.startsWith("State:")) null
+                if (name in listOf("Close menu", "Off", "Check playback status", "Retry playback", "Retry playback change",
+                        "Try compatible playback", "Retry stop", "Check stop status", "Stop playback")) null
                 else name to (node.config.getOrNull(SemanticsProperties.Disabled) == null)
             }
             fun captureChoice(key: String, name: String) {
@@ -311,7 +324,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
                     TrackSelectionEvidence.MEDIA_BLOCKED -> {
                         blocked = true
                         closeMenu()
-                        onNodeWithText("Media could not be played.", substring = true).assertIsDisplayed()
+                        onNodeWithText(mediaError, substring = true).assertIsDisplayed()
                         if ("error" !in recorded) row("error", "captured", "Natural media error visible after track selection; no fallback or retry attempted")
                         row(key, "blocked", "Requested configuration did not reach settled media state", "Natural media error after track selection", name)
                     }
@@ -343,7 +356,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
         val stop = onNodeWithText("Stop playback")
         if (stop.isEnabled()) {
             stop.performScrollTo().performClick()
-            waitUntil(15_000) { visibleTexts().any { it.contains("stopped", true) || it.contains("cleanup", true) } }
+            waitUntil(15_000) { stopObserved() }
             row("stop", "captured", "Normal Stop playback invoked; provider confirmation not inferred")
         } else row("stop", "unavailable", "Stop control disabled", "Media session already locally inactive")
         closeMenu()

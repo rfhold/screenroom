@@ -2,7 +2,8 @@ use super::*;
 use serde_json::{Value, json};
 
 const PLAYER_PLAY: &str =
-    "//*[@name='Playback position']/following-sibling::*//Button[@name='Play']";
+    "//*[@name='Playback position']/following-sibling::*//Button[@name='Resume']";
+const DETAIL_PLAY: &str = "//Button[@name='Play' or @name='Resume']";
 
 const CAPTURE_STAGES: &[&str] = &[
     "exact-id-preflight",
@@ -622,17 +623,17 @@ async fn shown(session: &Arc<Session>, name: &str) -> Result<bool> {
 }
 
 const MEDIA_FAILURES: &[&str] = &[
-    "Install the GStreamer GTK4 paintable sink (gtk4paintablesink) to play video.",
-    "Install the GStreamer playback plugin (playbin).",
-    "Playback requires GStreamer HTTP, MP4, H.264 and AAC plugins. Install base/good/libav plugins.",
-    "Native playback failed. A decoder, HLS or subtitle plugin may be missing. Check the session or try compatible transcode once.",
-    "Choose a Jellyfin profile before playback.",
+    "Couldn’t open the video player. Check your Screenroom installation.",
+    "Required video components are missing. Check your Screenroom installation.",
+    "Couldn’t play the video. Try a compatible format in playback settings.",
+    "Couldn’t play the video. Close the player and try again.",
+    "Open the sidebar and link a Jellyfin profile to play this title.",
     "The media source is unavailable. Close the player and try later.",
     "This title is not available to play right now.",
-    "This media format is not supported by the available player plugins.",
-    "Compatible transcoding is unavailable for this title.",
-    "The gateway could not authorize playback.",
-    "Playback capacity is full. Close the player and try later.",
+    "The player doesn’t support this video format.",
+    "No compatible video format is available for this title.",
+    "Couldn’t get permission to play this title. Close the player and try later.",
+    "Too many videos are playing. Close the player and try later.",
 ];
 
 fn media_failure_snapshot(tree: &str) -> Result<Option<&'static str>> {
@@ -3243,11 +3244,11 @@ fn track_structure_contract() {
   <Button role="button" name="Off · selected" showing="true" visible="true" sensitive="true" focusable="true" bbox="924,497,289,54" keyshortcuts="" toolkit="GTK" _ref=":1.77|/fixture/track5">
     <Label role="label" name="Off · selected" showing="true" visible="true" sensitive="true" bbox="924,497,255,44" toolkit="GTK" _ref=":1.77|/fixture/track6"/>
   </Button>
-  <Button role="button" name="Session information" showing="true" visible="true" sensitive="true" focusable="true" expandable="true" bbox="924,559,289,18" toolkit="GTK" _ref=":1.77|/fixture/track7">
+  <Button role="button" name="Playback status" showing="true" visible="true" sensitive="true" focusable="true" expandable="true" bbox="924,559,289,18" toolkit="GTK" _ref=":1.77|/fixture/track7">
     <Generic role="generic" showing="true" visible="true" sensitive="true" bbox="924,559,289,18" toolkit="GTK" _ref=":1.77|/fixture/track8">
       <Generic role="generic" showing="true" visible="true" sensitive="true" bbox="924,559,289,18" toolkit="GTK" _ref=":1.77|/fixture/track9">
         <Generic role="generic" showing="true" visible="true" sensitive="true" bbox="924,559,16,18" toolkit="GTK" _ref=":1.77|/fixture/track10"/>
-        <Label role="label" name="Session information" showing="true" visible="true" sensitive="true" bbox="940,559,146,18" toolkit="GTK" _ref=":1.77|/fixture/track11"/>
+        <Label role="label" name="Playback status" showing="true" visible="true" sensitive="true" bbox="940,559,146,18" toolkit="GTK" _ref=":1.77|/fixture/track11"/>
       </Generic>
     </Generic>
   </Button>
@@ -3294,7 +3295,7 @@ fn track_structure_contract() {
         )
     }
     let audio_boundary = "  <Label role=\"label\" name=\"Subtitles\"";
-    let subtitle_boundary = "  <Button role=\"button\" name=\"Session information\"";
+    let subtitle_boundary = "  <Button role=\"button\" name=\"Playback status\"";
     let variants = actual
         .replace(
             audio_boundary,
@@ -3308,8 +3309,8 @@ fn track_structure_contract() {
             subtitle_boundary,
             &format!(
                 "{}{}{subtitle_boundary}",
-                choice("french", "French · WebVTT", true),
-                choice("japanese", "日本語 · burn-in", false),
+                choice("french", "French · separate subtitles", true),
+                choice("japanese", "日本語 · shown in video", false),
             ),
         );
     let audio_choices = evaluate_xpath_detailed(&variants, &audio).unwrap();
@@ -3329,8 +3330,8 @@ fn track_structure_contract() {
             &subtitle_choices,
             [
                 ("Off", true, false),
-                ("French · WebVTT", false, false),
-                ("日本語 · burn-in", false, true),
+                ("French · separate subtitles", false, false),
+                ("日本語 · shown in video", false, true),
             ],
         ),
     ] {
@@ -3349,10 +3350,10 @@ fn track_structure_contract() {
         subtitle_boundary,
         &format!(
             "{}{subtitle_boundary}",
-            choice("french-duplicate", "French · WebVTT", true)
+            choice("french-duplicate", "French · separate subtitles", true)
         ),
     );
-    let french = format!("{subtitles}[@name='French · WebVTT']");
+    let french = format!("{subtitles}[@name='French · separate subtitles']");
     assert_eq!(evaluate_xpath(&duplicate, &french).unwrap().len(), 2);
     let modal = format!(
         r#"<Window role="window" name="Nosferatu" active="true" modal="true" showing="true" visible="true" sensitive="true" bbox="0,0,1100,720" _ref=":1.77|/fixture/window">
@@ -3371,13 +3372,13 @@ fn track_structure_contract() {
         subtitle_boundary,
         &format!(
             "{}{subtitle_boundary}",
-            choice("ordinary", "Session information", true)
+            choice("ordinary", "Playback status", true)
         ),
     );
     assert_eq!(
         evaluate_xpath(
             &ordinary_same_name,
-            &format!("{subtitles}[@name='Session information']")
+            &format!("{subtitles}[@name='Playback status']")
         )
         .unwrap(),
         vec![(":1.77".into(), "/fixture/ordinary".into())]
@@ -3663,8 +3664,8 @@ async fn track_states(session: &Arc<Session>, evidence: &mut Evidence) -> Result
 #[test]
 fn track_inventory_contract() {
     assert_eq!(
-        choice_name("English · WebVTT · selected"),
-        ("English · WebVTT", true)
+        choice_name("English · separate subtitles · selected"),
+        ("English · separate subtitles", true)
     );
     assert_eq!(choice_name("Off"), ("Off", false));
     assert_eq!(choice_name("Off · selected"), ("Off", true));
@@ -3722,7 +3723,7 @@ fn idle_hidden(tree: &str, title: &str) -> Result<Option<bool>> {
     modal_window(tree, title)?;
     for selector in [
         "//Button[@name='Pause']",
-        "//Button[@name='Play']",
+        "//Button[@name='Resume']",
         "//Button[@name='Back to details']",
         "//Button[@name='Enter fullscreen']",
         "//Button[@name='Exit fullscreen']",
@@ -5116,7 +5117,11 @@ async fn control_prefix(session: &Arc<Session>, evidence: &mut Evidence) -> Resu
         .await?;
     control_step("pause-reveal", reveal(session)).await?;
     control_step("pause-key", modal_activate(session, "Button", "Pause")).await?;
-    control_step("play-visible", visible(session, "Play")).await?;
+    control_step(
+        "play-visible",
+        session.locate(PLAYER_PLAY).first().wait_for_visible(),
+    )
+    .await?;
     control_step(
         "play-enabled",
         session.locate(PLAYER_PLAY).first().wait_for_enabled(),
@@ -5137,7 +5142,7 @@ async fn control_prefix(session: &Arc<Session>, evidence: &mut Evidence) -> Resu
         evidence.capture(
             session,
             "paused",
-            "Player Play label visible; timeline stable across two seconds.",
+            "Player Resume label visible; timeline stable across two seconds.",
         ),
     )
     .await?;
@@ -5280,11 +5285,8 @@ async fn close_player(session: &Arc<Session>, evidence: &mut Evidence) -> Result
         let notice = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 for message in [
-                    "Playback stopped locally. No session was confirmed; its outcome remains unknown.",
-                    "Playback stopped locally. Remote cleanup remains pending.",
-                    "Playback stopped. Final personal progress is confirmed.",
-                    "Playback stopped locally. The final personal outcome remains unknown.",
-                    "Playback stopped locally. The final personal outcome remains unknown; no report was repeated.",
+                    "Playback stopped. Your progress may not have been saved.",
+                    "Playback stopped. Your progress was saved.",
                 ] {
                     if shown(session, message).await? {
                         return Ok::<_, Box<dyn Error>>(message);
@@ -5292,7 +5294,8 @@ async fn close_player(session: &Arc<Session>, evidence: &mut Evidence) -> Result
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-        }).await??;
+        })
+        .await??;
         evidence.capture(session, "cleanup", &format!("{notice} Provider cleanup remains unknown; personal progress confirmation is not provider cleanup proof.")).await?;
     } else {
         let reason = absent_cleanup_reason(
@@ -5370,8 +5373,8 @@ pub(super) async fn journey() -> Result {
         enter_stage(&mut stage, "collapse-sidebar");
         click(&session, "Collapse sidebar").await?;
         enter_stage(&mut stage, "search-titles");
-        click(&session, "Search titles").await?;
-        visible(&session, &format!("Enter a title to search {}.", library.title)).await?;
+        click(&session, "Search").await?;
+        visible(&session, "Enter words to find a title.").await?;
         configure_playback_search(&session, &mut stage).await?;
         enter_stage(&mut stage, "search-query");
         session.locate("//*[@editable='true']").first().fill(&item.title).await?;
@@ -5380,7 +5383,7 @@ pub(super) async fn journey() -> Result {
         enter_stage(&mut stage, "detail");
         visible(&session, &format!("Movie · {}", item.year)).await?;
         visible(&session, &item.title).await?;
-        visible(&session, "Play").await?;
+        session.locate(DETAIL_PLAY).first().wait_for_visible().await?;
         if navigation_only {
             fs::write("/artifacts/playback-navigation.png", session.take_screenshot().await?)?;
             return Ok(());
@@ -5393,7 +5396,7 @@ pub(super) async fn journey() -> Result {
             }))?)?;
         }
         evidence.play_attempted = true;
-        click(&session, "Play").await?;
+        activate_settled(&session, DETAIL_PLAY, 0).await?;
         evidence.play_return_confirmed = true;
         enter_stage(&mut stage, "readiness");
         if phase == "readiness" { enter_stage(&mut stage, "loading-probe"); }

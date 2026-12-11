@@ -31,7 +31,7 @@ export async function observe(page: Page) {
       subtitleSelectedIndex: document.querySelector<HTMLSelectElement>('select[aria-label="Subtitles"]')?.selectedIndex ?? null,
       audioEnabled: !!document.querySelector<HTMLSelectElement>('select[aria-label="Audio"]:not(:disabled)'),
       subtitleEnabled: !!document.querySelector<HTMLSelectElement>('select[aria-label="Subtitles"]:not(:disabled)'),
-      uncertain: [...document.querySelectorAll('#player-settings details [role="status"]')].some(node => /\b(?:unknown|uncertain|pending)\b|not confirmed/i.test(node.textContent || '')),
+      uncertain: [...document.querySelectorAll('dialog[open] .state, #player-settings details [role="status"]')].some(node => /could not (?:be confirmed|confirm|check playback status)|has not confirmed|was not confirmed|checking whether Jellyfin saved/i.test(node.textContent || '')),
       muteControl: controls?.querySelector('button[aria-label="Mute"], button[aria-label="Unmute"]')?.getAttribute('aria-label') ?? null,
       volumeValues: [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Volume"]')].filter(node => node.checkVisibility()).map(node => Number(node.value)),
       pauseIcon: icon('Pause'), playIcon: icon('Play'),

@@ -474,15 +474,15 @@ private struct CatalogStateTests {
             precondition(value.labels().subtitle == item.title)
         }
         precondition(!homeRowError("progress_unavailable").contains("private"))
-        precondition(homeRowError("private id and server error") == "This row could not be loaded. Other catalog rows remain available.")
+        precondition(homeRowError("private id and server error") == "Couldn’t load these titles.")
         var page = ItemPagination()
         var values = try page.append((0..<100).map { testItem(String($0)) }, next: "next", to: [])
-        precondition(values.count == 100 && loadedItemCount(values.count) == "100 items loaded")
+        precondition(values.count == 100)
         values = try page.append([testItem("99"), testItem("101"), testItem("100")], next: "final", to: values)
         precondition(values.suffix(2).map(\.id) == ["101", "100"])
-        precondition(loadedItemCount(values.count) == "102 items loaded" && loadedItemCount(1) == "1 item loaded")
+        precondition(values.count == 102)
         do { _ = try page.append([testItem("bad")], next: "next", to: values); preconditionFailure("Token cycle accepted") }
-        catch { precondition(page.token == "final" && values.count == 102 && loadedItemCount(values.count) == "102 items loaded") }
+        catch { precondition(page.token == "final" && values.count == 102) }
 
         let delayedClient = DelayedProfileClient()
         let readClient = DelayedProfileClient(probe: delayedClient.probe)
@@ -499,7 +499,7 @@ private struct CatalogStateTests {
         departedProfile.deactivate(); write.cancel()
         let invalidationsBefore = delayedClient.invalidations.count
         await departedProfile.load(client: delayedClient)
-        precondition(!departedProfile.known && departedProfile.error.contains("still settling") && delayedClient.invalidations.count == invalidationsBefore)
+        precondition(!departedProfile.known && departedProfile.error.contains("still in progress") && delayedClient.invalidations.count == invalidationsBefore)
         departedProfile.deactivate()
         let home = Task { await activeHome.load(screen: "Home", library: "all", itemID: nil) }
         let homeDeadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -511,7 +511,7 @@ private struct CatalogStateTests {
         await home.value
         precondition(delayedClient.invalidations.count == invalidationsBefore + 1 && readClient.invalidations.count == 0)
         precondition(activeHome.error.isEmpty && !activeHome.loading)
-        precondition(!departedProfile.known && !departedProfile.busy && departedProfile.link == nil && departedProfile.revision == 0 && departedProfile.error.contains("still settling"))
+        precondition(!departedProfile.known && !departedProfile.busy && departedProfile.link == nil && departedProfile.revision == 0 && departedProfile.error.contains("still in progress"))
         await departedProfile.load(client: delayedClient)
         let departedWrites = await delayedClient.probe.writes
         precondition(departedWrites == 1 && departedProfile.currentProfile == "Viewer" && departedProfile.revision == 1)
@@ -525,14 +525,14 @@ private struct CatalogStateTests {
         await profile.load(client: client)
         precondition(profile.known && profile.currentProfile == "Not linked" && profile.sources.count == 2 && profile.profiles.count == 2)
         await profile.change(client: client, profile: "profile")
-        precondition(!profile.known && profile.error.contains("will not be repeated"))
+        precondition(!profile.known && profile.error.contains("without resending the change"))
         await profile.change(client: client, profile: "profile")
         profile.deactivate()
         await profile.load(client: client)
         let writes = await client.probe.writes
         precondition(writes == 1 && profile.known && profile.currentProfile == "Viewer" && profile.revision == 1)
         profile.link = JellyfinLink(sourceId: "source", jellyfinUserId: "unavailable")
-        precondition(profile.currentProfile == "Linked profile unavailable in choices")
+        precondition(profile.currentProfile == "Linked profile unavailable")
 
         let paginationProbe = ReadProbe(["search:last": .milliseconds(200)])
         let search = CatalogStore(client: TimedClient(paginationProbe), operationTimeout: .seconds(2))
@@ -641,7 +641,6 @@ private struct CatalogStateTests {
         variant.metadataRights = Rights(label: "Metadata rights", note: "Metadata note", source: "https://example.com/metadata-rights", licenseUrl: "https://example.com/metadata-license", attribution: "Metadata author")
         variant.artwork = Artwork(id: "poster", url: "https://example.com/poster.png", label: "Poster", creator: "Poster artist", license: "Poster CC BY", source: "https://example.com/poster-source", licenseUrl: "https://example.com/poster-license", kind: "poster")
         let mapped = CatalogItem(value: variant)
-        precondition(mapped.ink == "010203" && mapped.light == "aabbcc")
         precondition(mapped.record?.score == "3.5/5" && mapped.record?.ratingDetail.contains("Independent") == true)
         precondition(mapped.record?.providers == variant.providerReferences && mapped.record?.retrievedAt == "metadata-date")
         precondition(mapped.value.provenanceNotes == ["Server note"])
@@ -651,11 +650,10 @@ private struct CatalogStateTests {
         precondition(mapped.artwork == variant.artwork && mapped.artwork?.creator == "Poster artist")
         precondition(mapped.artwork?.creator != mapped.attribution && mapped.artwork?.licenseUrl != mapped.licenseURL)
         precondition(mapped.artwork?.source == "https://example.com/poster-source")
-        precondition(CatalogItem(value: testItem("neutral")).ink == "303030")
         precondition(externalURL("") == nil && externalURL("relative/path") == nil && externalURL("https://example.com") != nil)
         precondition(externalURL("https://user:secret@example.com") == nil)
         precondition(externalURL("javascript:alert(1)") == nil)
-        precondition(providerStatus("source_supplied") == "Identifier supplied by Jellyfin")
+        precondition(providerStatus("source_supplied") == "Reference from Jellyfin")
         precondition(MetadataRecord(date: "", rating: Rating(provider: "Invalid", value: .nan, scale: 0, votes: nil, retrievedAt: ""), providers: [], retrievedAt: "").score == "—")
         var navigation = CatalogNavigationMemory()
         func key(_ library: String, _ item: String = "", _ query: String = "query") -> CatalogNavigationKey {

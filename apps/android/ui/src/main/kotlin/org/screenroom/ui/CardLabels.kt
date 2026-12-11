@@ -17,5 +17,5 @@ internal fun cardLabels(kind: String, title: String, meta: String, year: UInt, s
 }
 
 internal fun progressError(code: String): String = if (code == "progress_unavailable")
-    "Continue Watching is unavailable. Jellyfin progress could not be read. Other catalog rows remain available."
-else "This row could not be loaded. Other catalog rows remain available."
+    "Could not load your watch progress from Jellyfin."
+else "Could not load this row."

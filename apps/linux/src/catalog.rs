@@ -195,18 +195,23 @@ pub fn rating_labels(metadata: &Value) -> (String, String) {
                     None => format!("{provider} {rating:.1}"),
                 }
             },
-            format!(
-                "{} · Snapshot {}",
-                votes
-                    .map(|votes| format!("{votes} votes"))
-                    .unwrap_or_else(|| "Vote count unavailable".into()),
-                text(metadata, "retrievedAt")
-            ),
+            match text(metadata, "retrievedAt") {
+                "" => vote_count(votes),
+                date => format!("{} · Rating as of {date}", vote_count(votes)),
+            },
         ),
         _ => (
-            format!("{provider} —"),
-            "Rating snapshot not imported.".into(),
+            format!("{provider} · Unrated"),
+            "No rating available.".into(),
         ),
+    }
+}
+
+fn vote_count(votes: Option<u64>) -> String {
+    match votes {
+        Some(1) => "1 vote".into(),
+        Some(votes) => format!("{votes} votes"),
+        None => "Vote count unavailable".into(),
     }
 }
 pub fn art_record(art: &core::Artwork) -> Value {
@@ -356,7 +361,7 @@ mod tests {
             },
             vec![],
         );
-        assert_eq!(rating_labels(&mapped.metadata).0, "Rating —");
+        assert_eq!(rating_labels(&mapped.metadata).0, "Rating · Unrated");
         assert_eq!(mapped.metadata["metadataRetrievedAt"], "metadata-only-date");
         assert_eq!(mapped.metadata["rights"]["note"], "Metadata only");
         assert_eq!(provider_info(&mapped.metadata), "");

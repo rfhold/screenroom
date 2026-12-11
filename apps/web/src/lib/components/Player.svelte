@@ -12,7 +12,7 @@
   let video: HTMLVideoElement;
   let playback = $state<Playback>();
   let session = $state<PlaybackSession | null>(null);
-  let status = $state('Preparing player…');
+  let status = $state('Preparing playback…');
   let busy = $state(true);
   let autoplayBlocked = $state(false);
   let paused = $state(true);
@@ -83,10 +83,6 @@
   const logicalTime = $derived(Math.min(duration || Infinity, Math.max(0, currentTime + offset)));
   const disabled = $derived(!ready || busy || blocked || !session?.transport);
   const unavailable = $derived(!busy && (!session?.transport || blocked));
-  const failure = $derived(status.includes('item_unavailable') ? 'This title is not available to play right now.'
-    : status.includes('unknown') || status.includes('not confirmed') ? 'Playback could not be confirmed. It has not been restarted.'
-    : status.includes('Profile changed') ? 'Your profile changed. Reopen this title to continue.'
-    : 'Playback is unavailable right now.');
   function syncMedia() {
     currentTime = video.currentTime;
     mediaDuration = Number.isFinite(video.duration) ? video.duration : 0;
@@ -151,7 +147,7 @@
       video.currentTime = start;
       installing = false;
       if (restore?.paused) { video.pause(); return; }
-      void video.play().catch(() => { autoplayBlocked = true; status = 'Playback is ready. Press Play to allow media playback.'; });
+      void video.play().catch(() => { autoplayBlocked = true; });
     };
     video.addEventListener('loadedmetadata', ready, { once: true });
     for (const track of next.tracks.filter(t => t.selected && t.available && t.subtitle_mode === 'webvtt' && t.media_url)) {
@@ -181,7 +177,7 @@
       });
       hls.on(Hls.Events.ERROR, (_event, data) => { if (generation === mediaGeneration && data.fatal) void playback?.update(null, true); });
       hls.loadSource(url); hls.attachMedia(video);
-    } else { status = 'This browser cannot play this HLS transport.'; playback?.exit('unsupported_transport'); }
+    } else playback?.exit('unsupported_transport');
   }
   function updateView() {
     session = playback?.session ?? null; status = playback?.status ?? status; busy = playback?.busy ?? true;
@@ -195,7 +191,7 @@
       disposed = true;
       frameObservation.cancel();
       if (playback) playback.exit('profile_changed');
-      else { status = 'Profile changed. Close and reopen the player.'; busy = false; }
+      else { status = 'Your Jellyfin profile changed. Reopen this title to continue.'; busy = false; }
     });
     video.crossOrigin = 'anonymous';
     void newClient().then(c => {
@@ -213,7 +209,7 @@
       void playback.create(itemId, context, { mp4, h264: mp4, aac: mp4, native_hls: !!video.canPlayType('application/vnd.apple.mpegurl'), mse_hls: Hls.isSupported(), webvtt: 'textTracks' in video });
     }).catch(() => {
       frameObservation.cancel();
-      if (!disposed) { status = 'Playback client unavailable. Close and reopen the player.'; busy = false; }
+      if (!disposed) { status = 'Screenroom could not open the player. Return to details to try again.'; busy = false; }
     });
     return () => {
       frameObservation.cancel();
@@ -252,19 +248,20 @@
   {#if !ready || unavailable}
     <div class="state" role="status">
       <div class="state-content">
-        <span class="eyebrow">{unavailable ? 'Unable to play' : 'Screenroom'}</span>
         <h2>{unavailable ? session ? 'Playback stopped' : 'Unable to start playback' : 'Preparing playback'}</h2>
-        <p>{unavailable ? failure : 'Your video will appear here when it’s ready.'}</p>
-        <div class="state-actions">
-          {#if !session && !busy}<button onclick={() => playback?.retryCreate()}>Retry playback request</button>{/if}
-          {#if unavailable}<button onclick={onClose}>Return to details</button>{/if}
-        </div>
+        {#if unavailable}
+          <p>{status}</p>
+          <div class="state-actions">
+            {#if playback?.canRetryCreate}<button onclick={() => playback?.retryCreate()}>Retry playback</button>{/if}
+            <button onclick={onClose}>Return to details</button>
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
   </div>
   <div class="controls" class:hidden={!controlsVisible} inert={!controlsVisible} aria-label="Playback controls">
-    {#if autoplayBlocked}<p class="hint" role="status">Ready when you are. Press Play to begin.</p>{/if}
+    {#if autoplayBlocked}<p class="hint" role="status">Press Play to begin.</p>{/if}
     <div class="timeline">
       <input aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={() => { scrubbing = true; }} oninput={event => seek(Number(event.currentTarget.value))} />
       <span class="time" aria-label="Playback time">{formatTime(logicalTime)} <span>/ {formatTime(duration)}</span></span>
@@ -293,13 +290,13 @@
   {#if session?.tracks.some(t => t.kind === 'subtitle')}
     <label>Subtitles<select aria-label="Subtitles" disabled={busy || blocked} value={session.tracks.find(t => t.kind === 'subtitle' && t.selected)?.id ?? ''} onchange={e => track('subtitle', e.currentTarget.value)}>
       <option value="">Off</option>
-      {#each session.tracks.filter(t => t.kind === 'subtitle') as choice}<option value={choice.id} disabled={!choice.available || choice.subtitle_mode === 'unavailable'}>{choice.display_name}{choice.subtitle_mode === 'burn_in' ? ' (burn-in)' : !choice.available || choice.subtitle_mode === 'unavailable' ? ' (unsupported)' : ''}</option>{/each}
+      {#each session.tracks.filter(t => t.kind === 'subtitle') as choice}<option value={choice.id} disabled={!choice.available || choice.subtitle_mode === 'unavailable'}>{choice.display_name}{!choice.available || choice.subtitle_mode === 'unavailable' ? ' (unavailable)' : choice.subtitle_mode === 'burn_in' ? ' (shown in video)' : ''}</option>{/each}
     </select></label>
   {/if}
   <details><summary>Session information</summary>
     <p role="status">{status}</p>
-    {#if session && !busy && !playback?.closed}<button onclick={() => playback?.check()}>Check session state</button>{/if}
-    {#if session && !busy && playback?.canRetryTransport}<button onclick={() => playback?.retryUpdate()}>Retry transport request</button>{/if}
+    {#if session && !busy && !playback?.closed}<button onclick={() => playback?.check()}>Check playback status</button>{/if}
+    {#if session && !busy && playback?.canRetryTransport}<button onclick={() => playback?.retryUpdate()}>Retry playback change</button>{/if}
   </details>
   </div>
   {/if}
@@ -316,7 +313,6 @@
   video { display: block; object-fit: contain; background: #000; }
   .state { position: absolute; inset: 80px 20px 140px; display: grid; place-items: center; text-align: center; overflow: auto; }
   .state-content { max-width: 420px; margin: auto; }
-  .eyebrow { color: var(--muted, #a0a0a0); font-size: 12px; }
   h2 { margin: 12px 0; font-size: 20px; font-weight: 500; }
   p { color: var(--muted, #a0a0a0); font-size: 14px; line-height: 1.6; }
   .state-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 24px; }

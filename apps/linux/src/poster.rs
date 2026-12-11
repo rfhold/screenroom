@@ -54,17 +54,6 @@ pub fn needs_artwork(file: &str) -> bool {
     })
 }
 
-fn color(hex: &str) -> (f64, f64, f64) {
-    let n = hex
-        .strip_prefix('#')
-        .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .unwrap_or(0x303038);
-    (
-        ((n >> 16) & 255) as f64 / 255.,
-        ((n >> 8) & 255) as f64 / 255.,
-        (n & 255) as f64 / 255.,
-    )
-}
 fn rounded(cr: &Context, w: f64, h: f64) {
     let r = 10.;
     cr.new_sub_path();
@@ -209,12 +198,19 @@ pub fn view_context(
     } else {
         item.title.clone()
     };
-    let artwork = artwork_view(item, width, progress, heading);
+    let art = crate::catalog::art_for(&item.id);
+    let artwork = artwork_view(item, art.as_ref(), width, progress, heading);
     overlay.set_child(Some(&artwork));
     if announce {
+        let image_state = match (item.kind, art.is_some()) {
+            (Kind::Episode, true) => "episode image",
+            (Kind::Episode, false) => "no episode image",
+            (_, true) => "poster",
+            (_, false) => "no poster",
+        };
         crate::home::accessible_label(
             &overlay,
-            &format!("{}, Poster{}", poster_title, {
+            &format!("{poster_title}, {image_state}{}", {
                 let state = item.playback_accessibility(progress);
                 if state.is_empty() {
                     state
@@ -254,11 +250,12 @@ pub fn view_context(
 }
 fn artwork_view(
     item: &Item,
+    art: Option<&serde_json::Value>,
     width: i32,
     progress: Option<u8>,
     heading_override: Option<String>,
 ) -> gtk::Widget {
-    if let Some(art) = crate::catalog::art_for(&item.id) {
+    if let Some(art) = art {
         let title = if item.kind == Kind::Episode {
             format!(
                 "{}, {}",
@@ -268,7 +265,7 @@ fn artwork_view(
                 item.title
             )
         } else {
-            crate::catalog::text(&art, "label").into()
+            crate::catalog::text(art, "label").into()
         };
         let overlay = gtk::Overlay::new();
         overlay.set_halign(gtk::Align::Start);
@@ -276,7 +273,7 @@ fn artwork_view(
         overlay.add_css_class("artwork");
         overlay.set_overflow(gtk::Overflow::Hidden);
         overlay.set_child(Some(&picture(
-            crate::catalog::text(&art, "file"),
+            crate::catalog::text(art, "file"),
             &title,
             width,
             width * 3 / 2,
@@ -296,6 +293,11 @@ fn artwork_view(
         }
         return overlay.upcast();
     }
+    let placeholder = gtk::Overlay::builder()
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
     let area = gtk::DrawingArea::builder()
         .content_width(width)
         .content_height(width * 3 / 2)
@@ -303,90 +305,27 @@ fn artwork_view(
         .valign(gtk::Align::Start)
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
-    let item = item.clone();
     area.set_draw_func(move |_, cr, width, height| {
         let (w, h) = (width as f64, height as f64);
         rounded(cr, w, h);
-        let (r, g, b) = color(&item.colors.0);
-        let (lr, lg, lb) = color(&item.colors.1);
-        let gradient = cairo::LinearGradient::new(0., 0., w * 0.3, h * 1.6);
-        gradient.add_color_stop_rgb(0.2, r, g, b);
-        gradient.add_color_stop_rgb(1., lr, lg, lb);
-        let _ = cr.set_source(&gradient);
+        cr.set_source_rgb(0.125, 0.125, 0.125);
         let _ = cr.paint();
-        cr.set_source_rgba(lr, lg, lb, 0.6);
-        cr.set_line_width(1.);
-        cr.arc(
-            w * 0.705,
-            h * 0.14 + w * 0.425,
-            w * 0.425,
-            0.,
-            std::f64::consts::TAU,
-        );
-        let _ = cr.stroke();
-        let _ = cr.save();
-        cr.translate(w * 0.5, h * 0.7);
-        cr.rotate(-0.56);
-        let landscape = cairo::LinearGradient::new(-w, 0., w, 0.);
-        landscape.add_color_stop_rgba(0., 0., 0., 0., 0.1);
-        landscape.add_color_stop_rgba(1., lr, lg, lb, 0.55);
-        let _ = cr.set_source(&landscape);
-        cr.rectangle(-w, h * -0.2, w * 2., h);
-        let _ = cr.fill();
-        let _ = cr.restore();
-        cr.select_font_face(
-            "Georgia",
-            cairo::FontSlant::Normal,
-            cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(w * 0.175);
-        cr.set_source_rgb(1., 0.96, 0.9);
-        let heading;
-        let title = if item.kind == Kind::Episode {
-            heading = heading_override.clone().unwrap_or_else(|| {
-                crate::presentation::episode_labels(&item.meta, false).heading()
-            });
-            &heading
-        } else {
-            &item.title
-        };
-        let longest = title
-            .split_whitespace()
-            .filter_map(|word| cr.text_extents(word).ok().map(|e| e.width()))
-            .fold(0.0_f64, f64::max);
-        if longest > w * 0.76 {
-            cr.set_font_size(w * 0.175 * w * 0.76 / longest);
-        }
-        let mut line = String::new();
-        let mut y = h * 0.47;
-        for word in title.split_whitespace() {
-            let next = if line.is_empty() {
-                word.into()
-            } else {
-                format!("{line} {word}")
-            };
-            if cr.text_extents(&next).map(|e| e.width()).unwrap_or(0.) > w * 0.8 && !line.is_empty()
-            {
-                cr.move_to(w * 0.12, y);
-                let _ = cr.show_text(&line);
-                y += w * 0.185;
-                line = word.into();
-            } else {
-                line = next;
-            }
-        }
-        cr.move_to(w * 0.12, y);
-        let _ = cr.show_text(&line);
-        cr.select_font_face(
-            "sans-serif",
-            cairo::FontSlant::Normal,
-            cairo::FontWeight::Normal,
-        );
-        cr.set_font_size(6.);
-        cr.set_source_rgba(1., 1., 1., 0.6);
-        cr.move_to(w * 0.12, h - 18.);
-        let _ = cr.show_text("POSTER NOT INCLUDED");
         progress::paint(cr, w, h, progress);
     });
-    area.upcast()
+    placeholder.set_child(Some(&area));
+    placeholder.add_overlay(
+        &gtk::Label::builder()
+            .label(if item.kind == Kind::Episode {
+                "No image"
+            } else {
+                "No poster"
+            })
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .css_classes(["muted"])
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .can_target(false)
+            .build(),
+    );
+    placeholder.upcast()
 }

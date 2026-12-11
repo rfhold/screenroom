@@ -732,6 +732,34 @@ async fn read(
         .session)
 }
 
+fn creation_failure_message(error: &core::ClientError) -> &'static str {
+    match error {
+        core::ClientError::Playback { code } => crate::playback_state::failure_message(code),
+        _ => "Couldn’t start playback. Open playback settings to retry.",
+    }
+}
+
+#[test]
+fn creation_failure_preserves_typed_help_and_falls_back_to_retry() {
+    assert_eq!(
+        creation_failure_message(&core::ClientError::Playback {
+            code: core::PlaybackErrorCode::ProfileRequired,
+        }),
+        "Open the sidebar and link a Jellyfin profile to play this title."
+    );
+    for error in [
+        core::ClientError::PlaybackUncertain,
+        core::ClientError::Unavailable {
+            reason: "internal service error".into(),
+        },
+    ] {
+        assert_eq!(
+            creation_failure_message(&error),
+            "Couldn’t start playback. Open playback settings to retry."
+        );
+    }
+}
+
 // This actor owns authority and exact mutation bodies; GTK receives owned snapshots only.
 async fn control(
     client: Arc<core::Client>,
@@ -745,7 +773,7 @@ async fn control(
     let mut reports = crate::playback_state::Reports::default();
     let mut fallback_used = false;
     while let Some(command) = commands.recv().await {
-        let mut message = "Personal playback state confirmed.";
+        let mut message = "";
         let mut failed = false;
         let mut retry_create = false;
         let mut retry_update = false;
@@ -758,10 +786,10 @@ async fn control(
                     .await
                 {
                     Ok(response) => session = response.session,
-                    Err(_) => {
+                    Err(error) => {
                         failed = true;
                         retry_create = true;
-                        message = "Playback preparation was not confirmed. Retry retains the exact request; no new session is created.";
+                        message = creation_failure_message(&error);
                     }
                 }
             }
@@ -778,8 +806,7 @@ async fn control(
                         }
                         _ => {
                             failed = true;
-                            message =
-                                "Session state could not be confirmed. Playback remains stopped.";
+                            message = "Couldn’t check playback. Close the player and try again.";
                         }
                     }
                 }
@@ -814,7 +841,7 @@ async fn control(
                     }
                     Err(_) => {
                         failed = true;
-                        message = "Transport change was not confirmed. Check session state before an explicit exact retry.";
+                        message = "Couldn’t confirm the playback change. Check playback in settings before retrying.";
                     }
                 }
             }
@@ -831,7 +858,7 @@ async fn control(
                         }
                         Err(_) => {
                             failed = true;
-                            message = "Transport retry was not confirmed. Check session state; no automatic replay.";
+                            message = "Couldn’t confirm the retry. Check playback in settings or close the player.";
                         }
                     }
                 }
@@ -847,10 +874,17 @@ async fn control(
                     reports.next(kind == Event::Started, current.last_accepted_sequence)
                 else {
                     reports.fail();
-                    let _ = replies.send(Reply {
-                        session: session.clone(), message: "Playback report order could not be confirmed. Close the player.",
-                        blocked: true, retry_create: false, retry_update: false, finished: false, can_update: false,
-                    }).await;
+                    let _ = replies
+                        .send(Reply {
+                            session: session.clone(),
+                            message: "Couldn’t save your progress. Close the player.",
+                            blocked: true,
+                            retry_create: false,
+                            retry_update: false,
+                            finished: false,
+                            can_update: false,
+                        })
+                        .await;
                     continue;
                 };
                 let result = client
@@ -885,7 +919,7 @@ async fn control(
                     Err(_) => {
                         reports.fail();
                         failed = true;
-                        message = "Personal playback outcome is unknown. Media is stopped; this event will not be repeated.";
+                        message = "Playback stopped. Your progress may not have been saved.";
                         if let Ok(Some(value)) = read(&client, current).await {
                             session = Some(value);
                         }
@@ -900,7 +934,7 @@ async fn control(
                         }
                     }
                 }
-                let mut message = "Playback stopped locally. No session was confirmed; its outcome remains unknown.";
+                let mut message = "Playback stopped. Your progress may not have been saved.";
                 if let Some(current) = &session {
                     let body = stop_request(
                         current,
@@ -910,24 +944,16 @@ async fn control(
                     );
                     match client.clone().stop_playback_session(body).await {
                         Ok(response) => {
-                            message = if response
-                                .session
-                                .as_ref()
-                                .is_some_and(|s| s.cleanup_pending)
-                            {
-                                "Playback stopped locally. Remote cleanup remains pending."
-                            } else if response.session.as_ref().is_some_and(|s| {
-                                s.report_outcome == core::PlaybackReportOutcome::Confirmed
+                            if response.session.as_ref().is_some_and(|s| {
+                                !s.cleanup_pending
+                                    && s.report_outcome == core::PlaybackReportOutcome::Confirmed
                             }) {
-                                "Playback stopped. Final personal progress is confirmed."
-                            } else {
-                                "Playback stopped locally. The final personal outcome remains unknown."
-                            };
+                                message = "Playback stopped. Your progress was saved.";
+                            }
                         }
                         Err(_) => {
                             // An ambiguous final personal report is never replayed.
                             let _ = read(&client, current).await;
-                            message = "Playback stopped locally. The final personal outcome remains unknown; no report was repeated.";
                         }
                     }
                 }
@@ -954,11 +980,14 @@ async fn control(
             || reports.uncertain()
             || update.is_some()
             || session.as_ref().is_none_or(blocked);
-        if denied && !failed {
-            message = "Playback is unavailable or personal state is uncertain. Check session state or close the player.";
+        if denied && !failed && message.is_empty() {
+            message = "Playback can’t continue. Check playback in settings or close the player.";
+        }
+        if reports.uncertain() && !failed {
+            message = "Playback stopped. Your progress may not have been saved.";
         }
         if update.is_some() && retry_update {
-            message = "The previous transport remains stopped. Retry the exact transport change or close the player.";
+            message = "Playback is stopped. Retry the change in settings or close the player.";
         }
         if denied && !failed {
             if let Some(code) = session.as_ref().and_then(|s| s.failure_code.as_ref()) {
@@ -1121,14 +1150,22 @@ impl Player {
     ) -> Result<Rc<Self>, &'static str> {
         let _diagnostic = diagnostic_span("open.begin", "open.end");
         let startup = Instant::now();
-        gst::init().map_err(|_| "GStreamer could not be initialized.")?;
+        const PLAYER_UNAVAILABLE: &str =
+            "Couldn’t open the video player. Check your Screenroom installation.";
+        const MISSING_COMPONENTS: &str =
+            "Required video components are missing. Check your Screenroom installation.";
+        gst::init().map_err(|error| {
+            eprintln!("GStreamer initialization failed: {error}");
+            PLAYER_UNAVAILABLE
+        })?;
         // Disable native diagnostic output: media URIs carry bearer capabilities.
         gst::log::set_active(false);
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
-            .map_err(
-                |_| "Install the GStreamer GTK4 paintable sink (gtk4paintablesink) to play video.",
-            )?;
+            .map_err(|_| {
+                eprintln!("Required GStreamer element unavailable: gtk4paintablesink");
+                MISSING_COMPONENTS
+            })?;
         let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
         let first_frame = Cell::new(false);
         paintable.connect_invalidate_contents(move |frame| {
@@ -1136,13 +1173,14 @@ impl Player {
                 core::record_playback_first_frame(startup.elapsed().as_millis() as u64);
             }
         });
-        let pipeline = gst::ElementFactory::make("playbin")
-            .build()
-            .map_err(|_| "Install the GStreamer playback plugin (playbin).")?;
-        let bin = pipeline
-            .clone()
-            .downcast::<gst::Bin>()
-            .map_err(|_| "GStreamer playback bin is unavailable.")?;
+        let pipeline = gst::ElementFactory::make("playbin").build().map_err(|_| {
+            eprintln!("Required GStreamer element unavailable: playbin");
+            MISSING_COMPONENTS
+        })?;
+        let bin = pipeline.clone().downcast::<gst::Bin>().map_err(|_| {
+            eprintln!("GStreamer playbin is not a bin");
+            PLAYER_UNAVAILABLE
+        })?;
         bin.connect_deep_element_added(|_, _, element| {
             if element
                 .factory()
@@ -1156,9 +1194,8 @@ impl Player {
         pipeline.set_property("video-sink", &sink);
         let caps = capabilities();
         if !caps.mp4 || !caps.h264 || !caps.aac || !has("souphttpsrc") {
-            return Err(
-                "Playback requires GStreamer HTTP, MP4, H.264 and AAC plugins. Install base/good/libav plugins.",
-            );
+            eprintln!("Required GStreamer support: HTTP, MP4, H.264 and AAC");
+            return Err(MISSING_COMPONENTS);
         }
         let window = adw::Window::builder()
             .title(title)
@@ -1264,10 +1301,10 @@ impl Player {
         options.append(&volume);
         let tracks = crate::home::column(8);
         options.append(&tracks);
-        let check = menu_button("Check session state");
-        let retry_create = menu_button("Retry exact playback request");
-        let retry_update = menu_button("Retry exact transport change");
-        let fallback = menu_button("Try compatible transcode once");
+        let check = menu_button("Check playback");
+        let retry_create = menu_button("Retry playback");
+        let retry_update = menu_button("Retry playback change");
+        let fallback = menu_button("Try a compatible format");
         retry_create.set_visible(false);
         retry_update.set_visible(false);
         options.append(&check);
@@ -1662,7 +1699,10 @@ impl Player {
         let guard = player
             .pipeline
             .bus()
-            .ok_or("GStreamer bus is unavailable.")?
+            .ok_or_else(|| {
+                eprintln!("GStreamer bus is unavailable");
+                PLAYER_UNAVAILABLE
+            })?
             .add_watch_local(move |_, message| {
                 let Some(p) = weak.upgrade() else {
                     return gtk::glib::ControlFlow::Break;
@@ -1674,7 +1714,10 @@ impl Player {
                     gtk::glib::ControlFlow::Continue
                 }
             })
-            .map_err(|_| "GStreamer bus could not be attached.")?;
+            .map_err(|_| {
+                eprintln!("GStreamer bus could not be attached");
+                PLAYER_UNAVAILABLE
+            })?;
         player.watch.replace(Some(guard));
         let weak = Rc::downgrade(&player);
         let timer = gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
@@ -1806,7 +1849,10 @@ impl Player {
         } else {
             "media-playback-pause-symbolic"
         });
-        name_control(&self.play, if self.paused.get() { "Play" } else { "Pause" });
+        name_control(
+            &self.play,
+            if self.paused.get() { "Resume" } else { "Pause" },
+        );
         let fullscreen = self.window.is_fullscreen();
         self.fullscreen.set_icon_name(if fullscreen {
             "view-restore-symbolic"
@@ -1877,7 +1923,7 @@ impl Player {
                 self.denied.set(true);
                 self.detach();
                 self.status
-                    .set_text("Playback position exceeds the supported timeline.");
+                    .set_text("Playback can’t continue from this point. Close the player and reopen the title.");
             }
         }
     }
@@ -1897,7 +1943,11 @@ impl Player {
     fn accept(self: &Rc<Self>, reply: Reply) {
         self.observe();
         self.busy.set(false);
-        self.status.set_text(reply.message);
+        self.status.set_text(if reply.message.is_empty() {
+            "Preparing playback…"
+        } else {
+            reply.message
+        });
         self.retry_create.set_visible(reply.retry_create);
         self.retry_update.set_visible(reply.retry_update);
         self.denied.set(reply.blocked);
@@ -1925,8 +1975,6 @@ impl Player {
             }
         } else if session.transport.is_none() {
             self.detach();
-            self.status
-                .set_text("Playback is not ready. Check session state; no automatic restart.");
         }
         self.render_tracks(&session);
         self.session.replace(Some(session));
@@ -2072,11 +2120,11 @@ impl Player {
                     crate::playback_state::logical_position(d.mseconds(), timeline.offset)
                 })
         });
-        self.time.set_text(&format!(
-            "{} / {}",
-            clock(timeline.position),
-            duration.map(clock).unwrap_or_else(|| "Unknown".into())
-        ));
+        let elapsed = clock(timeline.position);
+        self.time.set_text(&match duration {
+            Some(duration) => format!("{elapsed} / {}", clock(duration)),
+            None => elapsed,
+        });
         self.seek.set_range(
             0.0,
             duration.unwrap_or(timeline.position.max(timeline.offset + 1)) as f64,
@@ -2183,8 +2231,8 @@ impl Player {
             }
             for track in session.tracks.iter().filter(|t| t.kind == kind) {
                 let mode = match track.subtitle_mode {
-                    Some(core::PlaybackSubtitleMode::BurnIn) => " · burn-in",
-                    Some(core::PlaybackSubtitleMode::Webvtt) => " · WebVTT",
+                    Some(core::PlaybackSubtitleMode::BurnIn) => " · shown in video",
+                    Some(core::PlaybackSubtitleMode::Webvtt) => " · separate subtitles",
                     _ => "",
                 };
                 let button = menu_button(&format!(
@@ -2214,26 +2262,14 @@ impl Player {
                 self.tracks.append(&button);
             }
         }
-        let info = gtk::Expander::builder()
-            .label("Session information")
-            .build();
-        let method = session
-            .transport
-            .as_ref()
-            .map(|t| match t.method {
-                core::PlaybackMethod::DirectPlay => "Direct play",
-                core::PlaybackMethod::DirectStream => "Direct stream",
-                core::PlaybackMethod::Transcode => "Transcode",
-                _ => "Not negotiated",
-            })
-            .unwrap_or("Not ready");
-        info.set_child(Some(&crate::home::label(
-            &format!(
-                "{method}\nTransport revision: {}\nPersonal report: {:?}\nCleanup pending: {}",
-                session.transport_revision, session.report_outcome, session.cleanup_pending
-            ),
-            "muted",
-        )));
+        let info = gtk::Expander::builder().label("Playback status").build();
+        let progress = match session.report_outcome {
+            core::PlaybackReportOutcome::NotSent => "No progress saved yet.",
+            core::PlaybackReportOutcome::Confirmed => "Progress saved.",
+            core::PlaybackReportOutcome::Pending => "Waiting to confirm saved progress.",
+            _ => "Couldn’t confirm whether progress was saved.",
+        };
+        info.set_child(Some(&crate::home::label(progress, "muted")));
         self.tracks.append(&info);
     }
 
@@ -2264,7 +2300,12 @@ impl Player {
         self.observe();
         self.denied.set(true);
         self.detach();
-        self.status.set_text("Native playback failed. A decoder, HLS or subtitle plugin may be missing. Check the session or try compatible transcode once.");
+        self.status
+            .set_text(if self.allow_update.get() && !self.fallback_used.get() {
+                "Couldn’t play the video. Try a compatible format in playback settings."
+            } else {
+                "Couldn’t play the video. Close the player and try again."
+            });
     }
 
     pub fn close(&self, reason: &str) {
@@ -2289,7 +2330,7 @@ impl Player {
             let _ = commands.send(Command::Stop(observation, reason)).await;
         });
         self.window.set_visible(false);
-        (self.on_close)("Playback stopped locally. Final personal report pending.");
+        (self.on_close)("Playback stopped. Checking saved progress…");
     }
 }
 

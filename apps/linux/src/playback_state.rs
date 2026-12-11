@@ -3,23 +3,29 @@ pub const MAX_MS: u64 = 922_337_203_685_477;
 pub fn failure_message(code: &screenroom_client_core::PlaybackErrorCode) -> &'static str {
     use screenroom_client_core::PlaybackErrorCode as Error;
     match code {
-        Error::ProfileRequired => "Choose a Jellyfin profile before playback.",
-        Error::ProfileChanged => "Your profile changed. Reopen this title to continue.",
+        Error::ProfileRequired => {
+            "Open the sidebar and link a Jellyfin profile to play this title."
+        }
+        Error::ProfileChanged => {
+            "Your Jellyfin profile changed. Close the player, then reopen this title."
+        }
         Error::SourceUnavailable | Error::UpstreamUnavailable => {
             "The media source is unavailable. Close the player and try later."
         }
         Error::ItemUnavailable => "This title is not available to play right now.",
-        Error::UnsupportedMedia => {
-            "This media format is not supported by the available player plugins."
+        Error::UnsupportedMedia => "The player doesn’t support this video format.",
+        Error::TranscodingUnavailable => "No compatible video format is available for this title.",
+        Error::PlaybackAuthorizationUnavailable => {
+            "Couldn’t get permission to play this title. Close the player and try later."
         }
-        Error::TranscodingUnavailable => "Compatible transcoding is unavailable for this title.",
-        Error::PlaybackAuthorizationUnavailable => "The gateway could not authorize playback.",
         Error::PlaybackConflict | Error::OperationConflict => {
-            "A playback operation conflicts with this session. Check session state."
+            "Couldn’t complete the playback change. Check playback in settings."
         }
         Error::SessionExpired => "This playback session expired. Reopen the title to continue.",
-        Error::CapacityExhausted => "Playback capacity is full. Close the player and try later.",
-        Error::Unspecified => "Playback is unavailable. Check session state or close the player.",
+        Error::CapacityExhausted => "Too many videos are playing. Close the player and try later.",
+        Error::Unspecified => {
+            "Playback is unavailable. Check playback in settings or close the player."
+        }
     }
 }
 
@@ -293,7 +299,7 @@ mod tests {
         use screenroom_client_core::PlaybackErrorCode as Error;
         assert_eq!(
             failure_message(&Error::ProfileRequired),
-            "Choose a Jellyfin profile before playback."
+            "Open the sidebar and link a Jellyfin profile to play this title."
         );
         assert_eq!(
             failure_message(&Error::ItemUnavailable),

@@ -113,7 +113,8 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             failedMedia = true
             buffering = false
             player.pause()
-            message = "Media could not be played. Check the session or try compatible playback."
+            message = if (canFallback) "Could not play this video. Try compatible playback in Settings."
+                else "Could not play this video. Check playback status in Settings."
         }
     }
 
@@ -140,7 +141,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         if (commands.trySend(action).isSuccess) return
         if (active) {
             busy = false
-            block("Playback control queue is full. Stop before playback continues.", personal = true)
+            block("Playback controls stopped responding. Stop playback before you try again.", personal = true)
         } else work.launch { commands.send(action) }
     }
     private fun attachListener() {
@@ -172,12 +173,12 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         if (!active) return
         session = value
         if (!healthy(value) || value.transport == null) {
-            block("Playback is unavailable or its personal-state outcome is unconfirmed. Stop before starting again.")
+            block("Playback is unavailable or your watch progress could not be confirmed. Stop playback before you try again.")
             return
         }
         val transport = value.transport!!
         if (personalUncertain) {
-            block("Personal playback state remains unconfirmed. Stop before starting again.")
+            block("Could not confirm your watch progress. Stop playback before you try again.")
             return
         }
         reportBlocked = false
@@ -219,7 +220,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     private fun event(kind: PlaybackEventKind) {
         val value = session ?: return
         if (!active || reportBlocked || busy || !started) return
-        if (sequence == UInt.MAX_VALUE) { block("Playback event limit reached. Stop before starting again."); return }
+        if (sequence == UInt.MAX_VALUE) { block("This playback session reached its limit. Stop playback before you try again."); return }
         sequence++
         val body = ReportPlaybackEventRequest(value.sessionId, value.controlCapability, value.transportRevision,
             sequence, kind, currentPosition().toString(), !player.playWhenReady, player.volume == 0f, player.volume.toDouble())
@@ -232,11 +233,11 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
                 if (active && generation == revisionGeneration) {
                     session = result
                     if (response.reportOutcome != PlaybackReportOutcome.CONFIRMED || !healthy(result))
-                        block("Personal playback state is unconfirmed. Check the session; reports will not replay automatically.", personal = true)
+                        block("Could not confirm your watch progress. Check playback status or stop playback in Settings.", personal = true)
                 }
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (active) block("Playback report is unconfirmed. Check the session or stop; the event will not replay.", personal = true)
+                if (active) block("Could not confirm your watch progress. Check playback status or stop playback in Settings.", personal = true)
             }
         }
     }
@@ -286,7 +287,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             }
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            if (active) message = "Transport change is unconfirmed. Retry preserves the exact request, or check the session."
+            if (active) message = "Could not confirm the playback change. Retry it or check playback status in Settings."
         }
         finally { busy = false }
     }
@@ -302,15 +303,15 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
                 if (active) {
                     val unchanged = session?.transportRevision == result.transportRevision
                     session = result
-                    if (reportBlocked || !healthy(result)) block("Session checked. Personal-state outcome remains unsafe to replay. Stop before starting again.")
+                    if (reportBlocked || !healthy(result)) block("Could not confirm your watch progress. Stop playback before you try again.")
                     else if (!unchanged) {
                         updateRequest = null
                         applySession(result, false)
-                    } else message = if (updateRequest != null) "Session checked. Retry the exact transport request or stop." else "Session checked."
+                    } else message = if (updateRequest != null) "The playback change is still unconfirmed. Retry the change or stop playback." else "Playback status checked."
                 }
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (active) message = "Session state could not be checked. No playback operation was replayed."
+                if (active) message = "Could not check playback status. No changes were made."
             }
             finally { busy = false }
         }
@@ -331,12 +332,12 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         player.release()
         busy = true
         stopOutcome = StopOutcome.LOCAL_ONLY
-        message = "Media stopped on this device. Confirming server cleanup…"
+        message = "Playback stopped on this device. Waiting for the server…"
         work.launch {
             delay(60_000)
             if (!closed) {
                 stopOutcome = StopOutcome.RECOVERY_EXPIRED
-                message = "Media stopped locally. Server cleanup is unconfirmed; recovery expired."
+                message = "Playback stopped on this device. The server did not confirm the stop before time ran out."
                 closeGateway()
             }
         }
@@ -348,7 +349,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
                         finalSequence, value.transportRevision, finalPosition.toString(), reason)
                     sendStop()
                 } else {
-                    message = "Media stopped locally. No server session receipt is available to confirm cleanup."
+                    message = "Playback stopped on this device. Could not confirm whether the session closed on the server."
                     closeGateway()
                 }
         }
@@ -358,12 +359,12 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         val request = stopRequest ?: return
         busy = true
         stopOutcome = StopOutcome.PENDING
-        message = "Media stopped locally. Waiting for server cleanup receipt…"
+        message = "Playback stopped on this device. Waiting for the server…"
         try { acceptStop(gateway.stop(request).session) }
         catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             stopOutcome = StopOutcome.UNCERTAIN
-            message = "Media stopped locally. Server cleanup is unconfirmed. Retry the exact stop or check state."
+            message = "Playback stopped on this device. The server did not confirm the stop. Retry the stop or check its status."
         } finally { busy = false }
     }
 
@@ -378,9 +379,9 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             else -> StopOutcome.UNCERTAIN
         }
         message = when (stopOutcome) {
-            StopOutcome.CONFIRMED -> "Playback stopped. Server cleanup confirmed."
-            StopOutcome.PENDING -> "Media stopped locally. Server cleanup or personal reporting is pending."
-            else -> "Media stopped locally. Server cleanup or personal reporting remains unconfirmed."
+            StopOutcome.CONFIRMED -> "Playback stopped."
+            StopOutcome.PENDING -> "Playback stopped on this device. The server has not finished closing the session or saving your progress."
+            else -> "Playback stopped on this device. The server could not confirm the stop or your watch progress."
         }
         if (stopOutcome == StopOutcome.CONFIRMED) closeGateway()
     }
@@ -400,7 +401,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 stopOutcome = StopOutcome.UNCERTAIN
-                message = "Media stopped locally. Cleanup state could not be checked; nothing was replayed."
+                message = "Playback stopped on this device. Could not check whether the server confirmed the stop."
             } finally { busy = false }
         }
     }

@@ -1,13 +1,29 @@
 <svelte:head>
-  <title>About · Screenroom</title>
-  <meta name="description" content="Read about Screenroom’s native interfaces, shared Rust core, persistent local backend, and current development limits." />
+  <title>About Screenroom</title>
+  <meta name="description" content="What Screenroom does, how it works with Jellyfin, and what it does not support." />
 </svelte:head>
 
 <div class="container">
-  <header class="page-intro"><p class="eyebrow">About Screenroom</p><h1>A considered home<br />for film & television.</h1><p class="lead">Screenroom explores a quieter way to find your next watch, with interfaces that feel at home on each screen.</p></header>
+  <header class="page-intro">
+    <h1>About Screenroom</h1>
+    <p class="lead">Screenroom is an independent project. It lets you find and play movies and TV episodes from Jellyfin.</p>
+  </header>
   <div class="prose">
-    <section aria-labelledby="native-title"><h2 id="native-title">Native where it matters.</h2><p>A television remote is not a mouse. A phone is not a desktop. Each deserves its own layout, controls, and sense of space.</p><p>The client interfaces use SwiftUI on Apple platforms, Compose on Android, and GTK4 with libadwaita on Linux. The browser has a separate Svelte client.</p></section>
-    <section aria-labelledby="direction-title"><h2 id="direction-title">A shared foundation.</h2><p>The clients use a shared Rust core to access a persistent local backend with protobuf contracts. Native clients use gRPC; the web client uses WebAssembly and gRPC-Web.</p><p>PostgreSQL stores the shared catalog, local users, ingest jobs, and search vectors. A worker indexes Jellyfin catalogs, and the playback gateway serves Jellyfin media to clients. Clients keep preferences locally.</p><p>The <a href="/docs/#backend-title">intended backend architecture</a> requires independent service authentication. Local UUID selectors and private RPC networks do not authenticate callers or make the system safe for public use.</p></section>
-    <section aria-labelledby="today-title"><h2 id="today-title">Where we are today.</h2><p>Screenroom is an independent project in early development. Current clients offer Home, libraries, Search, and title details through the persistent backend.</p><p>There are no production services, authentication, live provider connections, playback, or releases yet.</p><p>This static website preserves historical fixture-backed screenshots; it is not the web client and does not connect to the API.</p><div class="actions"><a class="button" href="/showcase/">See the client previews <span aria-hidden="true">↗</span></a><a class="text-link" href="/docs/">Documentation status</a></div></section>
+    <section aria-labelledby="native-title">
+      <h2 id="native-title">Apps</h2>
+      <p>Screenroom has apps for Apple devices, Android, Android TV, Linux, and the web.</p>
+      <p>In the apps, you can browse libraries, search for titles, and view title details. Link your Jellyfin profile to play movies and episodes.</p>
+    </section>
+    <section aria-labelledby="direction-title">
+      <h2 id="direction-title">How it works</h2>
+      <p>A Screenroom server indexes the selected libraries from your Jellyfin server. The apps use Screenroom for search and playback and keep preferences on your device.</p>
+      <p>The apps require a Screenroom server. This static website does not connect to one and is not the Web app.</p>
+      <p>See the <a href="/docs/#backend-title">server setup and access limits</a>.</p>
+    </section>
+    <section aria-labelledby="today-title">
+      <h2 id="today-title">Current limits</h2>
+      <p>Screenroom does not support other media providers, live TV, casting, or offline media downloads. Screenroom does not authenticate users for public access.</p>
+      <p>The <a href="/showcase/">showcase</a> documents earlier app screens and individual Jellyfin playback tests.</p>
+    </section>
   </div>
 </div>

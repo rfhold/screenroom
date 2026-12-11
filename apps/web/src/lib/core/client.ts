@@ -20,10 +20,6 @@ export async function newClient(): Promise<Client> {
 export let libraries: MediaLibrary[] = [];
 export let capabilities: SearchCapabilities | undefined;
 export function configure(available: MediaLibrary[], search: SearchCapabilities) { libraries = available; search.types = search.types.map(type => ({ movie: 'Movie', series: 'Series', episode: 'Episode' })[type] || type); capabilities = search; }
-export function failure(error: unknown): string {
-  const e = error as Partial<ClientFailure>;
-  return `${e.code ?? 'unavailable'}: ${e.message ?? 'The server could not be reached.'}`;
-}
 export const records = new Map<string, Item>();
 export const rights = (r: CoreItem['title_rights']): Rights => ({ label: r?.label || 'Rights not supplied', note: r?.note || '', source: r?.source || '', licenseUrl: r?.license_url, attribution: r?.attribution });
 export const artwork = (a: CoreArtwork | null): Artwork | undefined => a ? { ...a, type: a.kind, licenseUrl: a.license_url } : undefined;

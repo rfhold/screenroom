@@ -12,6 +12,6 @@
 <svelte:window onscroll={() => automatic = 0} />
 <div bind:this={sentinel} class="pagination">
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if more}<button disabled={loading} onclick={load}>{loading ? 'Loading…' : error ? 'Retry load more' : 'Load more'}</button>{/if}
+  {#if more}<button disabled={loading} onclick={load}>{loading ? 'Loading…' : error ? 'Retry' : 'Load more'}</button>{/if}
 </div>
 <style>.pagination { margin: 24px 0; }</style>

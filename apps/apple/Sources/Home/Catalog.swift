@@ -12,7 +12,7 @@ struct MetadataRecord {
         return rating.votes == 0 ? "Unrated" : String(format: "%.1f/%g", rating.value, rating.scale)
     }
     var ratingDetail: String {
-        guard let rating else { return "Rating snapshot not imported." }
+        guard let rating else { return "No rating available." }
         return "\(rating.provider) user rating: \(score) · \(rating.votes.map { "\($0) votes" } ?? "Vote count not available")."
     }
 }
@@ -26,12 +26,21 @@ func externalURL(_ value: String) -> URL? {
 
 func providerStatus(_ status: String) -> String {
     switch status {
-    case "source_supplied": "Identifier supplied by Jellyfin"
+    case "source_supplied": "Reference from Jellyfin"
     case "verified": "Verified"
     case "matched": "Matched"
     case "unverified": "Unverified"
     case "unavailable": "Unavailable"
-    default: status.replacingOccurrences(of: "_", with: " ").capitalized
+    default: "Status unknown"
+    }
+}
+
+func searchMethodLabel(_ value: String) -> String {
+    switch value {
+    case "text": "Keyword match"
+    case "fuzzy": "Similar spellings"
+    case "semantic": "Search by meaning"
+    default: choiceLabel(value)
     }
 }
 
@@ -67,8 +76,6 @@ struct CatalogItem: Identifiable, Hashable {
     var year: Int { Int(value.year) }
     var meta: String { value.subtitle.isEmpty ? value.runtime?.display ?? "" : value.subtitle }
     var overview: String { value.overview }
-    var ink: String { value.colors.first ?? "303030" }
-    var light: String { value.colors.last ?? "707070" }
     var parent: String? { value.parentId }
     var progress: Double? { value.progressPercent.map(Double.init) }
     var watched: Bool { value.watched == true }
@@ -77,7 +84,7 @@ struct CatalogItem: Identifiable, Hashable {
     }
     var cardAccessibility: String { [title, kind, meta, playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", ") }
     func labels(seasonContext: Bool = false) -> CardLabels {
-        guard kind == "Episode" else { return CardLabels(primary: title, number: "", subtitle: kind == "Movie" ? String(year) : meta) }
+        guard kind == "Episode" else { return CardLabels(primary: title, number: "", subtitle: kind == "Movie" && year > 0 ? String(year) : meta) }
         let pattern = #"^(?:(.+) · )?S(\d+)\s*E(\d+)(?: · .*)?$"#
         let trimmed = meta.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let regex = try? NSRegularExpression(pattern: pattern),
@@ -147,12 +154,10 @@ struct CatalogNavigationMemory {
     }
 }
 
-func loadedItemCount(_ count: Int) -> String { "\(count) \(count == 1 ? "item" : "items") loaded" }
-
 func homeRowError(_ code: String) -> String {
     code == "progress_unavailable"
-        ? "Continue Watching is unavailable. Jellyfin progress could not be read. Other catalog rows remain available."
-        : "This row could not be loaded. Other catalog rows remain available."
+        ? "Couldn’t load your watch progress from Jellyfin."
+        : "Couldn’t load these titles."
 }
 
 struct ItemPagination {
@@ -272,7 +277,7 @@ final class JellyfinProfileStore {
     var currentProfile: String {
         guard known else { return "Not confirmed" }
         guard let link else { return "Not linked" }
-        return profiles.first { $0.id == link.jellyfinUserId }?.displayName ?? "Linked profile unavailable in choices"
+        return profiles.first { $0.id == link.jellyfinUserId }?.displayName ?? "Linked profile unavailable"
     }
 
     private func collect<T: Sendable>(_ fetch: @escaping @MainActor @Sendable (Page) async throws -> ([T], String), id: (T) -> String) async throws -> [T] {
@@ -299,7 +304,7 @@ final class JellyfinProfileStore {
         do {
             guard let client else { throw CocoaError(.fileReadUnknown) }
             guard !writeInFlight else {
-                self.error = "A previous profile change is still settling. Retry reads server state only."
+                self.error = "A previous profile change is still in progress. Retry checks the profile without resending the change."
                 return
             }
             client.invalidateReads()
@@ -324,7 +329,7 @@ final class JellyfinProfileStore {
             profiles = choices; link = mapping; selected = mapping?.jellyfinUserId ?? choices.first?.id ?? ""; known = true
             if pendingReconciliation { pendingReconciliation = false; revision += 1 }
         } catch {
-            if !Task.isCancelled && current == generation { self.error = "Unable to read Jellyfin profile settings. Retry to read the server state." }
+            if !Task.isCancelled && current == generation { self.error = "Couldn’t load Jellyfin profile settings." }
         }
     }
 
@@ -357,11 +362,11 @@ final class JellyfinProfileStore {
             link = mapping; known = true; selected = mapping?.jellyfinUserId ?? profiles.first?.id ?? ""
             let confirmed = profile == nil ? mapping == nil : mapping?.sourceId == requested && mapping?.jellyfinUserId == profile
             if confirmed && (ambiguous || validReturn) {
-                status = ambiguous ? "Server state checked: profile change is saved." : "Profile change saved on the server."
-            } else { error = "The requested change was not confirmed. Current server state is shown; choose a profile before trying again." }
+                status = profile == nil ? "Jellyfin profile unlinked." : "Jellyfin profile saved."
+            } else { error = "Couldn’t confirm the change. Check the current profile below before you try again." }
             pendingReconciliation = false; revision += 1
         } catch {
-            if current == generation && !Task.isCancelled { self.error = "Profile change could not be confirmed. Retry reads server state only; the change will not be repeated." }
+            if current == generation && !Task.isCancelled { self.error = "Couldn’t confirm the change. Retry checks the profile without resending the change." }
         }
     }
 }
@@ -492,7 +497,6 @@ final class CatalogStore {
     var capabilities: SearchCapabilities?
     var error = ""
     var loading = false
-    var loadedArtwork: Set<String> = []
     var failedArtwork: Set<String> = []
     var artworkRevision = 0
     var searchDegradation = ""
@@ -661,7 +665,7 @@ final class CatalogStore {
             let profiles = try Client(config: context)
             client = reads
             profileClient = profiles
-        } catch { client = nil; profileClient = nil; configurationError = error.localizedDescription; self.error = configurationError }
+        } catch { client = nil; profileClient = nil; configurationError = "Screenroom couldn’t connect. Check the app’s server configuration."; self.error = configurationError }
         preferences = defaultSettings()
         let namespace = config("SCREENROOM_E2E_SETTINGS_NAMESPACE", "default")
         do {
@@ -673,7 +677,7 @@ final class CatalogStore {
                 preferences = try JSONDecoder().decode(StoredSettings.self, from: legacy).validated()
                 try file.write(try JSONEncoder().encode(StoredSettings(preferences!)), file.url)
             }
-        } catch { persistenceWarning = "Settings could not be loaded or saved: \(error.localizedDescription)" }
+        } catch { persistenceWarning = "Couldn’t restore your saved settings." }
         scope = preferences?.scope ?? SourceLibraryScope(sourceId: "", libraryId: "")
     }
 
@@ -687,7 +691,7 @@ final class CatalogStore {
         if let settingsURL {
             do {
                 settingsFile = try SettingsFile(namespace: ProcessInfo.processInfo.environment["SCREENROOM_E2E_SETTINGS_NAMESPACE"] ?? "default", url: settingsURL, write: settingsWriter)
-            } catch { persistenceWarning = "Settings could not be loaded or saved: \(error.localizedDescription)" }
+            } catch { persistenceWarning = "Couldn’t restore your saved settings." }
         }
     }
 
@@ -713,7 +717,7 @@ final class CatalogStore {
         discardNavigationEntries()
         client?.invalidateReads()
         artworkRevision += 1
-        loadedArtwork = []; failedArtwork = []
+        failedArtwork = []
     }
 
     func load(screen: String, library: String, itemID: String?, forceBootstrap: Bool = false) async {
@@ -778,7 +782,14 @@ final class CatalogStore {
                 items = try itemPage.append(values.items, next: values.nextPageToken, to: [])
             }
         } catch {
-            if !Task.isCancelled && current == generation && profileRevision == jellyfinProfile.revision { self.error = "Unable to load: \(error.localizedDescription)" }
+            if !Task.isCancelled && current == generation && profileRevision == jellyfinProfile.revision {
+                let subject: String
+                if itemID != nil { subject = "title details" }
+                else if screen == "Home" { subject = "Home" }
+                else if screen == "Library" { subject = libraryTitle(library) }
+                else { subject = "libraries" }
+                self.error = error is OperationTimeout ? "The request for \(subject) timed out." : "Couldn’t load \(subject)."
+            }
         }
         if current == generation { loading = false }
     }
@@ -803,7 +814,7 @@ final class CatalogStore {
             results = try searchPage.append(values.items, next: values.nextPageToken, to: [])
             searchRequest = request; searchDegradation = values.degradationReason; effectiveSearchMethods = values.effectiveMethods; error = ""
         } catch {
-            if !Task.isCancelled && current == searchGeneration && profileRevision == jellyfinProfile.revision { self.error = "Search unavailable: \(error.localizedDescription)" }
+            if !Task.isCancelled && current == searchGeneration && profileRevision == jellyfinProfile.revision { self.error = "Couldn’t search \(libraryTitle(library))." }
         }
     }
 
@@ -837,7 +848,9 @@ final class CatalogStore {
                 else { items = try itemPage.append(page.items, next: page.nextPageToken, to: items) }
             }
         } catch {
-            if !Task.isCancelled && current == pageGeneration && profileRevision == jellyfinProfile.revision { pageError = "More items could not be loaded. Your current items are still available." }
+            if !Task.isCancelled && current == pageGeneration && profileRevision == jellyfinProfile.revision {
+                pageError = search ? "Couldn’t load more results." : "Couldn’t load the next page."
+            }
         }
         if current == pageGeneration { pageLoading = false }
     }
@@ -863,7 +876,7 @@ final class CatalogStore {
             let saved = try validateSettings(settings: value)
             preferences = saved
             retrySettingsSave()
-        } catch { persistenceWarning = "Settings not saved: \(error.localizedDescription)" }
+        } catch { persistenceWarning = "Couldn’t save your settings." }
     }
 
     func retrySettingsSave() {
@@ -871,7 +884,7 @@ final class CatalogStore {
             guard let file = settingsFile, let preferences else { throw CocoaError(.fileWriteUnknown) }
             try file.write(try JSONEncoder().encode(StoredSettings(preferences)), file.url)
             persistenceWarning = ""
-        } catch { persistenceWarning = "Settings not saved: \(error.localizedDescription). Your current choices remain available." }
+        } catch { persistenceWarning = "Couldn’t save your settings. Your choices still apply until you close Screenroom." }
     }
 
     func ancestors(for id: String) async throws -> [CatalogItem] {

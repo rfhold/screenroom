@@ -584,9 +584,9 @@ async fn home_ready(session: &Arc<Session>) -> Result {
     for row in &rows {
         if let Some(error) = &row.read_error {
             let warning = if error.code == "progress_unavailable" {
-                "Continue Watching is unavailable. Jellyfin progress could not be read. Other catalog rows remain available."
+                "Couldn’t load your Jellyfin progress."
             } else {
-                "This row could not be loaded. Other catalog rows remain available."
+                "Couldn’t load titles in this section."
             };
             visible(session, warning).await?;
             continue;
@@ -894,12 +894,8 @@ async fn journey(captures: bool) -> Result {
             .await?;
         click(&session, "Collapse sidebar").await?;
         shots.push(("library", capture(&session, "library").await?));
-        click(&session, "Search titles").await?;
-        visible(
-            &session,
-            &format!("Enter a title to search {}.", library.title),
-        )
-        .await?;
+        click(&session, "Search").await?;
+        visible(&session, "Enter words to find a title.").await?;
         configure_title_search(&session).await?;
         session
             .locate("//*[@editable='true']")
@@ -911,12 +907,8 @@ async fn journey(captures: bool) -> Result {
         click(&session, &item.title).await?;
         visible(&session, &format!("{} · {}", item.kind, item.year)).await?;
         session
-            .locate("//Button[@name='Play']")
+            .locate("//*[@role='button' and (@name='Play' or @name='Resume')]")
             .wait_for_count(1)
-            .await?;
-        session
-            .locate("//Button[@name='Resume']")
-            .wait_for_count(0)
             .await?;
         let art = item.artwork.as_ref().unwrap();
         visible_detail_art(&session, &item).await?;
@@ -1030,7 +1022,7 @@ async fn settings_failure_recovery(session: &Arc<Session>) -> Result {
     let path = std::env::var("SCREENROOM_SETTINGS_PATH")?;
     fs::remove_file(&path)?;
     fs::create_dir(&path)?;
-    click(session, "Search titles").await?;
+    click(session, "Search").await?;
     visible(session, "Retry saving settings").await?;
     click(session, "Home").await?;
     visible(session, "Retry saving settings").await?;
@@ -1078,12 +1070,8 @@ async fn regression_search() -> Result {
             .wait_for_visible()
             .await?;
         click(&session, "Collapse sidebar").await?;
-        click(&session, "Search titles").await?;
-        visible(
-            &session,
-            &format!("Enter a title to search {}.", library.title),
-        )
-        .await?;
+        click(&session, "Search").await?;
+        visible(&session, "Enter words to find a title.").await?;
         configure_title_search(&session).await?;
         let mut chars = item.title.chars().collect::<Vec<_>>();
         let last = chars
@@ -1094,11 +1082,7 @@ async fn regression_search() -> Result {
         pending_search_action(&session, &prefix, &last, "Search settings").await?;
         visible(&session, &item.title).await?;
         click(&session, "Clear query").await?;
-        visible(
-            &session,
-            &format!("Enter a title to search {}.", library.title),
-        )
-        .await?;
+        visible(&session, "Enter words to find a title.").await?;
         click(&session, "Home").await?;
         home_ready(&session).await?;
         click(&session, "Expand sidebar").await?;
@@ -1401,11 +1385,7 @@ async fn fault_recovery() -> Result {
         response_delay.clone(),
     );
     let session = launch(vec![]).await?;
-    visible(
-        &session,
-        "Catalog could not be loaded. Retry to read the server state.",
-    )
-    .await?;
+    visible(&session, "Couldn’t load Home.").await?;
     session.locate("//GridCell").wait_for_count(0).await?;
     healthy.store(true, Ordering::SeqCst);
     click(&session, "Retry").await?;
@@ -1417,7 +1397,7 @@ async fn fault_recovery() -> Result {
     );
     click(&session, "Expand sidebar").await?;
     click_library(&session, &library).await?;
-    click(&session, "Search titles").await?;
+    click(&session, "Search").await?;
     configure_title_search(&session).await?;
     session
         .locate("//*[@editable='true']")
@@ -1457,7 +1437,7 @@ async fn fault_recovery() -> Result {
     response_delay.store(0, Ordering::SeqCst);
     click(&delayed, "Expand sidebar").await?;
     click_library(&delayed, &library).await?;
-    click(&delayed, "Search titles").await?;
+    click(&delayed, "Search").await?;
     configure_title_search(&delayed).await?;
     delayed
         .locate("//*[@editable='true']")

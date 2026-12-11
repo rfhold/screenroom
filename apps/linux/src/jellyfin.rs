@@ -63,18 +63,39 @@ impl App {
         let panel = &self.profile_panel;
         panel.append(&label("Jellyfin profile", "row-heading"));
         panel.append(&label(
-            "Server-saved progress mapping for this local user selector. This is not sign-in.",
+            "Link a Jellyfin profile to save and resume your progress. This doesn’t sign you in.",
             "muted",
         ));
         if state.busy {
-            panel.append(&label("Loading Jellyfin profile settings…", "muted"));
+            panel.append(&label(
+                if state.reconcile_pending {
+                    "Checking your profile change…"
+                } else {
+                    "Loading Jellyfin profiles…"
+                },
+                "muted",
+            ));
         }
         if state.error {
-            panel.append(&label("Jellyfin profile state could not be confirmed. Retry reads server state only; no change will be repeated.", "muted"));
-            let retry = self.button("Retry Jellyfin settings", |app| {
-                let source = app.profile.borrow().source.clone();
-                app.load_profile(source);
-            });
+            panel.append(&label(
+                if state.reconcile_pending {
+                    "Couldn’t confirm your profile change. Check which profile is linked before trying again."
+                } else {
+                    "Couldn’t load Jellyfin profiles."
+                },
+                "muted",
+            ));
+            let retry = self.button(
+                if state.reconcile_pending {
+                    "Check linked profile"
+                } else {
+                    "Retry loading profiles"
+                },
+                |app| {
+                    let source = app.profile.borrow().source.clone();
+                    app.load_profile(source);
+                },
+            );
             retry.set_sensitive(!state.busy);
             panel.append(&retry);
         }
@@ -83,11 +104,11 @@ impl App {
         }
         if state.sources.is_empty() {
             if !state.busy && !state.error {
-                panel.append(&label("No Jellyfin sources are available.", "muted"));
+                panel.append(&label("No Jellyfin servers are available.", "muted"));
             }
             return;
         }
-        panel.append(&label("Jellyfin source", "muted"));
+        panel.append(&label("Jellyfin server", "muted"));
         let source_names = state
             .sources
             .iter()
@@ -102,7 +123,7 @@ impl App {
                 .unwrap_or(0) as u32,
         );
         sources.set_sensitive(!state.busy);
-        crate::home::accessible_label(&sources, "Jellyfin source");
+        crate::home::accessible_label(&sources, "Jellyfin server");
         let weak = Rc::downgrade(self);
         sources.connect_selected_notify(move |dropdown| {
             let Some(app) = weak.upgrade() else {
@@ -119,20 +140,22 @@ impl App {
             }
         });
         panel.append(&sources);
-        let current = if !state.known {
-            "Not confirmed"
-        } else if let Some(link) = &state.link {
-            state
-                .profiles
-                .iter()
-                .find(|p| p.id == link.jellyfin_user_id)
-                .map(|p| p.display_name.as_str())
-                .unwrap_or("Linked profile unavailable in choices")
-        } else {
-            "Not linked"
-        };
-        panel.append(&label(&format!("Current profile: {current}"), "muted"));
-        panel.append(&label("Profile", "muted"));
+        if state.known {
+            let current = if let Some(link) = &state.link {
+                match state
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == link.jellyfin_user_id)
+                {
+                    Some(profile) => format!("Linked profile: {}", profile.display_name),
+                    None => "The linked profile is no longer available.".into(),
+                }
+            } else {
+                "No profile linked.".into()
+            };
+            panel.append(&label(&current, "muted"));
+        }
+        panel.append(&label("Choose a profile", "muted"));
         let names = state
             .profiles
             .iter()
@@ -148,12 +171,12 @@ impl App {
                 .unwrap_or(gtk::INVALID_LIST_POSITION),
         );
         profiles.set_sensitive(!state.busy && state.known && !state.profiles.is_empty());
-        crate::home::accessible_label(&profiles, "Jellyfin profile");
+        crate::home::accessible_label(&profiles, "Choose a Jellyfin profile");
         panel.append(&profiles);
         if state.known && state.profiles.is_empty() {
-            panel.append(&label("No enabled profiles are available.", "muted"));
+            panel.append(&label("No profiles are available on this server.", "muted"));
         }
-        let save = self.button("Save Jellyfin profile", |app| {
+        let save = self.button("Link profile", |app| {
             let selected = app.profile.borrow().selected.clone();
             app.change_profile(Some(selected));
         });
@@ -181,7 +204,7 @@ impl App {
             }
         });
         panel.append(&save);
-        let unlink = self.button("Unlink Jellyfin profile", |app| app.change_profile(None));
+        let unlink = self.button("Unlink profile", |app| app.change_profile(None));
         unlink.set_sensitive(!state.busy && state.known && state.link.is_some());
         panel.append(&unlink);
     }
@@ -334,11 +357,17 @@ impl App {
             if !state.owner.current(generation) { return; }
             state.busy = false;
             let reconciled = match result {
-                Ok(Ok((link, confirmed, ambiguous))) => {
+                Ok(Ok((link, confirmed, _))) => {
                     state.selected = link.as_ref().map(|l| l.jellyfin_user_id.clone()).or_else(|| state.profiles.first().map(|p| p.id.clone())).unwrap_or_default();
                     state.link = link; state.known = true;
                     state.reconcile_pending = false;
-                    state.status = if !confirmed { "The requested change was not confirmed. Current server state is shown; choose a profile before trying again." } else if ambiguous { "Server state checked: profile change is saved." } else { "Profile change saved on the server." }.into();
+                    state.status = if !confirmed {
+                        "The profile change didn’t take effect. Check the linked profile before trying again."
+                    } else if state.link.is_some() {
+                        "Jellyfin profile linked."
+                    } else {
+                        "Jellyfin profile unlinked."
+                    }.into();
                     true
                 }
                 _ => { state.error = true; false }

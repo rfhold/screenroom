@@ -24,16 +24,16 @@ internal class CorePlaybackGateway(private val client: Client) : PlaybackGateway
 }
 
 internal fun playbackFailure(error: Exception): String = when ((error as? ClientException.Playback)?.code) {
-    PlaybackErrorCode.PROFILE_REQUIRED -> "Select a personal Jellyfin profile before playback."
-    PlaybackErrorCode.PROFILE_CHANGED -> "Your personal Jellyfin profile changed. Return to details before playback."
-    PlaybackErrorCode.SOURCE_UNAVAILABLE -> "This source is unavailable."
-    PlaybackErrorCode.ITEM_UNAVAILABLE -> "This title is unavailable for playback."
-    PlaybackErrorCode.UNSUPPORTED_MEDIA -> "This media format is unsupported."
+    PlaybackErrorCode.PROFILE_REQUIRED -> "Choose a Jellyfin profile before you play this title."
+    PlaybackErrorCode.PROFILE_CHANGED -> "Your Jellyfin profile changed. Return to title details to play again."
+    PlaybackErrorCode.SOURCE_UNAVAILABLE -> "The server for this title is unavailable."
+    PlaybackErrorCode.ITEM_UNAVAILABLE -> "This title is not available to play."
+    PlaybackErrorCode.UNSUPPORTED_MEDIA -> "This device cannot play this media format."
     PlaybackErrorCode.TRANSCODING_UNAVAILABLE -> "Compatible playback is unavailable on this server."
-    PlaybackErrorCode.PLAYBACK_AUTHORIZATION_UNAVAILABLE -> "The server could not authorize personal playback."
-    PlaybackErrorCode.PLAYBACK_CONFLICT -> "Playback conflicts with another session or source. Choose the exact library or stop the other session."
-    PlaybackErrorCode.SESSION_EXPIRED -> "This playback session expired. Return to details before playback."
-    PlaybackErrorCode.CAPACITY_EXHAUSTED -> "Playback capacity is full. Stop another session before playback."
-    PlaybackErrorCode.OPERATION_CONFLICT -> "The playback operation conflicts with server state. Check the session."
-    else -> "Playback preparation is unconfirmed. Retry uses the same request; no new session is created."
+    PlaybackErrorCode.PLAYBACK_AUTHORIZATION_UNAVAILABLE -> "The server could not verify playback access for your Jellyfin profile."
+    PlaybackErrorCode.PLAYBACK_CONFLICT -> "Choose the title from a specific library or stop the other playback session."
+    PlaybackErrorCode.SESSION_EXPIRED -> "This playback session expired. Return to title details to play again."
+    PlaybackErrorCode.CAPACITY_EXHAUSTED -> "Too many titles are playing. Stop another session and try again."
+    PlaybackErrorCode.OPERATION_CONFLICT -> "Could not make that playback change. Check playback status in Settings."
+    else -> "Could not confirm playback. Retry in Settings without opening another session."
 }

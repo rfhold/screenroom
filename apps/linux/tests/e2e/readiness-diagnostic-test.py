@@ -15,10 +15,11 @@ assert harness.index("return Ok(());", readiness) < harness.index('enter_stage(&
 assert 'if phase != "capture" {' in harness
 assert harness.index('if phase != "capture" {') < harness.index("evidence.write(&item, &instance)")
 assert "const A11Y" not in harness and ".set_default_timeout" not in harness
-play_call = harness.index('click(&session, "Play").await?;')
+play_call = harness.index('activate_settled(&session, DETAIL_PLAY, 0).await?;')
 assert harness.index("evidence.play_attempted = true;") < play_call
 assert harness.index("evidence.play_return_confirmed = true;") > play_call
-shutdown = harness.index('let shutdown = if phase == "readiness"')
+shutdown = harness.index("let shutdown =")
+assert harness[shutdown:].split("=", 1)[1].lstrip().startswith('if phase == "readiness"')
 assert harness.index("result?;", shutdown) < harness.index("cleanup??;", shutdown) < harness.index("shutdown?;", shutdown)
 assert "stop_readiness(session, accessibility_failed).await" in harness
 helpers = source[source.index("const DIAGNOSTIC_MARKERS:"):source.index("fn idle_diagnostics_enabled(")]

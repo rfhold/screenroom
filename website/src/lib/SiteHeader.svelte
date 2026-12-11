@@ -3,7 +3,7 @@
 
   const links = [
     { href: '/showcase/', label: 'Showcase' },
-    { href: '/docs/', label: 'Docs' },
+    { href: '/docs/', label: 'Documentation' },
     { href: '/about/', label: 'About' },
     { href: '/download/', label: 'Download' }
   ];
@@ -15,9 +15,9 @@
     <img class="brand-mark" src="/favicon.svg" alt="" width="28" height="28" />
     Screenroom
   </a>
-  <nav aria-label="Main">
+  <nav aria-label="Main navigation">
     {#each links as link}
-      <a href={link.href} aria-current={page.url.pathname.startsWith(link.href) ? 'page' : undefined}>{link.label}</a>
+      <a href={link.href} aria-current={page.url.pathname === link.href ? 'page' : page.url.pathname.startsWith(link.href) ? 'location' : undefined}>{link.label}</a>
     {/each}
   </nav>
 </header>
@@ -33,6 +33,6 @@
   nav a:hover, nav a[aria-current] { color: var(--text-primary); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.5em; }
   @media (max-width: 640px) {
     .site-header { align-items: flex-start; flex-direction: column; gap: var(--space-1); }
-    nav { width: 100%; justify-content: space-between; gap: 0.5rem; }
+    nav { column-gap: var(--space-3); }
   }
 </style>

@@ -47,7 +47,7 @@ export function playbackPlatforms(value: unknown): PlaybackPlatform[] {
   });
 }
 
-const currentPlayback = playbackPlatforms(playback);
+const playbackEvidence = playbackPlatforms(playback);
 
 export type Screenshot = {
   src: string;
@@ -73,28 +73,28 @@ export type Shell = {
 };
 
 const flows = [
-  { slug: 'home', name: 'Home', caption: 'This historical fixture-backed capture shows titles and artwork from the original mock-server catalog.' },
-  { slug: 'sidebar', name: 'Expanded sidebar', caption: 'The expanded sidebar exposes the shell’s navigation destinations.' },
-  { slug: 'library', name: 'Movies library', caption: 'This historical fixture-backed capture shows the original mock-server movie collection.' },
-  { slug: 'search', name: 'Search', caption: 'This historical fixture-backed capture shows a search of the original mock-server catalog.' },
-  { slug: 'detail', name: 'Title details', caption: 'This historical fixture-backed capture shows title information from the original mock-server catalog.' }
+  { slug: 'home', name: 'Home', caption: 'Rows of titles and poster art on the Home screen.' },
+  { slug: 'sidebar', name: 'Expanded sidebar', caption: 'An open sidebar with links to the main screens.' },
+  { slug: 'library', name: 'Movies library', caption: 'A grid of posters from the example movie library.' },
+  { slug: 'search', name: 'Search', caption: 'Title results for a search in the example catalog.' },
+  { slug: 'detail', name: 'Title details', caption: 'Artwork and details for a title in the example catalog.' }
 ];
 
-export function captures(slug: string, name: string, platforms: PlaybackPlatform[] = currentPlayback): Flow[] {
+export function captures(slug: string, name: string, platforms: PlaybackPlatform[] = playbackEvidence): Flow[] {
   const browse: Flow[] = flows.map((flow) => ({
     ...flow,
     provenance: 'Historical E2E capture · Mock-server fixtures',
     screenshots: slug === 'web'
       ? (['desktop', 'mobile'] as const).map((viewport) => ({
           src: `/showcase/web/${viewport}${flow.slug === 'home' ? '' : `-${flow.slug}`}.png`,
-          label: `${viewport === 'desktop' ? 'Desktop' : 'Mobile'} browser`,
-          alt: `Screenroom Web ${flow.name.toLowerCase()} at a ${viewport} viewport. ${flow.caption}`,
+          label: viewport === 'desktop' ? 'Desktop browser' : 'Mobile browser',
+          alt: flow.caption,
           viewport
         }))
       : [{
           src: `/showcase/${slug}/${flow.slug}.png`,
           label: name,
-          alt: `Screenroom ${name} ${flow.name.toLowerCase()}. ${flow.caption}`
+          alt: flow.caption
         }]
   }));
   const evidence = platforms.find((platform) => platform.slug === slug);
@@ -102,7 +102,7 @@ export function captures(slug: string, name: string, platforms: PlaybackPlatform
     slug: 'playback',
     name: 'Playback',
     caption: evidence
-      ? `${evidence.item.title} (${evidence.item.year}) · Platform outcome: ${evidence.outcome}. Captures document observed states, not complete playback acceptance.`
+      ? `${evidence.item.title} (${evidence.item.year}) from Jellyfin.`
       : 'No playback screenshots for this app.',
     provenance: evidence?.provenance ?? 'Not captured',
     screenshots: [],
@@ -111,17 +111,17 @@ export function captures(slug: string, name: string, platforms: PlaybackPlatform
 }
 
 export const shells: Shell[] = [
-  { slug: 'ios', name: 'iOS', description: 'The native SwiftUI shell on iPhone.', flows: captures('ios', 'iOS') },
-  { slug: 'ipados', name: 'iPadOS', description: 'The native SwiftUI shell on iPad.', flows: captures('ipados', 'iPadOS') },
-  { slug: 'macos', name: 'macOS', description: 'The native SwiftUI desktop shell.', flows: captures('macos', 'macOS') },
-  { slug: 'tvos', name: 'tvOS', description: 'The native SwiftUI shell for Apple TV.', flows: captures('tvos', 'tvOS') },
-  { slug: 'android', name: 'Android', description: 'The native Compose mobile shell.', flows: captures('android', 'Android') },
-  { slug: 'android-tv', name: 'Android TV', description: 'The native Compose TV shell.', flows: captures('android-tv', 'Android TV') },
-  { slug: 'linux', name: 'Linux', description: 'The native GTK4 and libadwaita desktop shell.', flows: captures('linux', 'Linux') },
+  { slug: 'ios', name: 'iOS', description: 'iPhone', flows: captures('ios', 'iOS') },
+  { slug: 'ipados', name: 'iPadOS', description: 'iPad', flows: captures('ipados', 'iPadOS') },
+  { slug: 'macos', name: 'macOS', description: 'Mac', flows: captures('macos', 'macOS') },
+  { slug: 'tvos', name: 'tvOS', description: 'Apple TV', flows: captures('tvos', 'tvOS') },
+  { slug: 'android', name: 'Android', description: 'Phone', flows: captures('android', 'Android') },
+  { slug: 'android-tv', name: 'Android TV', description: 'TV', flows: captures('android-tv', 'Android TV') },
+  { slug: 'linux', name: 'Linux', description: 'Desktop', flows: captures('linux', 'Linux') },
   {
     slug: 'web',
     name: 'Web',
-    description: 'The Svelte web client, separate from this static website.',
+    description: 'Desktop and mobile browsers',
     flows: captures('web', 'Web')
   }
 ];

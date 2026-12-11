@@ -55,10 +55,10 @@ assert.equal((journey.match(/activate\(stop, in: app\)/g) ?? []).length, 1);
 assert.ok(source.includes('attachment.name = "playback-stop-fields.json"'));
 for (const message of [
     'Playback stopped.',
-    'Playback stopped locally; provider cleanup is pending.',
-    'Playback stopped locally; the final personal report is not confirmed. Check session state or retry the identical Stop request.',
-    'Playback stopped locally. Server cleanup is unconfirmed. Retry Stop uses the same final position and request.',
-    ' An earlier personal-report outcome remains unknown.',
+    'Playback stopped on this device. The server hasn’t finished yet.',
+    'Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop.',
+    'Playback stopped on this device. Couldn’t confirm that the server stopped. Retry Stop keeps your final position.',
+    ' Screenroom couldn’t confirm earlier watch progress.',
 ]) {
     assert.ok(nativeSource.includes(`"${message}"`), 'Stop classifier accepts only current fixed production messages');
 }
@@ -81,10 +81,14 @@ const originalJourney = journey
     .replace('            if volumeOnly { attachClockFields("volume-paused", in: app) }\n', '')
     .replace('            if !volumeOnly {\n            for (id, control)', '            for (id, control)')
     .replace('            #endif\n            }\n            openMenu("volume", in: app)', '            #endif\n            openMenu("volume", in: app)')
+    .replace('let loading = app.progressIndicators["playback.busy"]',
+        'let loading = app.progressIndicators.matching(NSPredicate(format: "label == \'Contacting playback gateway\'")).firstMatch')
+    .replace('let progress = app.progressIndicators["playback.busy"]',
+        'let progress = app.progressIndicators["Contacting playback gateway"]')
     .replace('Focused actual volume/mute reproduction', 'Focused actual volume/seek/mute reproduction');
 assert.equal(createHash('sha256').update(originalJourney).digest('hex'),
     '354e9814a466fae8621cde5df92e7a3b9532865c0039a1bb3a1cff801ce432b4',
-    'Removing only the approved Stop observer and prior mode/receipt delta restores the entire original journey byte-for-byte');
+    'Normalizing the Stop observer, mode and receipt changes, and progress selectors restores the original journey byte-for-byte');
 assert.ok(source.includes('attachClockFields("failure", in: app)'));
 assert.ok(source.includes('receipt["clock_fields"] = clockFieldsReceipt(in: app)'));
 for (const guard of [
@@ -653,10 +657,10 @@ func stopField(_ label: Any? = nil, value: Any? = nil, role: UInt = 48, identifi
 }
 let stoppedMessage = "Playback stopped."
 // Actual frame supplies the complete text; status.value Swift type remains unverified until runtime.
-let pendingMessage = "Playback stopped locally; provider cleanup is pending."
-let personalMessage = "Playback stopped locally; the final personal report is not confirmed. Check session state or retry the identical Stop request."
-let serverMessage = "Playback stopped locally. Server cleanup is unconfirmed. Retry Stop uses the same final position and request."
-let personalSuffix = " An earlier personal-report outcome remains unknown."
+let pendingMessage = "Playback stopped on this device. The server hasn’t finished yet."
+let personalMessage = "Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop."
+let serverMessage = "Playback stopped on this device. Couldn’t confirm that the server stopped. Retry Stop keeps your final position."
+let personalSuffix = " Screenroom couldn’t confirm earlier watch progress."
 let stopMessages: [(String, PlaybackCapturePolicy.StopOutcome)] = [
     (stoppedMessage, .stopped), (pendingMessage, .providerPending),
     (personalMessage, .personalUnconfirmed), (serverMessage, .serverUnconfirmed)

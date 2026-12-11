@@ -1,27 +1,25 @@
 <svelte:head>
-  <title>Docs · Screenroom</title>
-  <meta name="description" content="Screenroom’s local backend, Jellyfin integration, and requirements for production authentication." />
+  <title>Documentation · Screenroom</title>
+  <meta name="description" content="How the Screenroom server connects to Jellyfin and what the local setup requires." />
 </svelte:head>
 
 <div class="container">
-  <header class="page-intro"><p class="eyebrow">Documentation</p><h1>The next chapter.</h1><p class="lead">Public documentation is not ready yet. Repository guides cover the persistent local backend and shared Rust core. No production service exists.</p></header>
+  <header class="page-intro">
+    <h1>Documentation</h1>
+    <p class="lead">This page describes the local Screenroom setup. The project repository contains the build and setup guides.</p>
+  </header>
   <div class="prose">
     <section aria-labelledby="backend-title">
-      <h2 id="backend-title">Intended backend architecture.</h2>
-      <p>Catalog and user services expose local gRPC and gRPC-Web reads over PostgreSQL. A durable worker indexes media from managed Jellyfin connections. Clients store preferences locally.</p>
-      <p>The playback gateway manages Jellyfin playback sessions and serves media to clients.</p>
-      <p>The intended business responsibilities are:</p>
-      <ul>
-        <li><code>screenroom-user</code>: user accounts and playback-provider associations where supported, with Jellyfin first.</li>
-        <li><code>screenroom-catalog</code>: the catalog index, embeddings, and links between items in other catalogs.</li>
-        <li><code>screenroom-playback-gateway</code>: a standalone executable for playback-provider integration.</li>
-      </ul>
-      <p>The intended deployment places these three services behind one public DNS hostname. Ingress routes requests by fully qualified gRPC service/method path or HTTP path. DNS resolves the hostname; it does not route request paths.</p>
-      <p>The intended production contract requires each backend to validate authentication independently. Ingress authentication alone does not establish trust.</p>
-      <p>The local Compose stack uses Envoy path routes on loopback, not a production deployment. It provides no authentication verifier. Shared telemetry supplies logs, trace context, and optional OTLP trace export.</p>
-      <p>Catalog RPCs use <code>screenroom.catalog.v1</code>; UserService uses <code>screenroom.user.v1</code>. Shared search types use <code>screenroom.common.v1</code>. No legacy preference-service aliases exist.</p>
-      <p>Exact vector search covers eligible source documents and reports lexical degradation explicitly. Private Garage storage supplies verified artwork through the same public origin. Local user UUIDs select state. They do not authenticate callers. Private operator and internal RPCs stay outside public edge routes.</p>
+      <h2 id="backend-title">Screenroom server</h2>
+      <p>The server connects to Jellyfin and indexes selected libraries in PostgreSQL. Its catalog service supplies library, title, and search results to the apps.</p>
+      <p>To play a title, link a Jellyfin profile in Screenroom and enable Quick Connect on your Jellyfin server.</p>
+      <p>The apps keep preferences on the device. A local user ID selects a Screenroom user; it does not authenticate that user.</p>
     </section>
-    <div class="notice"><h2>For now, take a look around.</h2><p>The showcase offers actual client screenshots. About explains the project’s purpose, current state, and future direction.</p><div class="actions"><a class="button" href="/showcase/">Explore the showcase <span aria-hidden="true">↗</span></a><a class="text-link" href="/about/">About Screenroom</a></div></div>
+    <section aria-labelledby="access-title">
+      <h2 id="access-title">Access limits</h2>
+      <p>The local setup uses a trusted network. Do not expose it to the public internet.</p>
+      <p>The public deployment design uses one hostname for the catalog, user, and playback services. Each service needs its own authentication checks.</p>
+      <p>The local setup does not supply those checks. A private network or authentication at the proxy does not replace them.</p>
+    </section>
   </div>
 </div>

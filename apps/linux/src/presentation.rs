@@ -50,9 +50,9 @@ pub fn episode_labels(meta: &str, season: bool) -> EpisodeLabels {
 }
 pub fn row_error(code: &str) -> &'static str {
     if code == "progress_unavailable" {
-        "Continue Watching is unavailable. Jellyfin progress could not be read. Other catalog rows remain available."
+        "Couldn’t load your Jellyfin progress."
     } else {
-        "This row could not be loaded. Other catalog rows remain available."
+        "Couldn’t load titles in this section."
     }
 }
 pub fn season_context(item_parent: Option<&str>, displayed: Option<&str>, is_season: bool) -> bool {
@@ -71,7 +71,7 @@ pub fn safe_external_url(value: &str) -> bool {
 }
 pub fn reference_status(value: &str) -> String {
     if value == "source_supplied" {
-        "Identifier supplied by Jellyfin".into()
+        "Provided by Jellyfin".into()
     } else {
         value.replace('_', " ")
     }
@@ -140,7 +140,7 @@ mod tests {
     }
     #[test]
     fn row_errors_never_echo_private_text() {
-        assert!(row_error("progress_unavailable").contains("Continue Watching"));
+        assert!(row_error("progress_unavailable").contains("Jellyfin progress"));
         assert!(!row_error("private-id: raw backend error").contains("private"));
     }
 }

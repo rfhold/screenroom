@@ -288,16 +288,16 @@ enum PlaybackCapturePolicy {
 
     static func stopObservation(_ value: Any?) -> StopObservation? {
         guard var text = value as? String, text.utf8.count <= 512 else { return nil }
-        let suffix = " An earlier personal-report outcome remains unknown."
+        let suffix = " Screenroom couldn’t confirm earlier watch progress."
         let earlierUnknown = text.hasSuffix(suffix)
         if earlierUnknown { text.removeLast(suffix.count) }
         let outcome: StopOutcome
         switch text {
         case "Playback stopped.": outcome = .stopped
-        case "Playback stopped locally; provider cleanup is pending.": outcome = .providerPending
-        case "Playback stopped locally; the final personal report is not confirmed. Check session state or retry the identical Stop request.":
+        case "Playback stopped on this device. The server hasn’t finished yet.": outcome = .providerPending
+        case "Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop.":
             outcome = .personalUnconfirmed
-        case "Playback stopped locally. Server cleanup is unconfirmed. Retry Stop uses the same final position and request.":
+        case "Playback stopped on this device. Couldn’t confirm that the server stopped. Retry Stop keeps your final position.":
             guard !earlierUnknown else { return nil }
             outcome = .serverUnconfirmed
         default: return nil
@@ -359,9 +359,9 @@ enum PlaybackCapturePolicy {
         case "": return "empty"
         case "Preparing playback…": return "preparing"
         case "Playback stopped.": return "stopped"
-        case "Playback stopped locally; provider cleanup is pending.": return "stopped-provider-pending"
-        case "The gateway could not prepare playback. Retry uses the identical request.": return "gateway-preparation-error"
-        case "Playback could not be confirmed. Retry preparation uses the identical request; it never starts a second session.": return "preparation-unconfirmed"
+        case "Playback stopped on this device. The server hasn’t finished yet.": return "stopped-provider-pending"
+        case "Couldn’t prepare playback. Retry playback uses the same request.": return "gateway-preparation-error"
+        case "Couldn’t confirm playback. Retry playback uses the same request and won’t start a second session.": return "preparation-unconfirmed"
         default: return "redacted-unrecognized"
         }
     }
@@ -559,7 +559,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             observeAbsoluteSeek(app)
             return
         }
-        let loading = app.progressIndicators.matching(NSPredicate(format: "label == 'Contacting playback gateway'")).firstMatch
+        let loading = app.progressIndicators["playback.busy"]
         if loading.exists {
             capture(app, "loading", "Loading", "Playback gateway progress indicator is visible.")
         } else {
@@ -622,7 +622,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             if position.exists && position.isEnabled {
                 let before = try XCTUnwrap(absoluteClock(in: app), "Adjustable timeline requires one actual elapsed/duration clock; unknown units cannot authorize input")
                 let plan = try XCTUnwrap(PlaybackCapturePolicy.absoluteSeekPlan(before), "Actual clock must support a well-separated slider target")
-                let progress = app.progressIndicators["Contacting playback gateway"]
+                let progress = app.progressIndicators["playback.busy"]
                 XCTAssertTrue(play.exists && play.isEnabled && play.label == "Play" && !progress.exists,
                               "Absolute seek requires settled paused controls before the single request")
                 position.adjust(toNormalizedSliderPosition: plan.normalizedTarget)
@@ -801,7 +801,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             clock: clock, sliderValue: position.exists ? position.value : nil, requested: requested,
             playExists: play.exists, playEnabled: play.exists && play.isEnabled, playLabel: play.exists ? play.label : nil,
             sliderEnabled: position.exists && position.isEnabled,
-            gatewayProgress: app.progressIndicators["Contacting playback gateway"].exists,
+            gatewayProgress: app.progressIndicators["playback.busy"].exists,
             status: status.exists ? status.label : nil, preparation: diagnostic)
         receipt["seek_correlation"] = PlaybackCapturePolicy.seekCorrelationReceipt(diagnostic) ?? NSNull()
         receipt["clock_fields"] = clockFieldsReceipt(in: app)
@@ -824,7 +824,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         var issues: [String] = []
         let play = app.buttons["playback.play"]
         let position = app.sliders["playback.position"]
-        let progress = app.progressIndicators["Contacting playback gateway"]
+        let progress = app.progressIndicators["playback.busy"]
         if wait(play, "enabled == true AND label == 'Play'"), activate(play, in: app) {
             if wait(play, "enabled == true AND label == 'Pause'"), activate(play, in: app) {
                 let paused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1154,7 +1154,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         let predicate = NSPredicate { _, _ in
             let buttons = app.buttons.matching(identifier: "playback.\(control)").allElementsBoundByIndex
             return buttons.count == 1 && buttons[0].isEnabled && buttons[0].isHittable &&
-                !self.menuClose(app).exists && !app.progressIndicators["Contacting playback gateway"].exists &&
+                !self.menuClose(app).exists && !app.progressIndicators["playback.busy"].exists &&
                 (stopped || (app.buttons["playback.play"].isEnabled && app.buttons["playback.play"].label == "Play"))
         }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: app)], timeout: 15), .completed,
@@ -1235,11 +1235,11 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let snapshot = self.stopFields(in: app)
             return snapshot.count == 1 && PlaybackCapturePolicy.identifiedStopOutcome(snapshot.fields) != nil &&
-                !app.progressIndicators["Contacting playback gateway"].exists
+                !app.progressIndicators["playback.busy"].exists
         }, object: app)
         let ready = XCTWaiter.wait(for: [settled], timeout: 15) == .completed
         let snapshot = stopFields(in: app)
-        let progress = app.progressIndicators["Contacting playback gateway"].exists
+        let progress = app.progressIndicators["playback.busy"].exists
         if clockReceiptsEnabled {
             let receipt = PlaybackCapturePolicy.stopFieldsReceipt(count: snapshot.count, fields: snapshot.fields, gatewayProgress: progress)
             if let data = try? JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]) {
@@ -1269,7 +1269,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             guard let after = self.timelineReading(position, in: app) else { return false }
             let play = app.buttons["playback.play"]
             return PlaybackCapturePolicy.timelineChanged(before, after) && play.isEnabled && play.label == "Play" &&
-                !app.progressIndicators["Contacting playback gateway"].exists
+                !app.progressIndicators["playback.busy"].exists
         }, object: app)
         return XCTWaiter.wait(for: [expectation], timeout: 15) == .completed
     }
@@ -1330,11 +1330,11 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
     @MainActor private func naturalError(in app: XCUIApplication) -> Bool {
         let status = app.staticTexts["playback.status"]
         let prefixes = [
-            "This media is unsupported.", "The server cannot provide a compatible transport.",
-            "This title or its source is unavailable.", "This transport cannot be played.",
-            "Playback is unavailable or its personal-state outcome is uncertain.",
-            "Choose a Jellyfin profile before playback.", "The Jellyfin profile changed.",
-            "The playback session expired.", "The playback gateway has no available capacity."
+            "This format doesn’t play on this device.", "The server can’t provide a format this device can play.",
+            "This title or its source is unavailable.", "This video won’t play.",
+            "Playback is unavailable, or Screenroom couldn’t confirm your watch progress.",
+            "Choose a Jellyfin profile in the sidebar", "Your Jellyfin profile changed.",
+            "The playback session expired.", "All playback slots are in use."
         ]
         return status.exists && prefixes.contains(where: { status.label.hasPrefix($0) })
     }
@@ -1343,7 +1343,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         let choice = app.buttons[label]
         let alreadySelected = choice.value as? String == "Selected"
         if PlaybackCapturePolicy.trackNeedsSelection(selected: alreadySelected) { activate(choice, in: app) }
-        let loading = app.progressIndicators["Contacting playback gateway"]
+        let loading = app.progressIndicators["playback.busy"]
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let row = app.buttons[label]
             let busy = loading.exists
@@ -1376,7 +1376,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             PlaybackCapturePolicy.volumeSettled(actual: self.volumePercent(in: app), target: target, previous: previous,
                                                controlsEnabled: app.buttons["Quieter"].isEnabled && app.buttons["Louder"].isEnabled,
                                                menuVisible: self.menuClose(app).exists,
-                                               transportBusy: app.progressIndicators["Contacting playback gateway"].exists)
+                                                transportBusy: app.progressIndicators["playback.busy"].exists)
         }, object: app)
         let ready = XCTWaiter.wait(for: [settled], timeout: 15) == .completed
         if !ready {
@@ -1415,7 +1415,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             "quieterEnabled=\(quieter.isEnabled)", "quieterHittable=\(quieter.isHittable)",
             "louderEnabled=\(louder.isEnabled)", "louderHittable=\(louder.isHittable)",
             "menuVisible=\(menuClose(app).exists)",
-            "gatewayProgress=\(app.progressIndicators["Contacting playback gateway"].exists)"
+            "gatewayProgress=\(app.progressIndicators["playback.busy"].exists)"
         ].joined(separator: "\n"))
         attachment.name = "playback-volume-input-\(event).txt"
         attachment.lifetime = .keepAlways

@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ScreenroomTheme {
-    static let content = Color(hex: "101010")
-    static let sidebar = Color(hex: "171717")
+    static let content = Color(white: 0.06)
+    static let sidebar = Color(white: 0.09)
     #if os(tvOS)
     static let posterWidth: CGFloat = 220
     static let inset: CGFloat = 40
@@ -18,11 +18,4 @@ enum ScreenroomTheme {
     static let detailMaxWidth: CGFloat = 1120
     static let personWidth: CGFloat = 140
     #endif
-}
-
-extension Color {
-    init(hex: String) {
-        let value = UInt64(hex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0
-        self.init(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
-    }
 }

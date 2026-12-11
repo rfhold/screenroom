@@ -30,14 +30,14 @@ Loading and unavailable states show a concise central message and relevant actio
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
 Labelled custom controls provide play, pause, seek, mute, and volume without auto-hiding.
 **Playback settings** contains track choices and expandable session information with explicit check/retry actions.
-Audio and subtitle choices renegotiate transport; subtitles distinguish WebVTT, burn-in, unavailable tracks, and Off.
+Audio and subtitle choices renegotiate transport. Subtitle options mark tracks shown in the video and unavailable tracks, and include **Off**.
 The initial conservative profile targets H.264/AAC MP4 and HLS through native video or pinned `hls.js`.
 Preparation uses a 30-second deadline; control uses 10 seconds, separate from three-second metadata calls.
 Autoplay refusal exposes an explicit Play action.
 
 Ordinary rerenders, viewport changes, and fullscreen changes preserve the player and its session.
 Close, navigation away, profile mutation, and unmount stop media and submit the final known position.
-Read-only **Check session state** preserves position and pause state for an unchanged transport.
+Read-only **Check playback status**, under **Session information**, preserves position and pause state for an unchanged transport.
 Ambiguous outcomes trigger state checks, not automatic personal-report replay.
 Explicit create/transport retries retain the same UUID and exact body only in memory.
 Reload restores no playback authority or journal.
@@ -247,15 +247,15 @@ Rendered screens receive no push updates; refresh or another read obtains curren
 See the [watched contract](../../docs/client-api.md#watched-state) for unknown values, source selection, and freshness.
 Backend acquisition requires separate [configuration and activation approval](../../docs/backend.md#watched-snapshots).
 
-Title details use a poster-and-summary header followed by full-width Cast and Crew sections. The detail surface is at most 1120 CSS pixels wide. At an available content width of 640 pixels or more the header uses a 200×300 poster beside the summary; below that it stacks a 160×240 poster above the summary. Provider badges use the returned identity, status and URL. Ratings retain their provider, scale and independent nullable vote count. No absent rating implies missing metadata or an invented provider connection. People wrap into square-photo cards with fully visible names and roles; character stills retain their labels.
+Title details use a poster-and-summary header followed by full-width Cast and Crew sections. The detail surface is at most 1120 CSS pixels wide. At an available content width of 640 pixels or more the header uses a 200×300 poster beside the summary; below that it stacks a 160×240 poster above the summary. Provider names link to catalog listings when a URL is available. **Rating and catalog details** shows reference status and rating information, including the scale and vote count when supplied. A missing rating does not imply missing metadata or a provider connection problem. People wrap into square-photo cards with fully visible names and roles; character stills retain their labels.
 
 Home always includes all libraries. Browse and search use the selected library. Breadcrumb links and browser history replace application Back buttons. Search retains the underlying browse hierarchy in its URL. Search waits 350ms after query edits and cancels stale timers. Movies and Shows default on; Episodes defaults off. At least one type and one search method remain selected.
 
-The Catalog selector intersects catalog membership with the query, library, types and methods. Library IDs, labels and ordering come from ListLibraries. Available search methods, types, sources, maximum query length and semantic description come from GetSearchCapabilities. Protocol labels translate control names without adding unsupported options. Empty results are reported as empty results, not an inferred provider connection state. Fresh Search resets catalog scope and methods; reload, history and detail-return links preserve the current scope.
+The Catalog selector intersects catalog membership with the query, library, types and methods. Library IDs, labels and ordering come from ListLibraries. Available methods, types, sources and the maximum query length come from GetSearchCapabilities. Search settings displays only supported options. Empty results do not imply a provider connection problem. Fresh Search resets catalog scope and methods; reload, history and detail-return links preserve the current scope.
 
 Search types persist in validated version-1 localStorage settings, not a server profile or account. URL types take precedence.
 Search methods reset on each fresh search. Search waits 350ms after query edits, cancels prior requests, and rejects stale generations.
-Semantic uses exact backend vectors; explicit degradation records explain lexical fallback. Title only disables Semantic without automatic restoration.
+Semantic matches by meaning. If the server reports a fallback, Search explains that matching by meaning was unavailable for some or all results. Title only disables Semantic without automatic restoration.
 
 No global subtitle preference exists. Ordinary settings files ignore the obsolete field.
 Subtitle controls belong to the active playback session.

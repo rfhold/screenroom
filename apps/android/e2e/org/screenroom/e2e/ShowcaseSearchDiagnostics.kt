@@ -2,6 +2,7 @@ package org.screenroom.e2e
 
 import android.app.Instrumentation
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -18,9 +19,13 @@ internal class ShowcaseSearchDiagnostics(
     private val title: String,
 ) {
     private var sequence = 0
-    private val labels = setOf("Title only", "Text (titles only)", "Text (titles and metadata)", "Fuzzy titles",
-        "Semantic", "Movies", "Shows", "Episodes", "All", "Search titles", "Search settings", "Load more",
-        "Expand sidebar", "Play", "Resume", title)
+    private val labels = setOf("Title only", "Text (titles only)", "Text (titles and metadata)", "Match similar titles",
+        "Match by meaning", "Movies", "Shows", "Episodes", "All", "Search", "Search settings", "Load more", "Retry loading results",
+        "Expand sidebar", "Play", "Resume", "Pause", "Playback settings", "Playback settings, audio and subtitles", title)
+    private val statusText = setOf("Searching titles…", "Loading more results…", "Could not load results.",
+        "Could not load more results.", "Matching by meaning is unavailable. Results use the other search methods.")
+    private val tags = setOf("content", "sidebar", "home-scope", "data-loading", "search-query", "search-results",
+        "detail-header", "playback-progress")
 
     fun capabilities(methods: List<String>, types: List<String>, sources: List<String>) {
         directory.mkdirs()
@@ -41,10 +46,10 @@ internal class ShowcaseSearchDiagnostics(
                 val config = node.config
                 nodes.put(JSONObject().put("depth", depth)
                     .put("role", config.getOrNull(SemanticsProperties.Role)?.toString())
-                    .put("tag", config.getOrNull(SemanticsProperties.TestTag)?.takeIf {
-                        it in setOf("content", "sidebar", "home-scope", "search-query", "search-effective-methods", "detail-header")
-                    })
+                    .put("tag", config.getOrNull(SemanticsProperties.TestTag)?.takeIf { it in tags })
                     .put("descriptions", JSONArray(config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().filter { it in labels }))
+                    .put("status_text", JSONArray(config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }.filter { it in statusText }))
+                    .put("clickable", config.contains(SemanticsActions.OnClick))
                     .put("toggle", config.getOrNull(SemanticsProperties.ToggleableState)?.toString())
                     .put("disabled", config.getOrNull(SemanticsProperties.Disabled) != null)
                     .put("selected", config.getOrNull(SemanticsProperties.Selected))

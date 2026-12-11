@@ -218,6 +218,8 @@ final class NativePlayback {
         }
     }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var backgroundReport = false
+    var showsBusy: Bool { busy && (!backgroundReport || closed) }
     private(set) var message = ""
     private(set) var preparationDiagnostic: String?
     private(set) var seekDiagnostic: String?
@@ -383,17 +385,17 @@ final class NativePlayback {
 
     private func preparationError(_ error: Error) -> String {
         guard let error = error as? ClientError, case .Playback(let code) = error else {
-            return "Playback could not be confirmed. Retry preparation uses the identical request; it never starts a second session."
+            return "Couldn’t confirm playback. Retry playback uses the same request and won’t start a second session."
         }
         switch code {
-        case .profileRequired: return "Choose a Jellyfin profile before playback."
-        case .profileChanged: return "The Jellyfin profile changed. Return to details and press Play again."
-        case .unsupportedMedia: return "This media is unsupported. Native playback requires H.264/AAC MP4 or HLS."
-        case .transcodingUnavailable: return "The server cannot provide a compatible transport."
+        case .profileRequired: return "Choose a Jellyfin profile in the sidebar before you play this title."
+        case .profileChanged: return "Your Jellyfin profile changed. Go back to details and choose Play again."
+        case .unsupportedMedia: return "This format doesn’t play on this device. Screenroom supports H.264 video and AAC audio in MP4 or HLS."
+        case .transcodingUnavailable: return "The server can’t provide a format this device can play."
         case .sourceUnavailable, .itemUnavailable: return "This title or its source is unavailable."
-        case .sessionExpired: return "The playback session expired. Return to details and press Play again."
-        case .capacityExhausted: return "The playback gateway has no available capacity."
-        default: return "The gateway could not prepare playback. Retry uses the identical request."
+        case .sessionExpired: return "The playback session expired. Go back to details and choose Play again."
+        case .capacityExhausted: return "All playback slots are in use. Try again in a moment."
+        default: return "Couldn’t prepare playback. Retry playback uses the same request."
         }
     }
 
@@ -417,7 +419,7 @@ final class NativePlayback {
         guard !closed else { return }
         try accept(value)
         guard usable(value), let transport = value.transport else {
-            suspend("Playback is unavailable or its personal-state outcome is uncertain. Check session state or stop.")
+            suspend("Playback is unavailable, or Screenroom couldn’t confirm your watch progress. Check playback status or stop playback.")
             return
         }
         guard installedRevision != transport.revision else { return }
@@ -447,7 +449,7 @@ final class NativePlayback {
         guard !closed, generation == current else { return }
         blocked = false
         paused = true
-        message = "Ready. Press Play to start."
+        message = ""
         beginLoop()
     }
 
@@ -474,7 +476,7 @@ final class NativePlayback {
             guard !closed, value.transportRevision == installedRevision else { return }
             subtitleCues = try NativeSubtitleCue.parse(bytes)
         } catch {
-            if !closed { subtitleWarning = "Subtitles could not be loaded. Choose another track or Off." }
+            if !closed { subtitleWarning = "Couldn’t load subtitles. Choose another subtitle track or turn subtitles off." }
         }
     }
 
@@ -510,7 +512,9 @@ final class NativePlayback {
                 guard let self, !self.closed else { return }
                 self.capturePosition()
                 if self.player.currentItem?.status == .failed {
-                    self.suspend("This transport cannot be played. Check session state or request compatible H.264/AAC transport.")
+                    self.suspend(self.canFallback
+                        ? "This video won’t play. Try compatible playback or check playback status."
+                        : "This video won’t play. Check playback status or stop playback.")
                 }
                 if !self.paused, self.player.currentItem?.status == .readyToPlay,
                    self.player.currentItem?.duration.seconds.isFinite == true,
@@ -593,26 +597,26 @@ final class NativePlayback {
         let request = ReportPlaybackEventRequest(sessionId: value.sessionId, controlCapability: value.controlCapability,
             transportRevision: value.transportRevision, sequence: sequence, kind: kind,
             positionMs: String(position), paused: intendedPaused ?? paused, muted: player.isMuted, volume: Double(player.volume))
+        backgroundReport = kind == .heartbeat || kind == .progress
         busy = true
+        defer { backgroundReport = false; busy = false }
         do {
             let response = try await client.reportPlaybackEvent(request: request)
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
-            guard !closed else { busy = false; return }
+            guard !closed else { return }
             guard usable(next), response.reportOutcome == .confirmed else {
                 personalUncertain = true
-                suspend("Personal playback reporting is not confirmed. Check session state; reports will not replay automatically.")
-                busy = false
+                suspend("Couldn’t confirm your watch progress. Check playback status. Screenroom won’t resend the update automatically.")
                 return
             }
         } catch {
             personalUncertain = true
             if !closed {
-                suspend("Playback reporting is uncertain. Check session state or stop; no report is automatically replayed.")
+                suspend("Couldn’t confirm your watch progress. Check playback status or stop. Screenroom won’t resend the update automatically.")
                 await reconcileAfterFailure()
             }
         }
-        busy = false
     }
 
     func check() async {
@@ -623,16 +627,16 @@ final class NativePlayback {
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
             guard !closed else {
-                message = next.state == .stopped && !next.cleanupPending ? "Session stopped. Earlier uncertain personal reports remain unknown." : "Provider cleanup or final reporting is not confirmed."
+                message = next.state == .stopped && !next.cleanupPending ? "Playback stopped. The check didn’t confirm earlier watch progress." : "Couldn’t confirm that the server finished playback or saved your final position."
                 busy = false
                 return
             }
             if usable(next), next.transport != nil {
                 try await install(next)
                 blocked = false
-                message = paused ? "Session checked. Press Play to continue." : "Session checked."
-            } else { suspend("Session remains unavailable or uncertain. Stop playback; a check does not prove a personal reporting outcome.") }
-        } catch { message = "Session state could not be checked. No playback was replayed." }
+                message = paused ? "Playback is available. Choose Play to continue." : ""
+            } else { suspend("Playback is still unavailable. Stop playback. The check didn’t confirm your watch progress.") }
+        } catch { message = "Couldn’t check playback status. The check did not restart playback." }
         busy = false
     }
 
@@ -691,7 +695,7 @@ final class NativePlayback {
             try await install(next)
             if usable(next) { updateRequest = nil }
         } catch {
-            suspend("Transport outcome is uncertain. Check session state or explicitly retry the identical transport request.")
+            suspend("Couldn’t confirm the playback change. Check playback status or retry the change.")
             await reconcileAfterFailure()
         }
         busy = false
@@ -740,12 +744,12 @@ final class NativePlayback {
             let response = try await client.stopPlaybackSession(request: stopRequest!)
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
-            if next.cleanupPending { message = "Playback stopped locally; provider cleanup is pending." }
+            if next.cleanupPending { message = "Playback stopped on this device. The server hasn’t finished yet." }
             else if next.state == .stopped && next.reportOutcome == .confirmed { message = "Playback stopped." }
-            else { message = "Playback stopped locally; the final personal report is not confirmed. Check session state or retry the identical Stop request." }
-            if personalUncertain { message += " An earlier personal-report outcome remains unknown." }
+            else { message = "Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop." }
+            if personalUncertain { message += " Screenroom couldn’t confirm earlier watch progress." }
         } catch {
-            message = "Playback stopped locally. Server cleanup is unconfirmed. Retry Stop uses the same final position and request."
+            message = "Playback stopped on this device. Couldn’t confirm that the server stopped. Retry Stop keeps your final position."
             await reconcileAfterFailure()
         }
         busy = false
@@ -1287,6 +1291,7 @@ private struct NativePlaybackContent: View {
     @FocusState private var focusedControl: String?
     @AccessibilityFocusState(for: .voiceOver) private var accessibleControl: String?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(tvOS)
     @Namespace private var toolbarFocusScope
     @State private var menuReturn = NativePlayerMenuReturn()
@@ -1297,11 +1302,10 @@ private struct NativePlaybackContent: View {
     private var scrubBounds: PlaybackScrubBounds { PlaybackScrubBounds(duration: playback.duration) }
     private var unavailable: Bool { playback.busy || playback.blocked || playback.closed }
     private var hasNotice: Bool {
-        !playback.subtitleWarning.isEmpty ||
-            (!playback.message.isEmpty && playback.message != "Session checked." && !playback.message.hasPrefix("Ready."))
+        !playback.subtitleWarning.isEmpty || !playback.message.isEmpty
     }
     private var visibility: NativePlayerVisibility {
-        NativePlayerVisibility(paused: playback.paused, busy: playback.busy, blocked: playback.blocked,
+        NativePlayerVisibility(paused: playback.paused, busy: playback.showsBusy, blocked: playback.blocked,
             closed: playback.closed, notice: hasNotice, scrubbing: scrubbing, menuOpen: chrome.menu != nil,
             controlFocused: NativePlayerChromeState.focusPinsControls(television: television,
                 keyboardInput: keyboardInput, voiceOver: voiceOver, focus: focusedControl,
@@ -1332,7 +1336,7 @@ private struct NativePlaybackContent: View {
                     .padding(.bottom, chrome.visible ? layout.footerHeight + 12 : max(24, layout.inset))
                     .allowsHitTesting(false)
                 }
-                if playback.busy || hasNotice || playback.blocked || playback.closed {
+                if chrome.menu == nil && (playback.showsBusy || hasNotice) {
                     statusOverlay(width: geometry.size.width)
                 }
                 Group {
@@ -1365,7 +1369,7 @@ private struct NativePlaybackContent: View {
                 .disabled(chrome.menu != nil)
                 .allowsHitTesting(chrome.visible && chrome.menu == nil)
                 .accessibilityHidden(!chrome.visible || chrome.menu != nil)
-                .animation(.easeOut(duration: 0.2), value: chrome.visible)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: chrome.visible)
                 if let menu = chrome.menu {
                     Color.black.opacity(0.2).contentShape(Rectangle())
                         .onTapGesture { dismissMenu() }
@@ -1748,7 +1752,7 @@ private struct NativePlaybackContent: View {
         case .tracks:
             icon("Audio and subtitles", symbol: "captions.bubble", id: control.rawValue, layout: layout, selected: chrome.menu == .tracks) { openMenu(.tracks) }
         case .session:
-            icon("Playback settings and session", symbol: "gearshape", id: control.rawValue, layout: layout, selected: chrome.menu == .session) { openMenu(.session) }
+            icon("Playback settings", symbol: "gearshape", id: control.rawValue, layout: layout, selected: chrome.menu == .session) { openMenu(.session) }
         case .fullscreen:
             icon(playback.presentation.fullscreen ? "Exit fullscreen" : "Fullscreen",
                  symbol: playback.presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -1792,6 +1796,7 @@ private struct NativePlaybackContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     if menu == .volume {
+                        if hasNotice { notices.padding(8) }
                         Text("Volume \(Int((playback.volume * 100).rounded()))%").font(.callout).padding(8)
                             .accessibilityIdentifier("playback.volume.readout")
                         menuRow("Quieter", symbol: "minus", id: "volume.down", layout: layout) { playback.adjustVolume(by: -0.1) }.disabled(playback.busy)
@@ -1803,6 +1808,8 @@ private struct NativePlaybackContent: View {
                     } else {
                         sessionMenu(layout)
                     }
+                    if playback.showsBusy { busyIndicator.padding(8) }
+                    if hasNotice && menu != .volume { notices.padding(8) }
                 }.padding(8)
             }
         }
@@ -1815,7 +1822,7 @@ private struct NativePlaybackContent: View {
         #endif
     }
 
-    private func menuRow(_ label: String, symbol: String, id: String, layout: NativePlayerStageLayout,
+    private func menuRow(_ label: String, symbol: String? = nil, id: String, layout: NativePlayerStageLayout,
                           selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             if id.hasPrefix("volume.") { playback.recordDiagnostic("menu.action.\(id)") }
@@ -1823,7 +1830,9 @@ private struct NativePlaybackContent: View {
             action()
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: television ? 24 : 18)).frame(width: 28)
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: television ? 24 : 18)).frame(width: 28)
+                }
                 Text(label).font(television ? .callout : .body).multilineTextAlignment(.leading).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if selected { Image(systemName: "checkmark") }
@@ -1843,7 +1852,7 @@ private struct NativePlaybackContent: View {
 
     @ViewBuilder private func tracksMenu(_ layout: NativePlayerStageLayout) -> some View {
         if playback.session?.tracks.isEmpty != false {
-            Text("No track choices are available.").foregroundStyle(.white.opacity(0.7)).padding(8)
+            Text("No audio or subtitle tracks to choose from.").foregroundStyle(.white.opacity(0.7)).padding(8)
         }
         menuRow("Subtitles Off", symbol: "captions.bubble", id: "tracks.off", layout: layout,
                 selected: playback.session?.tracks.contains(where: { $0.kind == .subtitle && $0.selected }) == false) {
@@ -1886,43 +1895,50 @@ private struct NativePlaybackContent: View {
         }
         #endif
         if playback.session == nil && !playback.closed {
-            menuRow("Retry identical preparation", symbol: "arrow.clockwise", id: "session.create", layout: layout) {
+            menuRow("Retry playback", id: "session.create", layout: layout) {
                 Task { await playback.start() }
             }.disabled(playback.busy)
         }
         if playback.session != nil {
-            menuRow("Check session state", symbol: "checkmark.shield", id: "session.check", layout: layout) {
+            menuRow("Check playback status", id: "session.check", layout: layout) {
                 Task { await playback.check() }
             }.disabled(playback.busy)
             if playback.canRetryTransport {
-                menuRow("Retry identical transport request", symbol: "arrow.clockwise", id: "session.retry", layout: layout) {
+                menuRow("Retry playback change", id: "session.retry", layout: layout) {
                     Task { await playback.retryTransport() }
                 }.disabled(playback.busy)
             }
             if playback.canFallback {
-                menuRow("Request compatible H.264/AAC transport", symbol: "arrow.triangle.2.circlepath", id: "session.fallback", layout: layout) {
+                menuRow("Try compatible playback", id: "session.fallback", layout: layout) {
                     Task { await playback.compatibleTransport() }
                 }.disabled(playback.busy)
             }
-            menuRow(playback.closed ? "Retry identical Stop" : "Stop playback", symbol: "stop.fill", id: "session.stop", layout: layout) {
+            menuRow(playback.closed ? "Retry Stop" : "Stop playback", symbol: "stop.fill", id: "session.stop", layout: layout) {
                 Task {
                     if playback.closed { await playback.retryStop() }
                     else { await playback.close() }
                 }
             }.disabled(playback.busy)
         }
-        if !playback.message.isEmpty { Text(playback.message).font(.caption).foregroundStyle(.white.opacity(0.8)).padding(8) }
-        if !playback.subtitleWarning.isEmpty { Text(playback.subtitleWarning).font(.caption).foregroundStyle(.white.opacity(0.8)).padding(8) }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if !playback.message.isEmpty { Text(playback.message).accessibilityIdentifier("playback.status") }
+        if !playback.subtitleWarning.isEmpty { Text(playback.subtitleWarning) }
+    }
+
+    private var busyIndicator: some View {
+        ProgressView().tint(.white).accessibilityLabel("Playback update in progress")
+            .accessibilityIdentifier("playback.busy")
     }
 
     private func statusOverlay(width: CGFloat) -> some View {
         VStack(spacing: 12) {
-            if playback.busy { ProgressView().tint(.white).accessibilityLabel("Contacting playback gateway") }
-            if !playback.message.isEmpty && hasNotice {
-                Text(playback.message).lineLimit(3).accessibilityIdentifier("playback.status")
+            if playback.showsBusy { busyIndicator }
+            notices
+            if playback.blocked || (playback.closed && playback.session != nil) {
+                Text("Open Playback settings for more options.").font(.caption)
             }
-            if !playback.subtitleWarning.isEmpty { Text(playback.subtitleWarning).lineLimit(2) }
-            if playback.blocked || playback.closed { Text("Session options are under Playback settings.").font(.caption) }
         }
         .font(television ? .callout : .body).multilineTextAlignment(.center)
         .padding(16).frame(maxWidth: max(0, min(560, width - 32)))

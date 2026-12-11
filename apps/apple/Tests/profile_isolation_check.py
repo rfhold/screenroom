@@ -83,7 +83,7 @@ let check = Task { @MainActor in
         if cancel { old.cancel() }
         let before = profiles.invalidations.count
         await store.load(client: profiles)
-        precondition(!store.known && store.error.contains("still settling"))
+        precondition(!store.known && store.error.contains("still in progress"))
         store.deactivate()
         let home = Task { try await homeStore.load() }
         while !(await profiles.probe.homeReadStarted) && ContinuousClock.now < deadline { await Task.yield() }

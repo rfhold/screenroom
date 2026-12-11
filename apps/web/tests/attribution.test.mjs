@@ -41,6 +41,8 @@ test('item details omit rights and provenance panels while retaining item conten
     overview: 'Example overview', colors: ['#000000', '#ffffff'], providers: [
       { provider: 'Imdb', status: 'source_supplied', url: 'https://www.imdb.com/title/tt123/' },
       { provider: 'Tmdb', status: 'source_supplied', url: 'https://www.themoviedb.org/movie/123' },
+      { provider: 'Unverified provider', status: 'unverified', url: '' },
+      { provider: 'Other provider', status: 'future_status', url: '' },
     ],
     rights, metadataRights: { label: 'Metadata terms', attribution: 'Metadata author' },
     provenanceNotes: ['Server correction'], metadataRetrievedAt: '2030-01-01',
@@ -49,8 +51,11 @@ test('item details omit rights and provenance panels while retaining item conten
     crew: [{ id: 'crew', name: 'Crew member', role: 'Director', artwork: art }],
   } });
   for (const text of ['Example title', 'Example overview', 'Cast member', 'Crew member']) assert.ok(html.includes(text), text);
-  for (const text of ['Imdb', 'Tmdb', 'Identifier supplied by Jellyfin', 'https://www.imdb.com/title/tt123/', 'https://www.themoviedb.org/movie/123']) assert.ok(html.includes(text), text);
-  assert.doesNotMatch(html, /source_supplied/);
+  for (const text of ['Imdb', 'Tmdb', 'Jellyfin supplied this catalog reference.', 'https://www.imdb.com/title/tt123/', 'https://www.themoviedb.org/movie/123']) assert.ok(html.includes(text), text);
+  const content = html.replace(/<!--[\s\S]*?-->/g, '');
+  assert.ok(content.includes('Unverified provider · Catalog reference not verified. · Link unavailable'));
+  assert.ok(content.includes('Other provider · Catalog status unknown. · Link unavailable'));
+  assert.doesNotMatch(html, /source_supplied|future_status|<a[^>]*>[^<]*(?:Unverified|Other) provider/);
   assert.doesNotMatch(html, /<footer|provider-attribution|Data &amp; artwork credits/);
   for (const text of ['Title rights', 'Metadata rights', 'Artwork rights', 'Rights not supplied', 'Title terms', 'Metadata terms', 'Title author', 'Metadata author', 'Server correction', 'Metadata retrieved', '2030-01-01', 'Poster author', 'Portrait author', 'CC BY 3.0', 'https://example.org/license', 'https://example.org/source', 'Cropped for display', 'Source &amp; provenance']) assert.ok(!html.includes(text), text);
 });

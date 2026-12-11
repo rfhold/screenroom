@@ -283,7 +283,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     });
     await page.getByRole('button', { name: 'Playback settings', exact: true }).click();
     await page.getByText('Session information', { exact: true }).click();
-    await page.getByRole('button', { name: 'Check session state', exact: true }).click();
+    await page.getByRole('button', { name: 'Check playback status', exact: true }).click();
     await page.waitForFunction(() => window.checkedReads === 1);
     const afterCheck = await page.locator('video').evaluate(video => ({
       paused: video.paused, time: video.currentTime, changes: window.checkMediaChanges,

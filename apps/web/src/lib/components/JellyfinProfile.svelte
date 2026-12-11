@@ -6,7 +6,12 @@
   import { changeJellyfinLink } from '../core/jellyfin.mjs';
   import { revokePlayback } from '../core/playback-lifecycle';
   import type { Client, JellyfinSource, JellyfinProfile, JellyfinLink } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { onChanged }: { onChanged: () => void } = $props();
+  let { onChanged, maintenance }: { onChanged: () => void; maintenance: boolean } = $props();
+  const errors = {
+    load: ['Could not load your Jellyfin profile settings.', 'Unable to read Jellyfin profile settings. Retry to read the server state.'],
+    conflict: ['Screenroom could not confirm the change. Check the current profile below before you try again.', 'The requested change was not confirmed. Current server state is shown; choose a profile before trying again.'],
+    change: ['Screenroom could not confirm the change. Check the current profile without repeating the change.', 'Profile change could not be confirmed. Retry reads server state only; the change will not be repeated.'],
+  };
   let sources = $state<JellyfinSource[]>([]);
   let profiles = $state<JellyfinProfile[]>([]);
   let source = $state('');
@@ -14,8 +19,8 @@
   let link = $state<JellyfinLink | null>(null);
   let known = $state(false);
   let busy = $state(false);
-  let error = $state('');
-  let status = $state('');
+  let error = $state<keyof typeof errors | ''>('');
+  let success = $state<{ unlinked: boolean; ambiguous: boolean }>();
   let generation = 0;
   let operation: MetadataOperation | undefined;
   let connection: Client | undefined;
@@ -24,7 +29,7 @@
     connection?.cancel_all();
     const current = ++generation;
     operation = new MetadataOperation(() => generation === current);
-    busy = true; error = ''; status = '';
+    busy = true; error = ''; success = undefined;
     return operation;
   }
   async function load(target = source) {
@@ -51,7 +56,7 @@
     } catch (cause) {
       if (!(cause instanceof MetadataCancelled) && op === operation) {
         connection?.cancel_all();
-        error = 'Unable to read Jellyfin profile settings. Retry to read the server state.';
+        error = 'load';
       }
     } finally { if (op === operation) busy = false; }
   }
@@ -66,16 +71,16 @@
       link = result.link; known = true;
       selected = link?.jellyfin_user_id ?? profiles[0]?.id ?? '';
       if (result.confirmed) {
-        status = result.ambiguous ? 'Server state checked: profile change is saved.' : 'Profile change saved on the server.';
+        success = { unlinked: profile === null, ambiguous: result.ambiguous };
         onChanged();
       } else {
-        error = 'The requested change was not confirmed. Current server state is shown; choose a profile before trying again.';
+        error = 'conflict';
         onChanged();
       }
     } catch (cause) {
       if (!(cause instanceof MetadataCancelled) && op === operation) {
         connection?.cancel_all();
-        error = 'Profile change could not be confirmed. Retry reads server state only; the change will not be repeated.';
+        error = 'change';
       }
     } finally { if (op === operation) busy = false; }
   }
@@ -85,15 +90,17 @@
 
 <section aria-labelledby="jellyfin-profile-title" aria-busy={busy}>
   <h2 id="jellyfin-profile-title">Jellyfin profile</h2>
-  <p>Server-saved progress mapping for this local user selector. This is not sign-in.</p>
-  {#if busy}<p role="status">Loading Jellyfin profile settings…</p>{/if}
-  {#if error}<p role="alert">{error}</p><button disabled={busy} onclick={() => load()}>Retry Jellyfin settings</button>{/if}
-  {#if status}<p role="status">{status}</p>{/if}
+  <p>{maintenance ? 'Server-saved progress mapping for this local user selector. This is not sign-in.' : 'Choose a Jellyfin profile for playback and watch progress. This does not sign you in.'}</p>
+  {#if busy}<p role="status">{maintenance ? 'Loading Jellyfin profile settings…' : 'Checking Jellyfin profile…'}</p>{/if}
+  {#if error}<p role="alert">{errors[error][maintenance ? 1 : 0]}</p><button disabled={busy} onclick={() => load()}>{maintenance ? 'Retry Jellyfin settings' : 'Check current profile'}</button>{/if}
+  {#if success}
+    <p role="status">{maintenance ? (success.ambiguous ? 'Server state checked: profile change is saved.' : 'Profile change saved on the server.') : (success.unlinked ? 'Jellyfin profile unlinked.' : 'Jellyfin profile saved.')}</p>
+  {/if}
   {#if sources.length}
-    <label>Jellyfin source<select value={source} disabled={busy} onchange={event => load(event.currentTarget.value)}>{#each sources as entry (entry.id)}<option value={entry.id}>{entry.display_name}</option>{/each}</select></label>
-    <p>Current profile: {known ? link ? profiles.find(entry => entry.id === link?.jellyfin_user_id)?.display_name ?? 'Linked profile unavailable in choices' : 'Not linked' : 'Not confirmed'}</p>
+    <label>{maintenance ? 'Jellyfin source' : 'Jellyfin library source'}<select value={source} disabled={busy} onchange={event => load(event.currentTarget.value)}>{#each sources as entry (entry.id)}<option value={entry.id}>{entry.display_name}</option>{/each}</select></label>
+    <p>Current profile: {known ? link ? profiles.find(entry => entry.id === link?.jellyfin_user_id)?.display_name ?? (maintenance ? 'Linked profile unavailable in choices' : 'Linked profile unavailable') : (maintenance ? 'Not linked' : 'No profile linked') : 'Not confirmed'}</p>
     <label>Profile<select bind:value={selected} disabled={busy || !known || !profiles.length}>{#each profiles as entry (entry.id)}<option value={entry.id}>{entry.display_name}</option>{/each}</select></label>
-    {#if known && !profiles.length}<p>No enabled profiles are available.</p>{/if}
+    {#if known && !profiles.length}<p>{maintenance ? 'No enabled profiles are available.' : 'No profiles are available to link.'}</p>{/if}
     <button disabled={busy || !known || !profiles.some(entry => entry.id === selected)} onclick={() => change(selected)}>Save Jellyfin profile</button>
     <button disabled={busy || !known || !link} onclick={() => change(null)}>Unlink Jellyfin profile</button>
   {:else if !busy && !error}<p>No Jellyfin sources are available.</p>{/if}

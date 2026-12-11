@@ -141,14 +141,21 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 it.subtitleView?.apply { setPadding(paddingLeft, paddingTop, paddingRight, if (chrome.visible) toolbarHeight else 0) }
             },
             onRelease = { it.player = null; it.keepScreenOn = false })
-        if (playback.busy || playback.buffering) Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
+        if (playback.busy || playback.buffering) Column(Modifier.align(Alignment.Center).testTag("playback-progress").background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 2.dp)
-            Label(if (playback.busy) "Preparing playback…" else "Loading media…")
+            Label(
+                when {
+                    !playback.active -> playback.message
+                    playback.busy && playback.session == null -> "Preparing playback…"
+                    playback.busy -> "Please wait…"
+                    else -> "Buffering…"
+                },
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         if (playerMessageOnStage(playback.message, playback.canControl) && !playback.busy) BasicText(playback.message,
             Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(24.dp).background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp)).padding(12.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, style = TextStyle(color = Color.White, fontSize = 15.sp), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                .semantics { liveRegion = LiveRegionMode.Polite }, style = TextStyle(color = Color.White, fontSize = 15.sp))
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .85f), Color.Transparent)))
@@ -186,7 +193,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                         if (playback.volume == 0f) "Volume, muted" else "Volume, ${(playback.volume * 100).toInt()} percent", playback, chrome, television)
                     if (layout.separateTracks) PlayerMenuAnchor(PlayerMenu.TRACKS, PlayerSymbol.TRACKS, "Audio and subtitles", playback, chrome, television)
                     PlayerMenuAnchor(PlayerMenu.SETTINGS, PlayerSymbol.SETTINGS,
-                        if (layout.separateTracks) "Playback settings and recovery" else "Audio, subtitles, settings and recovery",
+                        if (layout.separateTracks) "Playback settings" else "Playback settings, audio and subtitles",
                         playback, chrome, television, compact = !layout.separateTracks)
                     PlayerButton(if (presentation.fullscreen) PlayerSymbol.EXIT_FULLSCREEN else PlayerSymbol.FULLSCREEN,
                         if (presentation.fullscreen) "Exit fullscreen" else "Enter fullscreen", television, enabled = chrome.visible, selected = presentation.fullscreen) {
@@ -249,19 +256,20 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
                 }
                 PlayerMenu.TRACKS -> Unit
                 PlayerMenu.SETTINGS -> {
-                    if (playback.canRetryCreate) MenuChoice("Retry preparation") { playback.retryCreate() }
-                    MenuChoice("Check session state", enabled = (playback.active && !playback.busy && playback.session != null) || playback.canRecoverStop) { playback.checkSession() }
-                    if (playback.canRetryTransport) MenuChoice("Retry exact transport request") { playback.retryTransport() }
+                    if (playback.canRetryCreate) MenuChoice("Retry playback") { playback.retryCreate() }
+                    if (playback.active && playback.session != null) MenuChoice("Check playback status", enabled = !playback.busy) { playback.checkSession() }
+                    if (playback.canRetryTransport) MenuChoice("Retry playback change") { playback.retryTransport() }
                     if (playback.canFallback) MenuChoice("Try compatible playback") { playback.fallback() }
                     if (playback.cleanupOpen) {
-                        MenuChoice("Retry exact stop", enabled = playback.canRecoverStop) { playback.retryStop() }
-                        MenuChoice("Check cleanup state", enabled = playback.canRecoverStop) { playback.checkSession() }
+                        MenuChoice("Retry stop", enabled = playback.canRecoverStop) { playback.retryStop() }
+                        MenuChoice("Check stop status", enabled = playback.canRecoverStop) { playback.checkSession() }
                     }
                     MenuChoice("Stop playback", enabled = playback.active) { playback.stop("controls") }
-                    playback.session?.let {
-                        DropdownMenuItem(text = { PlayerText("State: ${it.state.name.lowercase()} · ${it.transport?.method?.name?.lowercase()?.replace('_', ' ') ?: "No transport"}\nPersonal report: ${it.reportOutcome.name.lowercase()}${if (it.cleanupPending) " · Cleanup pending" else ""}", 12) }, onClick = {}, enabled = false)
+                    if (playback.message.isNotEmpty()) {
+                        Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                            PlayerText(playback.message, 12)
+                        }
                     }
-                    if (playback.message.isNotEmpty()) DropdownMenuItem(text = { PlayerText(playback.message, 12) }, onClick = {}, enabled = false)
                 }
             }
             MenuChoice("Close menu") { chrome.dismiss() }
@@ -273,13 +281,19 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
 @Composable
 private fun TrackMenuChoices(playback: NativePlayback) {
     for (kind in listOf(PlaybackTrackKind.AUDIO, PlaybackTrackKind.SUBTITLE)) {
-        DropdownMenuItem(text = { PlayerText(if (kind == PlaybackTrackKind.AUDIO) "Audio" else "Subtitles") }, onClick = {}, enabled = false)
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { heading() }) {
+            PlayerText(if (kind == PlaybackTrackKind.AUDIO) "Audio" else "Subtitles")
+        }
         val tracks = playback.session?.tracks?.filter { it.kind == kind }.orEmpty()
         if (kind == PlaybackTrackKind.SUBTITLE) MenuChoice("Off", enabled = playback.canControl, selected = tracks.none { it.selected }) { playback.choose(null) }
-        if (kind == PlaybackTrackKind.AUDIO && tracks.isEmpty()) MenuChoice("No selectable audio tracks", enabled = false) {}
-        tracks.forEach { track ->
-            MenuChoice(listOfNotNull(track.displayName, track.language, track.subtitleMode?.name?.lowercase()?.replace('_', ' '),
-                "Unavailable".takeUnless { track.available }).distinct().joinToString(" · "),
+        if (kind == PlaybackTrackKind.AUDIO && tracks.isEmpty()) Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            PlayerText("No audio tracks to choose from.", 12)
+        }
+        tracks.forEachIndexed { index, track ->
+            val medium = if (kind == PlaybackTrackKind.AUDIO) "Audio" else "Subtitle"
+            val name = track.displayName.ifBlank { "$medium track ${index + 1}" }
+            MenuChoice(listOfNotNull(name, track.language?.takeIf { it.isNotBlank() }, "Unavailable".takeUnless { track.available })
+                .distinct().joinToString(" · "),
                 enabled = playback.canControl && track.available, selected = track.selected) { playback.choose(track) }
         }
     }
@@ -306,8 +320,8 @@ private tailrec fun Context.activity(): Activity? = when (this) {
 @Composable
 internal fun StopRecoveryActions(playback: NativePlayback, allowed: () -> Boolean = { true }) {
     if (playback.cleanupOpen) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Action("Retry exact stop", enabled = playback.canRecoverStop) { if (allowed()) playback.retryStop() }
-        Action("Check cleanup state", enabled = playback.canRecoverStop) { if (allowed()) playback.checkSession() }
+        Action("Retry stop", enabled = playback.canRecoverStop) { if (allowed()) playback.retryStop() }
+        Action("Check stop status", enabled = playback.canRecoverStop) { if (allowed()) playback.checkSession() }
     }
 }
 

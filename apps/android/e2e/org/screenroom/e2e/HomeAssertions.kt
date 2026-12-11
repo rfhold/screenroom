@@ -85,7 +85,10 @@ private fun discoverHierarchy(): RealHierarchy = withClient { client ->
 
 private fun ComposeTestRule.awaitData() {
     waitForIdle()
-    waitUntil(15_000) { onAllNodes(hasText("Loading", substring = true) or hasText("Reading catalog…") or hasText("Saving preferences…")).fetchSemanticsNodes().isEmpty() }
+    val pending = listOf("Refreshing catalog…", "Saving preferences…", "Loading details…", "Loading titles…",
+        "Loading seasons…", "Loading episodes…", "Searching titles…")
+        .map { hasText(it) }.fold(hasTestTag("data-loading")) { matcher, status -> matcher or status }
+    waitUntil(15_000) { onAllNodes(pending).fetchSemanticsNodes().isEmpty() }
 }
 
 private fun ComposeTestRule.activate(node: SemanticsNodeInteraction) {
@@ -131,7 +134,9 @@ private fun ComposeTestRule.openDetail(selection: RealSelection, tv: Boolean) {
     } else activate(card)
     waitUntil(15_000) { onAllNodesWithTag("detail-header").fetchSemanticsNodes().isNotEmpty() }
     onNode(hasText(selection.item.title) and hasAnyAncestor(hasTestTag("title-details"))).assertIsDisplayed()
-    onNode(hasText("${selection.item.kind} · ${selection.item.year}") and hasAnyAncestor(hasTestTag("title-details"))).assertExists()
+    val metadata = listOfNotNull(selection.item.kind.replaceFirstChar { it.uppercase() },
+        selection.item.year.takeIf { it > 0u }?.toString()).joinToString(" · ")
+    onNode(hasText(metadata) and hasAnyAncestor(hasTestTag("title-details"))).assertExists()
     if (selection.item.artwork != null) waitUntil(15_000) {
         onAllNodes(hasTestTag("art-ready") and hasAnyAncestor(hasTestTag("detail-poster"))).fetchSemanticsNodes().isNotEmpty()
     }
@@ -147,11 +152,11 @@ private fun ComposeTestRule.openDetail(selection: RealSelection, tv: Boolean) {
 }
 
 private fun ComposeTestRule.search(selection: RealSelection) {
-    activate(onNodeWithContentDescription("Search titles"))
+    activate(onNode(hasContentDescription("Search") and hasAnyAncestor(hasTestTag("sidebar"))))
     activate(onNodeWithContentDescription("Search settings"))
     val titleOnly = onNodeWithContentDescription("Title only")
     if (titleOnly.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != androidx.compose.ui.state.ToggleableState.On) activate(titleOnly)
-    onNodeWithContentDescription("Semantic").assertIsNotEnabled()
+    onNodeWithContentDescription("Match by meaning").assertIsNotEnabled()
     activate(onNodeWithContentDescription("Search settings"))
     onNodeWithTag("search-query").performTextReplacement(selection.item.title)
     awaitData()
@@ -174,11 +179,11 @@ private fun ComposeTestRule.assertSearchReturn(selection: RealSelection, activit
     activate(shows)
     activate(episodes)
     movie.assertIsOn().assertIsNotEnabled()
-    activate(onNodeWithContentDescription("Fuzzy titles"))
+    activate(onNodeWithContentDescription("Match similar titles"))
     onNodeWithContentDescription("Text (titles only)").assertIsNotEnabled()
     activate(shows)
     activate(episodes)
-    activate(onNodeWithContentDescription("Fuzzy titles"))
+    activate(onNodeWithContentDescription("Match similar titles"))
     activate(onNodeWithContentDescription("Search settings"))
 }
 
@@ -324,7 +329,7 @@ fun ComposeTestRule.assertCorrectionEdges(activity: ComponentActivity) {
     waitUntil(15_000) { onAllNodesWithTag("detail-header").fetchSemanticsNodes().isEmpty() }
     onNodeWithTag("search-query").assertDoesNotExist()
     runOnIdle { endpoint.value = "http://127.0.0.1:1" }
-    waitUntil(15_000) { onAllNodesWithText("Unable to read catalog. Retry to read server state.").fetchSemanticsNodes().isNotEmpty() }
+    waitUntil(15_000) { onAllNodesWithText("Could not load the catalog.").fetchSemanticsNodes().isNotEmpty() }
     onNodeWithTag("home-scope").assertDoesNotExist()
     runOnIdle {
         endpoint.value = argument("SCREENROOM_API_ENDPOINT")
@@ -370,7 +375,7 @@ fun ComposeTestRule.assertRetry(activity: Activity) {
         .putExtra("SCREENROOM_E2E_SETTINGS_NAMESPACE", argument("SCREENROOM_E2E_SETTINGS_NAMESPACE"))
     androidx.test.core.app.ActivityScenario.launch<ComponentActivity>(intent("http://127.0.0.1:$closedPort")).use {
         repeat(2) { attempt ->
-            waitUntil(15_000) { onAllNodesWithText("Unable to read catalog. Retry to read server state.").fetchSemanticsNodes().isNotEmpty() }
+            waitUntil(15_000) { onAllNodesWithText("Could not load the catalog.").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithTag("home-scope").assertDoesNotExist()
             onAllNodesWithTag("art-ready", useUnmergedTree = true).assertCountEquals(0)
             if (attempt == 0) activate(onNodeWithContentDescription("Retry"))

@@ -110,7 +110,7 @@ final class HomeE2ETests: XCTestCase {
         activate(app.buttons["breadcrumb.root"])
         #endif
         XCTAssertEqual(app.textFields["search.query"].value as? String, title)
-        activate(app.buttons["Clear query"])
+        activate(app.buttons["search.clear"])
         assertStatus(app, "Enter a title to search \(libraryTitle).")
         XCTAssertFalse(app.buttons[cardID].exists)
     }
@@ -128,7 +128,7 @@ final class HomeE2ETests: XCTestCase {
         activate(app.buttons["menu.Home"])
         activate(app.buttons["menu.Search titles"])
         assertStatus(app, "Enter a title to search All libraries.")
-        XCTAssertFalse(app.buttons["Clear query"].exists)
+        XCTAssertFalse(app.buttons["search.clear"].exists)
         if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
         let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.' AND identifier != 'menu.Home' AND identifier != 'menu.Search titles' AND identifier != 'menu.Jellyfin profile' AND identifier != 'menu.All libraries'"))
         var seriesID = ""
@@ -141,9 +141,8 @@ final class HomeE2ETests: XCTestCase {
                 XCTAssertTrue(app.buttons["breadcrumb.\(String(candidate.dropFirst(5)))"].waitForExistence(timeout: 10))
                 XCTAssertTrue(app.staticTexts["page.title"].waitForExistence(timeout: 10))
                 XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "core.loading").firstMatch.waitForNonExistence(timeout: 15))
-                let series = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Series · ' OR value BEGINSWITH 'Series · '")).firstMatch
-                let count = app.staticTexts["catalog.loadedCount"]
-                if series.exists && count.exists && (Int(text(count).split(separator: " ").first ?? "") ?? 0) > 0 {
+                let kind = app.staticTexts["detail.kind"]
+                if kind.exists && text(kind).components(separatedBy: " · ").first == "Series" && firstCard(app).exists {
                     seriesID = String(candidate.dropFirst(5))
                     break discovery
                 }
@@ -182,7 +181,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Library tracks"].exists)
         activate(app.buttons["Refresh"])
-        XCTAssertTrue(app.staticTexts["Catalog refreshed from core."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["refresh.status"].waitForExistence(timeout: 10))
         // Continuations, duplicate IDs and traversal limits are checked against discovered library data.
         app.terminate()
         try journey(captures: false)
@@ -215,7 +214,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Off"].exists)
         activate(app.buttons["Refresh"])
-        XCTAssertTrue(app.staticTexts["Catalog refreshed from core."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["refresh.status"].waitForExistence(timeout: 10))
         focus(app.buttons["menu.Home"])
         XCTAssertEqual(app.buttons["menu.Home"].value as? String, "Selected")
         XCUIRemote.shared.press(.right)
@@ -249,7 +248,7 @@ final class HomeE2ETests: XCTestCase {
             let field = app.textFields["search.query"]
             let value = field.value as? String ?? ""
             let query = (value == field.placeholderValue ? "" : value).trimmingCharacters(in: .whitespacesAndNewlines)
-            let pattern = query.isEmpty ? "Enter a title to search .+" : "([0-9]+ results? in .+|No matches in .+)"
+            let pattern = query.isEmpty ? "Enter a title to search .+" : "(Results in .+|No matches in .+)"
             let settled = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == true AND (label MATCHES %@ OR value MATCHES %@)", pattern, pattern),
                 object: app.staticTexts["search.status"]
@@ -259,8 +258,11 @@ final class HomeE2ETests: XCTestCase {
                 return
             }
         } else {
-            guard app.staticTexts["catalog.loadedCount"].waitForExistence(timeout: 15) else {
-                XCTFail("Initial catalog page did not publish its loaded count")
+            let page = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                self.firstCard(app).exists || app.staticTexts["catalog.empty"].exists || app.buttons["catalog.loadMore"].exists
+            }, object: app)
+            guard XCTWaiter.wait(for: [page], timeout: 15) == .completed else {
+                XCTFail("Initial catalog page did not show titles, an empty state, or a continuation")
                 return
             }
         }

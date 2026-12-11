@@ -43,13 +43,13 @@ test('healthy Home has no attribution footer, footer RPC, branding fetch or iner
   expect(wire.calls).not.toContain('ListArtwork');
  }finally{await s.close();}
 });
-test('semantic-only read failure does not fabricate lexical results or successful effective methods',async({page})=>{
+test('semantic-only read failure does not fabricate fallback results',async({page})=>{
  const s=await maintenanceServer();try{
   const calls=await consumerWire(page,s.origin,c=>c.method==='Search'?false:undefined);
   await page.goto(s.origin+scoped('search','&q=semantic-only&methods=semantic'));
-  await expect(page.getByRole('alert')).toBeVisible();await expect(page.getByRole('button',{name:'Retry search',exact:true})).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveText('Could not complete the search.');await expect(page.getByRole('button',{name:'Retry search',exact:true})).toBeEnabled();
   const searches=calls.filter(c=>c.method==='Search');expect(searches).toHaveLength(1);expect([...nested(searches[0],4).keys()]).toEqual([4]);
-  await expect(page.locator('[aria-label="Search results"]')).toHaveCount(0);await expect(page.getByRole('status').filter({hasText:'Effective methods'})).toHaveCount(0);assertScopes(calls);
+  await expect(page.locator('[aria-label="Search results"]')).toHaveCount(0);await expect(page.getByRole('status').filter({hasText:'Search by meaning is unavailable'})).toHaveCount(0);assertScopes(calls);
  }finally{await s.close();}
 });
 const searchResponse=(title:string,degradation='')=>msg(text(1,item(title)),text(3,msg(bit(2))),...(degradation?[text(4,degradation)]:[]));
@@ -86,10 +86,10 @@ for(const method of ['ListChildren','ListCredits'])test(`${method} repeated toke
   await expect(page.getByText('Loading Screenroom…',{exact:true})).toHaveCount(0);assertScopes(calls);
  }finally{await s.close();}
 });
-test('old delayed search cannot overwrite newer results or effective-method status',async({page})=>{
+test('old delayed search cannot overwrite newer results or show a stale fallback notice',async({page})=>{
  const s=await maintenanceServer();let release=()=>{};
  try{
-  const calls=await consumerWire(page,s.origin,async c=>{if(c.method!=='Search')return;if(value(c,1)==='old')await new Promise<void>(r=>release=r);return searchResponse(value(c,1),value(c,1)==='old'?'embedding_incompatible':'embedding_unavailable');});
+  const calls=await consumerWire(page,s.origin,async c=>{if(c.method!=='Search')return;if(value(c,1)==='old')await new Promise<void>(r=>release=r);return searchResponse(value(c,1),value(c,1)==='old'?'embedding_incompatible':'');});
   await page.goto(s.origin+scoped('search','&q=old'));await expect.poll(()=>calls.filter(c=>c.method==='Search').length).toBe(1);
   const cancelled=page.waitForEvent('requestfailed',{predicate:request=>{
    if(!request.url().endsWith('/Search'))return false;
@@ -101,7 +101,7 @@ test('old delayed search cannot overwrite newer results or effective-method stat
   release();
   // The old transport is demonstrably aborted, not presumed delivered by route.fulfill.
   await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
-  await expect(page.getByRole('status').filter({hasText:'Effective methods'})).toHaveText('Effective methods: text. embedding_unavailable');
+  await expect(page.getByRole('status').filter({hasText:'Search by meaning is unavailable'})).toHaveCount(0);
   await expect(page.locator('[aria-label="Search results"]')).toContainText('new');
   await expect(page.locator('[aria-label="Search results"]')).not.toContainText('old');
   expect(calls.filter(c=>c.method==='Search').map(c=>value(c,1))).toEqual(['old','new']);assertScopes(calls);
@@ -150,4 +150,4 @@ test('source scope survives hierarchy, episode and credit pagination, detail ret
  }finally{await s.close();}
 });
 test('foreign episode ancestry is not adopted as the requested season detail',async({page})=>{const s=await maintenanceServer();try{const calls=await consumerWire(page,s.origin,c=>{if(c.method==='GetItem'){const id=value(c,1);return text(1,item(id,id==='series'?'series':id==='season'||id==='foreign-season'?'season':'episode',id==='season'?'series':id==='foreign-episode'?'foreign-season':id==='foreign-season'?'other-series':''));}});await page.goto(s.origin+scoped('browse','&series=series&season=season&title=foreign-episode'));await expect(page.getByRole('heading',{name:'Not found',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'foreign-episode',exact:true})).toHaveCount(0);expect(calls.filter(c=>c.method==='ListCredits')).toHaveLength(0);expect(calls.filter(c=>c.method==='GetItem').map(c=>value(c,1))).toContain('foreign-season');assertScopes(calls);}finally{await s.close();}});
-for(const semantic of [true,false])test(`search capability filtering and explicit ${semantic?'semantic degradation':'unsupported semantic removal'}`,async({page})=>{const s=await maintenanceServer();try{const calls=await consumerWire(page,s.origin,c=>c.method==='Search'?searchResponse('result',semantic?'embedding_coverage_incomplete':''):undefined,semantic);await page.goto(s.origin+scoped('search','&q=method-test&methods=text,semantic'));await expect(page.locator('[aria-label="Search results"]')).toContainText('result');const searches=calls.filter(c=>c.method==='Search');expect(searches.length).toBeGreaterThan(0);expect(nested(searches.at(-1)!,4).has(2)).toBe(true);expect(nested(searches.at(-1)!,4).has(4)).toBe(semantic);await expect(page.getByRole('status').filter({hasText:'Effective methods'})).toContainText('Effective methods: text.');if(semantic)await expect(page.getByRole('status').filter({hasText:'Effective methods'})).toContainText('embedding_coverage_incomplete');else{await page.getByRole('button',{name:'Search settings',exact:true}).click();await expect(page.getByRole('checkbox',{name:'Semantic',exact:true})).toHaveCount(0);}assertScopes(calls);}finally{await s.close();}});
+for(const semantic of [true,false])test(`search capability filtering and explicit ${semantic?'semantic degradation':'unsupported semantic removal'}`,async({page})=>{const s=await maintenanceServer();try{const calls=await consumerWire(page,s.origin,c=>c.method==='Search'?searchResponse('result',semantic?'embedding_coverage_incomplete':''):undefined,semantic);await page.goto(s.origin+scoped('search','&q=method-test&methods=text,semantic'));await expect(page.locator('[aria-label="Search results"]')).toContainText('result');const searches=calls.filter(c=>c.method==='Search');expect(searches.length).toBeGreaterThan(0);expect(nested(searches.at(-1)!,4).has(2)).toBe(true);expect(nested(searches.at(-1)!,4).has(4)).toBe(semantic);const notice=page.getByRole('status').filter({hasText:'Search by meaning is unavailable'});if(semantic){await expect(notice).toHaveText('Search by meaning is unavailable for some or all results.');await expect(page.getByText('embedding_coverage_incomplete')).toHaveCount(0);}else{await expect(notice).toHaveCount(0);await page.getByRole('button',{name:'Search settings',exact:true}).click();await expect(page.getByRole('checkbox',{name:'Semantic',exact:true})).toHaveCount(0);}assertScopes(calls);}finally{await s.close();}});

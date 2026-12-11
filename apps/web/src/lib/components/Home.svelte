@@ -7,7 +7,7 @@
   import { registerPlayback } from '../core/playback-lifecycle';
   import Maintenance from './Maintenance.svelte';
   import type { Item, Library } from '../core/models';
-  import { client, newClient, credit, allCredits, failure, item, loadSettings, saveSettings, settingsWarning, configure, scope } from '../core/client';
+  import { client, newClient, credit, allCredits, item, loadSettings, saveSettings, settingsWarning, configure, scope } from '../core/client';
   import { collectPages, IncrementalPages } from '../core/pagination';
   import LoadMore from './LoadMore.svelte';
   import { OwnedReads } from '../core/owned-reads';
@@ -44,6 +44,10 @@
   let loadedVersion = -1;
   let returningTo = '';
   const routeURL = $derived(page.url.href);
+  const loadFailure = $derived(page.url.pathname === '/' ? 'Unable to load Screenroom'
+    : page.url.pathname === '/search' ? 'Unable to open Search'
+    : page.url.pathname.startsWith('/play/') || page.url.pathname.startsWith('/titles/') ? 'Unable to open this title'
+    : 'Unable to load libraries');
   beforeNavigate(navigation => {
     if (navigation.to?.url.href !== navigation.from?.url.href) {
       retainPlaybackIntent(navigation.to ? navigation.to.url.pathname + navigation.to.url.search : '');
@@ -155,7 +159,7 @@
           if (!isCurrent() || pages.loading || !pages.more) return;
           loadingMore = true; pageError = '';
           try { await pages.load(); if (isCurrent()) { items = display(); savePages(viewKey, pages.snapshot()); } }
-          catch (cause) { if (isCurrent() && !(cause instanceof MetadataCancelled)) pageError = failure(cause); }
+          catch (cause) { if (isCurrent() && !(cause instanceof MetadataCancelled)) pageError = 'Could not load more titles.'; }
           finally { if (isCurrent()) { loadingMore = false; more = pages.more; } }
         };
         if (!snapshot) await pages.load(operation);
@@ -174,14 +178,14 @@
       await tick();
       if (current === generation && next.screen !== 'search') viewReady(url.pathname + url.search);
       if (refreshing && (next.title || next.screen !== 'search' || !next.query.trim())) completeRefresh();
-    } catch (cause) { if (current === generation && !(cause instanceof MetadataCancelled)) { operation.stop(cause instanceof Error ? cause : new Error(String(cause))); error = failure(cause); ready = true; refreshing = false; status = ''; } }
+    } catch (cause) { if (current === generation && !(cause instanceof MetadataCancelled)) { operation.stop(cause instanceof Error ? cause : new Error(String(cause))); error = 'Try again to reload this page.'; ready = true; refreshing = false; status = ''; } }
   }
   function refresh() { clearViews(); playing = false; ready = false; refreshing = true; status = 'Refreshing…'; version++; }
   function completeRefresh(cause?: string) { if (!refreshing) return; status = cause ? '' : 'Refreshed from server.'; refreshing = false; }
   onDestroy(() => { generation++; metadataOperation?.cancel(); cancelPages(); });
 </script>
 
-<svelte:head><title>{location.screen === 'maintenance' ? 'Maintenance' : location.title?.title ?? (location.screen === 'search' ? 'Search' : location.screen === 'home' ? 'Home' : location.path.at(-1)?.title ?? location.library.title)} · Screenroom</title></svelte:head>
+<svelte:head><title>{location.screen === 'maintenance' ? 'Maintenance' : location.title?.title ?? (location.screen === 'search' ? 'Search' : location.screen === 'home' ? 'Home' : location.path.at(-1)?.title ?? (location.library.id === 'all' ? 'Libraries' : location.library.title))} · Screenroom</title></svelte:head>
 <a class="skip-link" href="#main">Skip to content</a>
 <div class="shell">
    <Menu {location} {libraries} bind:expanded {refresh} />
@@ -190,9 +194,9 @@
      {#if status}<p role="status" class="status">{status}</p>{/if}
      {#if $settingsWarning}<p role="status" class="settings-warning">{$settingsWarning}</p>{/if}
      {#if location.screen === 'maintenance'}<Maintenance />
-     {:else if error}<section role="alert"><h1>Unable to load Screenroom</h1><p>{error}</p><button onclick={() => version++}>Retry</button></section>
+     {:else if error}<section role="alert"><h1>{loadFailure}</h1><p>{error}</p><button onclick={() => version++}>Retry</button></section>
      {:else if !ready}<p role="status">Loading Screenroom…</p>
-     {:else if location.notFound}<section><h1>Not found</h1><p>This title or library is unavailable in the selected scope.</p><a href="/libraries">Browse libraries</a></section>
+     {:else if location.notFound}<section><h1>Not found</h1><p>{page.url.pathname.startsWith('/libraries/') ? 'This library is unavailable.' : 'This title is unavailable in the current library.'}</p><a href="/libraries">Browse libraries</a></section>
      {:else if location.screen === 'play' && location.title}
        <h1>{location.title.title}</h1><button onclick={() => playing = true}>Play</button><button onclick={closePlayer}>Back to details</button>
        {#if playing}<PlaybackScreen itemId={location.title.id} title={location.title.title} context={scope(location.library.id, location.sourceId)} onClose={closePlayer} />{/if}
@@ -201,16 +205,28 @@
     {:else if location.screen === 'search'}
       {#if searchCapabilities && metadataOperation}<Search {location} capabilities={searchCapabilities} operation={metadataOperation} refreshVersion={version} onReadComplete={completeRefresh} onRetry={() => version++} />{/if}
     {:else}
-      <div class="page-header"><h1>{location.screen === 'home' ? 'Home' : location.path.at(-1)?.title ?? location.library.title}</h1>
+       <div class="page-header"><h1>{location.screen === 'home' ? 'Home' : location.path.at(-1)?.title ?? (location.library.id === 'all' ? 'Libraries' : location.library.title)}</h1>
         {#if location.screen === 'home'}<a class="button browse" href="/libraries">Browse libraries</a>{/if}
       </div>
       {#if location.screen === 'home'}
-        {#if libraries.length <= 1 && !homeRows.some(row => row.items.length)}<section class="empty-library"><h2>Your library starts here</h2><p>Add your Jellyfin server to bring your library into Screenroom.</p><a class="button" href="/maintenance">Add server</a></section>{/if}
+         {#if libraries.length <= 1 && !homeRows.some(row => row.items.length)}
+           <section class="empty-library"><h2>Your library starts here</h2><p>No libraries are available. Add your Jellyfin server to get started.</p><a class="button" href="/maintenance">Add server</a></section>
+         {:else if !homeRows.some(row => row.items.length || row.readError)}
+           <p>No titles to show on Home. Browse your libraries to find a title.</p>
+         {/if}
         <div class="rows">{#each homeRows as row, index (row.title)}
-          <section aria-labelledby={`row-${index}`}><h2 id={`row-${index}`}>{row.title}</h2>{#if row.readError}<p role="alert">{row.readError}</p><button onclick={refresh}>Retry row</button>{/if}<div class="poster-row">{#each row.items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} />{/each}</div></section>
+           {#if row.items.length || row.readError}
+             <section aria-labelledby={`row-${index}`}><h2 id={`row-${index}`}>{row.title}</h2>{#if row.readError}<p role="alert">{row.readError}</p><button onclick={refresh}>Retry</button>{/if}{#if row.items.length}<div class="poster-row">{#each row.items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} />{/each}</div>{/if}</section>
+           {/if}
         {/each}</div>
-      {:else if location.library.id === 'all' && !location.path.length}<ul>{#each libraries.filter(library => library.id !== 'all') as library}<li><a href={libraryHref(library, location.sourceId)}>{library.title}</a></li>{/each}</ul>
-      {:else}<div class="grid catalog" aria-label="Catalog">{#each items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} seasonContext={location.path.at(-1)?.kind === 'Season' && item.parent === location.path.at(-1)?.id} />{/each}</div><p>{items.length} loaded</p><LoadMore {more} loading={loadingMore} error={pageError} load={loadMore} />{/if}
+       {:else if location.library.id === 'all' && !location.path.length}
+         {#if libraries.length <= 1}<p>No libraries are available.</p>
+         {:else}<ul>{#each libraries.filter(library => library.id !== 'all') as library}<li><a href={libraryHref(library, location.sourceId)}>{library.title}</a></li>{/each}</ul>{/if}
+       {:else}
+         {#if !items.length && !more}<p>No titles to show here.</p>{/if}
+         <div class="grid catalog" aria-label="Catalog">{#each items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} seasonContext={location.path.at(-1)?.kind === 'Season' && item.parent === location.path.at(-1)?.id} />{/each}</div>
+         <LoadMore {more} loading={loadingMore} error={pageError} load={loadMore} />
+       {/if}
     {/if}
    </main>
 </div>

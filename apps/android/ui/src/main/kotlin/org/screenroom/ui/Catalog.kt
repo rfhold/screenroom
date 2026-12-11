@@ -30,12 +30,9 @@ internal data class Title(val record: Item, val cast: List<Person> = emptyList()
     val cardAccessibility get() = accessibility()
     val date get() = record.releaseDate
     val artwork get() = record.artwork
-    val ink get() = presentationColor(record.colors.getOrNull(0), 0xff202020)
-    val light get() = presentationColor(record.colors.getOrNull(1), 0xff555555)
 }
 internal data class Methods(val text: Boolean = true, val fuzzy: Boolean = true, val semantic: Boolean = true, val titleOnly: Boolean = false)
 internal fun Item.ui() = Title(this)
-internal fun presentationColor(value: String?, fallback: Long): Long = value?.removePrefix("#")?.takeIf { it.length == 6 }?.toLongOrNull(16)?.or(0xff000000) ?: fallback
 internal fun List<MediaLibrary>.resolveLibrary(selection: String) = firstOrNull { it.id == selection } ?: firstOrNull()
 internal fun SearchCapabilities.defaultMethods() = Methods("text" in methods, "fuzzy" in methods, "semantic" in methods, false)
 internal fun SearchCapabilities.canUseTitleOnly() = "title_only" in methods && ("text" in methods || "fuzzy" in methods)
@@ -50,10 +47,16 @@ internal fun SearchCapabilities.allowedTypes(types: SearchTypes?) = this.types.f
 internal fun SearchCapabilities.allowedSource(source: String) = sources.firstOrNull { it == source } ?: sources.firstOrNull().orEmpty()
 internal fun sourceLabel(source: String) = if (source == "all") "All" else source.replaceFirstChar { it.uppercase() }
 internal fun validLink(url: String): Boolean = try { java.net.URI(url).let { it.scheme in setOf("http", "https") && !it.host.isNullOrBlank() && it.userInfo == null && it.port in -1..65535 && url.none(Char::isISOControl) } } catch (_: Exception) { false }
-internal fun providerStatus(status: String) = if (status == "source_supplied") "Identifier supplied by Jellyfin" else status.replace('_', ' ')
+internal fun providerStatus(status: String): String? = when (status.lowercase()) {
+    "source_supplied" -> "Listing supplied by Jellyfin"
+    "available" -> "Listing available"
+    "unavailable" -> "Listing unavailable"
+    "unverified" -> "Listing unverified"
+    else -> null
+}
 internal data class ProviderPresentation(val label: String, val url: String?)
 internal fun ProviderReference.presentation(rating: Rating?, score: String): ProviderPresentation = ProviderPresentation(
-    if (rating?.provider?.equals(provider, ignoreCase = true) == true) "$provider · $score" else "$provider: ${providerStatus(status)}",
+    if (rating?.provider?.equals(provider, ignoreCase = true) == true) "$provider · $score" else provider,
     url.takeIf(::validLink))
 
 internal class CoreStore(endpoint: String, userId: String, private val settingsStore: SettingsStore) {

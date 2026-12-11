@@ -10,8 +10,13 @@ impl App {
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let state = self.state.borrow();
         let capabilities = self.capabilities.borrow().clone();
+        let search_label = if state.library.id().is_empty() {
+            "Search all libraries".to_owned()
+        } else {
+            format!("Search {}", state.library.label())
+        };
         let entry = gtk::Entry::builder()
-            .placeholder_text(format!("Search {}", state.library.label()))
+            .placeholder_text(&search_label)
             .text(&state.query)
             .max_length(
                 self.capabilities
@@ -22,14 +27,12 @@ impl App {
             .hexpand(true)
             .build();
         entry.set_widget_name("title-search");
-        accessible_label(&entry, &format!("Search {}", state.library.label()));
+        accessible_label(&entry, &search_label);
         toolbar.append(&entry);
         let clear_button = gtk::Button::with_label("Clear query");
         clear_button.set_visible(!state.query.is_empty());
         toolbar.append(&clear_button);
-        let settings = gtk::ToggleButton::with_label("Settings");
-        settings.set_tooltip_text(Some("Search settings"));
-        accessible_label(&settings, "Search settings");
+        let settings = gtk::ToggleButton::with_label("Search settings");
         settings.set_active(state.settings);
         toolbar.append(&settings);
         content.append(&toolbar);
@@ -52,19 +55,8 @@ impl App {
             })
             .collect();
         let panel = column(12);
-        panel.set_margin_top(20);
-        panel.set_margin_bottom(20);
-        panel.set_margin_start(20);
-        panel.set_margin_end(20);
-        let surface = column(0);
-        surface.add_css_class("settings");
-        surface.set_visible(state.settings);
-        surface.append(&panel);
-        panel.append(&label("Catalog", "row-heading"));
-        panel.append(&label(
-            "Catalog membership is not playback availability.",
-            "muted",
-        ));
+        panel.set_visible(state.settings);
+        panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let sources = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         let mut first: Option<gtk::CheckButton> = None;
         let source_buttons: Vec<_> = capabilities
@@ -82,11 +74,22 @@ impl App {
                 button
             })
             .collect();
-        panel.append(&sources);
-        panel.append(&label("Content types", "row-heading"));
-        panel.append(&types);
-        panel.append(&label("Search methods", "row-heading"));
-        panel.append(&label("Keep at least one method selected.", "muted"));
+        if !source_buttons.is_empty() {
+            panel.append(&label("Source", "row-heading"));
+            panel.append(&sources);
+            panel.append(&label(
+                "Some results may not be available to play.",
+                "muted",
+            ));
+        }
+        if !type_buttons.is_empty() {
+            panel.append(&label("Title types", "row-heading"));
+            panel.append(&types);
+        }
+        if !capabilities.methods.is_empty() {
+            panel.append(&label("How to match", "row-heading"));
+            panel.append(&label("Keep at least one match option selected.", "muted"));
+        }
         let title_only = gtk::CheckButton::with_label("Title only");
         title_only.set_active(state.title_only);
         if capabilities.methods.iter().any(|m| m == "title_only")
@@ -97,24 +100,24 @@ impl App {
         {
             panel.append(&title_only);
             panel.append(&label(
-                "Limit text to titles and turn off Semantic.",
+                "Search titles only. This turns off matching by meaning.",
                 "muted",
             ));
         }
         let method_buttons: Vec<_> = [
             (
                 if state.title_only {
-                    "Text (titles only)"
+                    "Match title text"
                 } else {
-                    "Text (titles and metadata)"
+                    "Match text in titles and details"
                 },
-                "Match text in the selected fields.",
+                "",
             ),
+            ("Allow spelling differences in titles", ""),
             (
-                "Fuzzy titles",
-                "Match titles with small spelling differences.",
+                "Match by meaning",
+                "Find related titles even when they don’t contain your search words.",
             ),
-            ("Semantic", capabilities.semantic_description.as_str()),
         ]
         .into_iter()
         .enumerate()
@@ -128,12 +131,14 @@ impl App {
             let button = gtk::CheckButton::with_label(title);
             button.set_active(state.methods[i]);
             panel.append(&button);
-            panel.append(&label(help, "muted"));
+            if !help.is_empty() {
+                panel.append(&label(help, "muted"));
+            }
             (i, button)
         })
         .collect();
         drop(state);
-        settings.update_relation(&[gtk::accessible::Relation::Controls(&[surface.upcast_ref()])]);
+        settings.update_relation(&[gtk::accessible::Relation::Controls(&[panel.upcast_ref()])]);
         for (source, button) in capabilities.sources.iter().zip(&source_buttons) {
             let source = source.clone();
             let weak = Rc::downgrade(self);
@@ -151,7 +156,7 @@ impl App {
                 }
             });
         }
-        content.append(&surface);
+        content.append(&panel);
         content.append(&results);
         self.search_results.replace(results.downgrade());
         self.update_results(&results);
@@ -230,7 +235,7 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        let panel = surface.downgrade();
+        let panel = panel.downgrade();
         settings.connect_toggled(move |button| {
             if let Some(app) = weak.upgrade() {
                 app.state.borrow_mut().settings = button.is_active();
@@ -317,27 +322,16 @@ impl App {
             return;
         }
         let results = state.results(&crate::catalog::catalog());
-        let status = if state.query.trim().is_empty() {
-            format!("Enter a title to search {}.", state.library.label())
+        if state.query.trim().is_empty() {
+            output.append(&label("Enter words to find a title.", "muted"));
         } else if results.is_empty() {
-            format!(
-                "No matches in {}. Try another search.",
-                state.library.label()
-            )
-        } else {
-            result_summary(
-                results.len(),
-                &state.library.label(),
-                !self.search_paging.borrow().next.is_empty(),
-            )
-        };
-        let count = label(&status, "muted");
-        self.search_count.replace(count.downgrade());
-        output.append(&count);
-        if !state.search_status.is_empty() {
-            output.append(&label(&state.search_status, "muted"));
+            output.append(&label("No matches. Try another search.", "muted"));
         }
         if !state.query.trim().is_empty() {
+            let notice = label(&state.search_status, "muted");
+            notice.set_visible(!state.search_status.is_empty());
+            self.search_notice.replace(notice.downgrade());
+            output.append(&notice);
             let grid = self.grid(&results);
             self.search_grid.replace(grid.downgrade());
             output.append(&grid);
@@ -450,38 +444,35 @@ impl App {
                         if let Ok(ids) = accepted {
                             added = ids;
                             state.result_ids = app.search_paging.borrow().ids.clone();
-                            state.search_status = format!(
-                                "Effective methods: {}{}",
-                                method_labels(&response.effective_methods),
-                                if response.degradation_reason.is_empty() {
-                                    ""
-                                } else {
-                                    " · Search is degraded; results use the effective methods listed above."
-                                }
-                            );
+                            state.search_status =
+                                search_notice(&response.degradation_reason).into();
                             crate::catalog::merge_items(response.items);
                         } else if !append {
-                            state.search_error = Some("Search exceeded the item limit. Retry to read the server state.".into());
+                            eprintln!("Search page exceeded the item limit");
+                            state.search_error = Some("Couldn’t load search results.".into());
                         }
                     }
-                    _ if append => app.search_paging.borrow_mut().fail(),
-                    _ => {
-                        state.search_error = Some(
-                            "Search could not be loaded. Retry to read the server state.".into(),
-                        )
+                    failure => {
+                        match failure {
+                            Ok(Err(error)) => eprintln!("Search failed: {error}"),
+                            Err(error) => eprintln!("Search task failed: {error}"),
+                            Ok(Ok(_)) => unreachable!(),
+                        }
+                        if append {
+                            app.search_paging.borrow_mut().fail();
+                        } else {
+                            state.search_error = Some("Couldn’t load search results.".into());
+                        }
                     }
                 }
             }
             if append {
                 app.append_cards(true, &added);
                 app.update_page_controls(true);
-                if let Some(count) = app.search_count.borrow().upgrade() {
-                    let paging = app.search_paging.borrow();
-                    count.set_text(&result_summary(
-                        paging.ids.len(),
-                        &app.state.borrow().library.label(),
-                        !paging.next.is_empty() || paging.stopped,
-                    ));
+                if let Some(notice) = app.search_notice.borrow().upgrade() {
+                    let state = app.state.borrow();
+                    notice.set_text(&state.search_status);
+                    notice.set_visible(!state.search_status.is_empty());
                 }
             } else if let Some(output) = app.search_results.borrow().upgrade() {
                 app.update_results(&output);
@@ -526,39 +517,38 @@ fn sync_options(
         button.set_active(method_values[i]);
         if i == 0 {
             button.set_label(Some(if title_only {
-                "Text (titles only)"
+                "Match title text"
             } else {
-                "Text (titles and metadata)"
+                "Match text in titles and details"
             }));
         }
     }
 }
 fn source_label(source: &str) -> String {
     match source {
-        "all" => "All".into(),
+        "all" => "All sources".into(),
         "jellyfin" => "Jellyfin".into(),
         _ => source.to_owned(),
     }
 }
-fn result_summary(count: usize, library: &str, has_more: bool) -> String {
-    format!(
-        "{count} {}{} in {library}",
-        if count == 1 { "result" } else { "results" },
-        if has_more { " loaded" } else { "" }
-    )
+fn search_notice(reason: &str) -> &'static str {
+    if reason.is_empty() {
+        ""
+    } else {
+        "Matching by meaning is unavailable. Try words from the title."
+    }
 }
-fn method_labels(methods: &Option<screenroom_client_core::SearchMethods>) -> String {
-    let Some(methods) = methods else {
-        return "Not reported".into();
-    };
-    [
-        (methods.text, "Text"),
-        (methods.fuzzy, "Fuzzy titles"),
-        (methods.semantic, "Semantic"),
-        (methods.title_only, "Titles only"),
-    ]
-    .into_iter()
-    .filter_map(|(enabled, label)| enabled.then_some(label))
-    .collect::<Vec<_>>()
-    .join(", ")
+
+#[cfg(test)]
+mod tests {
+    use super::search_notice;
+
+    #[test]
+    fn search_notice_only_shows_when_matching_by_meaning_is_unavailable() {
+        assert_eq!(search_notice(""), "");
+        assert_eq!(
+            search_notice("embedding_unavailable"),
+            "Matching by meaning is unavailable. Try words from the title."
+        );
+    }
 }

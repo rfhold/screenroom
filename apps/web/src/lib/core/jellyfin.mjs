@@ -1,8 +1,8 @@
 /** @param {{ code?: string } | null | undefined} error */
 export function progressError(error) {
   return error?.code === 'progress_unavailable'
-    ? 'Continue Watching is unavailable. Jellyfin progress could not be read. Other catalog rows remain available.'
-    : 'This row could not be loaded. Other catalog rows remain available.';
+    ? 'Continue Watching is unavailable because Screenroom could not read your Jellyfin progress.'
+    : 'Screenroom could not load this row.';
 }
 
 /**

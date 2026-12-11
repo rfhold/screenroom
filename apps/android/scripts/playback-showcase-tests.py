@@ -115,9 +115,12 @@ class ContractTests(unittest.TestCase):
         self.assertIn('setSearchOption("Title only", true)', preflight)
         self.assertIn("setSearchOption(label, enabled)", preflight)
         self.assertIn('setSearchOption("All", true)', preflight)
-        self.assertIn('clickNavigation("Search titles", "sidebar")', preflight)
+        self.assertIn('clickNavigation("Search", "sidebar")', preflight)
         self.assertIn('clickNavigation("Search settings", "content")', preflight)
-        self.assertIn('clickNavigation("Load more", "content")', preflight)
+        self.assertIn('val inResults = hasAnyAncestor(hasTestTag("search-results"))', preflight)
+        self.assertIn("val cardMatcher = hasTestTag(selectedCard.selector) and hasClickAction() and inResults", preflight)
+        self.assertIn('val nextPage = navigationButton("Load more", "search-results") and isEnabled()', preflight)
+        self.assertIn('clickNavigation("Load more", "search-results")', preflight)
         self.assertIn('choice.performScrollTo().assertIsDisplayed()', preflight)
         self.assertIn('showcaseSearchOptionSettled(nodes.map', preflight)
         self.assertIn('choice.assertIsOnOrOff(enabled)', preflight)
@@ -130,7 +133,7 @@ class ContractTests(unittest.TestCase):
         def matches(node, label):
             return node["description"] == label and node["toggleable"] and node["role"] == "Checkbox" and node["scope"] == "content"
 
-        for label in ("Movies", "Shows", "Episodes", "Title only", "Text (titles only)", "Fuzzy titles", "All"):
+        for label in ("Movies", "Shows", "Episodes", "Title only", "Text (titles only)", "Match similar titles", "All"):
             option = dict(description=label, role="Checkbox", toggleable=True, scope="content")
             fixtures = [
                 dict(description=label, role="Button", toggleable=False, scope="sidebar"),
@@ -165,6 +168,49 @@ class ContractTests(unittest.TestCase):
             wrapper = (SCRIPT.parent.parent / f"{profile}/src/androidTest/kotlin/org/screenroom/{profile}/e2e/HomeE2ETest.kt").read_text()
             self.assertIn("@Test fun showcaseSearchOnly() = compose.assertShowcaseSearch(compose.activity)", wrapper)
 
+    def test_showcase_selection_and_production_semantics(self):
+        helper = SCRIPT.parent.parent / "e2e/org/screenroom/e2e/TrackSelectionEvidence.kt"
+        player = helper.with_name("PlayerShowcase.kt").read_text()
+        self.assertIn("if (!alreadySelected) node.performClick()", player)
+        self.assertIn("evidence = selectionEvidence(node)", player)
+        self.assertIn('transportUnconfirmed = text("Could not confirm the playback change.")', player)
+        self.assertIn('fun progressVisible() = exists(hasTestTag("playback-progress"))', player)
+        self.assertIn("loading = progressVisible()", player)
+        self.assertNotIn("off.performScrollTo().assertIsEnabled().performClick()", player)
+        self.assertIn("hasTestTag(selectedCard.selector)", player)
+        self.assertIn("onAllNodes(cardMatcher).assertCountEquals(1)", player)
+        self.assertIn("node.viewIdResourceName == selectedCard.selector && node.isClickable", player)
+        self.assertIn("resourceMatches(instrumentation.uiAutomation.rootInActiveWindow) == 1", player)
+        self.assertNotIn("hasContentDescription(selectedCard.description)", player)
+        self.assertIn("SearchMethods(titleOnly = true, text = true, fuzzy = true, semantic = false)", player)
+        self.assertIn('"Text (titles only)" to true, "Match similar titles" to true', player)
+        self.assertIn("result.items.map(::searchCard)", player)
+        self.assertIn("item.progressPercent?.toInt()", player)
+        self.assertNotIn("description(it) == description(selected)", player)
+        self.assertIn("if (!showcaseTrackChoiceSemantics(", player)
+        self.assertIn("node.config.getOrNull(SemanticsProperties.Selected)", player)
+        self.assertIn("node.config.contains(SemanticsProperties.Heading)", player)
+        self.assertIn('captureChoice("subtitles-off", "Off")', player)
+        self.assertIn('for ((index, choice) in choices.withIndex())', player)
+        self.assertIn('captureChoice("track-choice-${index + 1}", name)', player)
+        self.assertIn('else row("track-choice-${index + 1}", "unavailable"', player)
+        ui = SCRIPT.parent.parent / "ui/src/main/kotlin/org/screenroom/ui"
+        playback_ui = (ui / "PlaybackScreen.kt").read_text()
+        self.assertIn('.testTag("playback-progress")', playback_ui)
+        self.assertIn('message = "Could not confirm the playback change.', (ui / "NativePlayback.kt").read_text())
+        sections = playback_ui[playback_ui.index("private fun TrackMenuChoices("):playback_ui.index("private fun MenuChoice(")]
+        self.assertRegex(sections, r'Box\(Modifier\.padding\([^\n]+\)\.semantics \{ heading\(\) \}\) \{\s+'
+                                   r'PlayerText\(if \(kind == PlaybackTrackKind\.AUDIO\) "Audio" else "Subtitles"\)\s+\}')
+        menu_choice = playback_ui[playback_ui.index("private fun MenuChoice("):playback_ui.index("private tailrec fun Context.activity")]
+        self.assertIn(".semantics { this.selected = selected }", menu_choice)
+        production = (ui / "HomeScreen.kt").read_text()
+        self.assertIn('Column(Modifier.testTag("search-results")', production)
+        card_source = production[production.index("private fun PosterCard("):production.index("private fun PosterGrid(")]
+        self.assertIn(".testTag(catalogItemTestTag(item.id))", card_source)
+        self.assertIn("testTagsAsResourceId = true; contentDescription = item.accessibility(seasonContext)", card_source)
+        self.assertIn(".clickable(role = Role.Button, onClick = open)", card_source)
+        self.assertIn("Modifier.clearAndSetSemantics {}", card_source)
+
     def test_real_kotlin_track_selection_gate_offline(self):
         cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle")) / "caches/modules-2/files-2.1"
 
@@ -182,43 +228,11 @@ class ContractTests(unittest.TestCase):
         dependencies.append(jar("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm"))
         java = Path(os.environ.get("JAVA_HOME", "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")) / "bin/java"
         helper = SCRIPT.parent.parent / "e2e/org/screenroom/e2e/TrackSelectionEvidence.kt"
-        player = helper.with_name("PlayerShowcase.kt").read_text()
-        self.assertIn("if (!alreadySelected) node.performClick()", player)
-        self.assertIn("evidence = selectionEvidence(node)", player)
-        self.assertIn('transportUnconfirmed = text("Transport change is unconfirmed.")', player)
-        self.assertNotIn("off.performScrollTo().assertIsEnabled().performClick()", player)
-        self.assertIn("hasTestTag(selectedCard.selector)", player)
-        self.assertIn("onAllNodes(cardMatcher).assertCountEquals(1)", player)
-        self.assertIn("node.viewIdResourceName == selectedCard.selector && node.isClickable", player)
-        self.assertIn("resourceMatches(instrumentation.uiAutomation.rootInActiveWindow) == 1", player)
-        self.assertNotIn("hasContentDescription(selectedCard.description)", player)
-        self.assertIn("SearchMethods(titleOnly = true, text = true, fuzzy = true, semantic = false)", player)
-        self.assertIn('"Text (titles only)" to true, "Fuzzy titles" to true', player)
-        self.assertIn("result.items.map(::searchCard)", player)
-        self.assertIn("item.progressPercent?.toInt()", player)
-        self.assertNotIn("description(it) == description(selected)", player)
         search_helper = helper.with_name("ShowcaseSearchSelection.kt")
         inventory_helper = helper.with_name("TrackChoiceInventory.kt")
-        self.assertIn("if (!showcaseTrackChoiceSemantics(", player)
-        self.assertIn("node.config.getOrNull(SemanticsProperties.Selected)", player)
-        self.assertIn("node.config.contains(SemanticsProperties.Heading)", player)
-        self.assertIn('captureChoice("subtitles-off", "Off")', player)
-        self.assertIn('for ((index, choice) in choices.withIndex())', player)
-        self.assertIn('captureChoice("track-choice-${index + 1}", name)', player)
-        self.assertIn('else row("track-choice-${index + 1}", "unavailable"', player)
-        playback_ui = (SCRIPT.parent.parent / "ui/src/main/kotlin/org/screenroom/ui/PlaybackScreen.kt").read_text()
-        sections = playback_ui[playback_ui.index("private fun TrackMenuChoices("):playback_ui.index("private fun MenuChoice(")]
-        self.assertIn('DropdownMenuItem(text = { PlayerText(if (kind == PlaybackTrackKind.AUDIO) "Audio" else "Subtitles") }, onClick = {}, enabled = false)', sections)
-        menu_choice = playback_ui[playback_ui.index("private fun MenuChoice("):playback_ui.index("private tailrec fun Context.activity")]
-        self.assertIn(".semantics { this.selected = selected }", menu_choice)
         production = (SCRIPT.parent.parent / "ui/src/main/kotlin/org/screenroom/ui/HomeScreen.kt").read_text()
         start = production.index("private fun catalogItemTestTag(")
         production_encoder = production[start:production.index("\n\n@OptIn", start)]
-        card_source = production[production.index("private fun PosterCard("):production.index("private fun PosterGrid(")]
-        self.assertIn(".testTag(catalogItemTestTag(item.id))", card_source)
-        self.assertIn("testTagsAsResourceId = true; contentDescription = item.accessibility(seasonContext)", card_source)
-        self.assertIn(".clickable(role = Role.Button, onClick = open)", card_source)
-        self.assertIn("Modifier.clearAndSetSemantics {}", card_source)
         with tempfile.TemporaryDirectory(prefix="selection-gate-", dir=SCRIPT.parent.parent / "build") as temp:
             root = Path(temp)
             test = root / "GateContract.kt"
@@ -275,10 +289,10 @@ fun main() {
     println("Stable-ID/search-presentation/unique UI-resource selector regressions passed")
     data class MenuRow(val label: String, val selected: Boolean?, val enabled: Boolean, val heading: Boolean = false)
     val menuRows = listOf(
-        MenuRow("Audio", null, false),
+        MenuRow("Audio", null, false, true),
         MenuRow("English audio", true, true),
         MenuRow("Unavailable audio", false, false),
-        MenuRow("Subtitles", null, false),
+        MenuRow("Subtitles", null, false, true),
         MenuRow("Off", true, true),
         MenuRow("English subtitles", false, true),
         MenuRow("Unavailable subtitles", false, false),

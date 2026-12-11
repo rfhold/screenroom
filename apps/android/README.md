@@ -9,7 +9,7 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Ea
 Home rows, library IDs/order/titles, children, complete paginated credits, rights, ratings, and provenance come from the server.
 Every artwork record, including provider logos, comes from the server. All bytes pass through the core and decode off the UI thread.
 Failed images show placeholders. APKs contain no catalog JSON, media, portraits, or provider branding; app icons and native glyphs remain local.
-Compose displays licensed posters, portraits, and character stills where available; other cards use abstract placeholders or initials.
+Compose displays licensed posters, portraits, and character stills where available. Posters without artwork use a neutral placeholder. Portraits without artwork use initials.
 Cast and crew cards preserve snapshot roles. Character stills carry explicit labels.
 There is no global attribution or technical-credit footer, footer-only request, or artwork inventory request.
 Backend CatalogInfo, artwork credits, provenance, and rights APIs remain available; no provider-credit UI is required.
@@ -26,27 +26,26 @@ Unknown episode numbers stay absent. The core supplies episode artwork and the s
 Artwork reads share URLs and limit active work to eight requests.
 Cancellation detaches individual consumers and preserves reads that other consumers still need.
 
-The sidebar expands within the layout. Mobile uses a fixed top toggle with horizontally scrollable navigation links.
+The sidebar expands within the layout. Mobile uses a fixed top toggle with horizontally scrollable text links.
 TV uses a 72 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
 Its 48 dp navigation rows keep destination selection separate from remote-focus outlines.
 Libraries can scroll within the sidebar while Refresh remains below navigation. Playback settings contain subtitle controls.
 Left from the Home entry control enters the sidebar. Right returns to the last focused content control and collapses the sidebar without activating a destination.
 The sidebar returns to its top whenever it expands or collapses.
 Library grids lead through shows, seasons, episodes, and title details. Breadcrumbs and Android Back retain navigation context.
-Library, children, and search grids request 100 items initially, then expose Load more and loaded counts.
+Library, children, and search grids request 100 items initially. **Load more** appears when another page is available.
 Continuation pages preserve API order and suppress duplicate stable IDs. Page errors preserve loaded cards and the retry token.
 Repeated-token guards, bounded traversal, cancellation, and request identity checks protect continuation state.
 The Jellyfin profile page lists sources, eligible profiles, and the current server link for the selected local UUID.
-Save and Unlink issue one mutation, invalidate reads, and reread the link. Ambiguous failures do not trigger automatic mutation retries.
-Retry reads server state only; unknown link state disables mutation controls. These controls provide no sign-in or operator interface.
+**Save profile** and **Unlink profile** each issue one mutation, invalidate reads, and reread the link.
+After an uncertain change, **Check profile** reads the current link without resubmitting the change.
+An unknown link state disables both profile actions. These controls provide no sign-in or operator interface.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
 Search uses the current library and a 350 ms debounce.
-The initially closed Settings panel contains every catalog, type, and method filter.
-Search capabilities supply the available sources, types, methods, maximum query length, and semantic description.
-Known protocol fields receive UI labels; Compose does not add choices absent from those capabilities.
+The **Search settings** panel starts closed and contains the catalog source, title type, and search method filters.
+Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
 Title details preserve server rating provider/scale, provider identities/statuses/valid links, runtime notes, and metadata snapshot disclosures.
 Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Missing ratings remain distinct from missing metadata dates.
-Abstract poster placeholders use server colors, with neutral colors only for missing or invalid palette values.
 Compact text breadcrumbs retain search returns within one row.
 Detail headers use two columns at 640 dp of available content width; narrower screens stack the 160 × 240 dp poster above the summary.
 Wider mobile layouts use 200 × 300 dp posters. TV uses 140 × 210 dp posters, or 280 × 420 pixels on the 1080p profile.
@@ -55,8 +54,8 @@ People grids wrap across rows with square images and complete names, roles, and 
 TV uses 90 dp image squares, equivalent to 180 pixels on its 1080p profile.
 Keyboard and remote focus remains visible. Touch input does not add keyboard-focus outlines to buttons.
 TV entry focus selects content controls; focus scrolls only enough to reveal an offscreen control.
-That disclosure includes vote counts, the snapshot date, and the distinction between catalog membership and playback availability.
-Search calls the core after the debounce; there is no Kotlin matching algorithm. Title-only mode disables Semantic without automatically restoring it.
+**Rating and sources** includes vote counts, dates, and the distinction between catalog membership and playback availability.
+Search calls the core after the debounce. **Title only** disables **Match by meaning** and does not restore it when you turn **Title only** off.
 At least one type and one method remain selected.
 Each immutable search history entry retains its query, catalog, types, and methods across details and Android Back.
 Fresh searches reset query, catalog, and methods. Type preferences persist in local settings.
@@ -86,7 +85,7 @@ Enter fullscreen hides system bars on mobile and TV without replacing the player
 
 Exit, Android Back, background, disposal, and client changes stop local media and submit a fixed final position.
 Local media stopping does not imply server confirmation. Pending or uncertain cleanup retains its exact stop request in memory for up to one minute.
-The player and same-profile catalog offer explicit stop retry and read-only cleanup checks; unknown stops never retry automatically.
+The player and same-profile catalog offer **Retry stop** and **Check stop status**. The check only reads server state. Unknown stops never retry automatically.
 New playback waits while same-profile recovery is open. Dispatching a profile save/unlink advances UI ownership immediately: old recovery actions disappear and cannot reattach or block the replacement profile.
 Ordinary catalog reloads do not advance that ownership. Profile replacement/client disposal leave the old controller's bounded private cleanup running independently.
 After the recovery deadline, the client closes and authority is discarded without claiming confirmation.

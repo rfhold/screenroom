@@ -356,7 +356,7 @@ mod tests {
             &json!({"rating":6.1,"ratingProvider":"Provider","ratingScale":10,"votes":null,"retrievedAt":"2026-11-07"}),
         );
         assert_eq!(score, "Provider 6.1/10");
-        assert_eq!(info, "Vote count unavailable · Snapshot 2026-11-07");
+        assert_eq!(info, "Vote count unavailable · Rating as of 2026-11-07");
     }
     #[test]
     fn zero_votes_are_explicitly_unrated() {
@@ -369,11 +369,7 @@ mod tests {
             .0,
             "Provider · Unrated"
         );
-        assert!(
-            rating_labels(&json!({"rating":0,"votes":0}))
-                .1
-                .starts_with("0 votes · Snapshot ")
-        );
+        assert_eq!(rating_labels(&json!({"rating":0,"votes":0})).1, "0 votes");
     }
     #[test]
     fn absent_rating_does_not_invent_a_score() {
@@ -382,7 +378,7 @@ mod tests {
         for record in [json!({}), json!({"rating":null,"votes":null})] {
             assert_eq!(
                 rating_labels(&record),
-                ("Rating —".into(), "Rating snapshot not imported.".into())
+                ("Rating · Unrated".into(), "No rating available.".into())
             );
         }
     }
@@ -395,7 +391,7 @@ mod tests {
             json!({"rating": 1, "ratingScale": 0}),
             json!({"rating": 1, "ratingScale": -5}),
         ] {
-            assert_eq!(crate::catalog::rating_labels(&record).0, "Rating —");
+            assert_eq!(crate::catalog::rating_labels(&record).0, "Rating · Unrated");
         }
     }
 }

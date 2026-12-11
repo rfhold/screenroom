@@ -6,6 +6,6 @@ export const entries: EntryGenerator = () => shells.map(({ slug }) => ({ shell: 
 
 export const load: PageServerLoad = ({ params }) => {
   const shell = shells.find(({ slug }) => slug === params.shell);
-  if (!shell) error(404, 'Client shell not found');
+  if (!shell) error(404, 'App screenshots not found');
   return { shell };
 };

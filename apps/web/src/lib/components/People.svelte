@@ -11,12 +11,12 @@
     <ul>{#each people as person (`${person.id}-${person.role}`)}
       <li>
         {#if person.artwork}<div class="portrait"><RemoteImage art={person.artwork} /></div>
-        {:else}<div class="initials" role="img" aria-label={`No portrait included for ${person.name}`}>{initials(person.name)}</div>{/if}
+        {:else}<div class="initials" aria-hidden="true">{initials(person.name)}</div>{/if}
         <strong>{person.name}</strong><span>{person.role}</span>
         {#if person.artwork?.type === 'character still'}<small>Character still</small>{/if}
       </li>
     {/each}</ul>
-  {:else}<p class="muted">No {title.toLowerCase()} credits listed in this snapshot.</p>{/if}
+  {:else}<p class="muted">No {title.toLowerCase()} credits available.</p>{/if}
 </section>
 
 <style>
