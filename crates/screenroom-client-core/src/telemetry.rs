@@ -11,6 +11,55 @@ struct ClientTelemetry {
 
 static ACTIVE: OnceLock<Option<ClientTelemetry>> = OnceLock::new();
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativePlaybackFailure {
+    Initialization,
+    MissingComponent,
+    MediaRead,
+    Decode,
+    Pipeline,
+    MissingLocalUser,
+    SessionRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativePlaybackStage {
+    OpenPlayer,
+    CreateSession,
+    BeforeFirstFrame,
+    AfterFirstFrame,
+}
+
+pub fn record_native_playback_failure(stage: NativePlaybackStage, failure: NativePlaybackFailure) {
+    if !matches!(ACTIVE.get(), Some(Some(_))) {
+        return;
+    }
+    let stage = match stage {
+        NativePlaybackStage::OpenPlayer => "open_player",
+        NativePlaybackStage::CreateSession => "create_session",
+        NativePlaybackStage::BeforeFirstFrame => "before_first_frame",
+        NativePlaybackStage::AfterFirstFrame => "after_first_frame",
+    };
+    let reason = match failure {
+        NativePlaybackFailure::Initialization => "initialization",
+        NativePlaybackFailure::MissingComponent => "missing_component",
+        NativePlaybackFailure::MediaRead => "media_read",
+        NativePlaybackFailure::Decode => "decode",
+        NativePlaybackFailure::Pipeline => "pipeline",
+        NativePlaybackFailure::MissingLocalUser => "missing_local_user",
+        NativePlaybackFailure::SessionRequest => "session_request",
+    };
+    let span = tracing::info_span!(
+        "native_playback_failure",
+        otel.name = "native_playback_failure",
+        otel.status_code = "ERROR",
+        screenroom.operation = "native_playback_failure",
+        screenroom.playback.stage = stage,
+        screenroom.playback.reason = reason,
+    );
+    drop(span);
+}
+
 #[uniffi::export]
 pub fn initialize_client_telemetry(platform: String, environment: String) -> bool {
     let service = match platform.as_str() {

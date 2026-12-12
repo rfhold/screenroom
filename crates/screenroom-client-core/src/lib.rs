@@ -7,7 +7,10 @@ mod telemetry;
 pub use operator::*;
 pub use operator_models::*;
 #[cfg(not(target_arch = "wasm32"))]
-pub use telemetry::{initialize_client_telemetry, record_playback_first_frame};
+pub use telemetry::{
+    NativePlaybackFailure, NativePlaybackStage, initialize_client_telemetry,
+    record_native_playback_failure, record_playback_first_frame,
+};
 #[cfg(target_arch = "wasm32")]
 mod operator_wasm;
 use base64::{Engine, engine::general_purpose::STANDARD};

@@ -47,6 +47,7 @@ pub struct App {
     home_retry_task: RefCell<Option<tokio::task::AbortHandle>>,
     sidebar: gtk::ScrolledWindow,
     page: gtk::ScrolledWindow,
+    pages: gtk::glib::WeakRef<gtk::Stack>,
     history: RefCell<std::collections::VecDeque<HistoryEntry>>,
     pub player: RefCell<Option<Rc<crate::playback::Player>>>,
     playback_error: RefCell<Option<String>>,
@@ -68,7 +69,7 @@ struct HistoryEntry {
     focus: String,
 }
 
-pub fn view() -> gtk::Box {
+pub fn view() -> gtk::Stack {
     let (preferences, settings_warning) = crate::settings::load();
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.add_css_class("screenroom");
@@ -83,9 +84,12 @@ pub fn view() -> gtk::Box {
         .build();
     root.append(&sidebar);
     root.append(&page);
+    let pages = gtk::Stack::new();
+    pages.add_named(&root, Some("catalog"));
     let app = Rc::new(App {
         sidebar,
         page,
+        pages: pages.downgrade(),
         state: RefCell::new(State::default()),
         client: crate::backend::client(),
         generation: crate::paging::Generation::default(),
@@ -160,7 +164,7 @@ pub fn view() -> gtk::Box {
         }
         app.generation.advance();
     });
-    root
+    pages
 }
 
 pub fn label(text: &str, class: &str) -> gtk::Label {
@@ -316,10 +320,14 @@ impl App {
         let Some(parent) = self.page.root().and_downcast::<gtk::Window>() else {
             return;
         };
+        let Some(pages) = self.pages.upgrade() else {
+            return;
+        };
         let weak = Rc::downgrade(self);
         self.playback_notice.set_text("");
         match crate::playback::Player::open(
             &parent,
+            &pages,
             client,
             id,
             &title,

@@ -657,7 +657,7 @@ async fn media_failure(session: &Arc<Session>) -> Result<Option<&'static str>> {
     media_failure_snapshot(&session.dump_tree().await?)
 }
 
-const LIVE_PLAYER: &str = "//Window[@modal='true' and @active='true']";
+const LIVE_PLAYER: &str = "//Window[@active='true' and (@modal='true' or @description='Playback controls visible' or @description='Playback controls hidden' or @description='Playback controls changing')]";
 
 struct LiveReadiness {
     pause_count: usize,
@@ -4351,10 +4351,17 @@ fn public_idle_contract() -> Result {
             .is_none()
         );
     }
+    assert_eq!(
+        public_idle_window(
+            &hidden.replace("modal=\"true\"", "modal=\"false\""),
+            "Nosferatu",
+            Some(&window),
+        )?,
+        Some(window.clone())
+    );
     for invalid in [
         hidden.replace("name=\"Nosferatu\"", "name=\"Other\""),
         hidden.replace("active=\"true\"", "active=\"false\""),
-        hidden.replace("modal=\"true\"", "modal=\"false\""),
         hidden.replace("sensitive=\"true\"", "sensitive=\"false\""),
         format!("<Application>{hidden}{hidden}</Application>"),
         "<Application/>".to_owned(),
@@ -5248,7 +5255,6 @@ async fn normal_states(session: &Arc<Session>, evidence: &mut Evidence) -> Resul
             )
             .await?;
     }
-    modal_activate(session, "Button", "Enter fullscreen").await?;
     visible(session, "Exit fullscreen").await?;
     evidence
         .capture(
@@ -5258,6 +5264,9 @@ async fn normal_states(session: &Arc<Session>, evidence: &mut Evidence) -> Resul
         )
         .await?;
     modal_activate(session, "Button", "Exit fullscreen").await?;
+    visible(session, "Enter fullscreen").await?;
+    modal_activate(session, "Button", "Enter fullscreen").await?;
+    visible(session, "Exit fullscreen").await?;
     Ok(())
 }
 

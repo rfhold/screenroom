@@ -735,8 +735,69 @@ async fn read(
 fn creation_failure_message(error: &core::ClientError) -> &'static str {
     match error {
         core::ClientError::Playback { code } => crate::playback_state::failure_message(code),
+        _ if missing_playback_user(error) => {
+            "Screenroom has no user configured for playback. Ask your server administrator for setup help."
+        }
         _ => "Couldn’t start playback. Open playback settings to retry.",
     }
+}
+
+fn missing_playback_user(error: &core::ClientError) -> bool {
+    matches!(error, core::ClientError::InvalidArgument { reason } if reason == "requires an explicit local user_id")
+}
+
+fn classify_media_error(error: &gtk::glib::Error) -> core::NativePlaybackFailure {
+    use core::NativePlaybackFailure as Failure;
+    if error.matches(gst::CoreError::MissingPlugin)
+        || error.matches(gst::StreamError::CodecNotFound)
+    {
+        Failure::MissingComponent
+    } else if let Some(kind) = error.kind::<gst::StreamError>() {
+        match kind {
+            gst::StreamError::Decode | gst::StreamError::Demux | gst::StreamError::Format => {
+                Failure::Decode
+            }
+            _ => Failure::Pipeline,
+        }
+    } else if let Some(kind) = error.kind::<gst::ResourceError>() {
+        match kind {
+            gst::ResourceError::OpenRead
+            | gst::ResourceError::Read
+            | gst::ResourceError::NotFound
+            | gst::ResourceError::NotAuthorized => Failure::MediaRead,
+            _ => Failure::Pipeline,
+        }
+    } else {
+        Failure::Pipeline
+    }
+}
+
+#[test]
+fn native_playback_classifies_errors_without_using_message_text() {
+    use core::NativePlaybackFailure as Failure;
+    let message = "private media URL and application detail";
+    assert_eq!(
+        classify_media_error(&gtk::glib::Error::new(
+            gst::StreamError::CodecNotFound,
+            message
+        )),
+        Failure::MissingComponent
+    );
+    assert_eq!(
+        classify_media_error(&gtk::glib::Error::new(gst::StreamError::Decode, message)),
+        Failure::Decode
+    );
+    assert_eq!(
+        classify_media_error(&gtk::glib::Error::new(
+            gst::ResourceError::OpenRead,
+            message
+        )),
+        Failure::MediaRead
+    );
+    assert_eq!(
+        classify_media_error(&gtk::glib::Error::new(gst::CoreError::Failed, message)),
+        Failure::Pipeline
+    );
 }
 
 #[test]
@@ -787,8 +848,17 @@ async fn control(
                 {
                     Ok(response) => session = response.session,
                     Err(error) => {
+                        let missing_user = missing_playback_user(&error);
+                        core::record_native_playback_failure(
+                            core::NativePlaybackStage::CreateSession,
+                            if missing_user {
+                                core::NativePlaybackFailure::MissingLocalUser
+                            } else {
+                                core::NativePlaybackFailure::SessionRequest
+                            },
+                        );
                         failed = true;
-                        retry_create = true;
+                        retry_create = !missing_user;
                         message = creation_failure_message(&error);
                     }
                 }
@@ -1038,7 +1108,11 @@ fn chrome_description_contract() {
 }
 
 pub struct Player {
-    window: adw::Window,
+    window: gtk::glib::WeakRef<gtk::Window>,
+    window_signals: RefCell<Vec<gtk::glib::SignalHandlerId>>,
+    previous_focus: Option<gtk::glib::WeakRef<gtk::Widget>>,
+    was_fullscreen: bool,
+    previous_title: Option<gtk::glib::GString>,
     pipeline: gst::Element,
     status: gtk::Label,
     time: gtk::Label,
@@ -1072,6 +1146,7 @@ pub struct Player {
     allow_update: Cell<bool>,
     closed: Cell<bool>,
     started: Cell<bool>,
+    first_frame: Rc<Cell<bool>>,
     paused: Cell<bool>,
     seeking: Cell<bool>,
     preroll: Cell<bool>,
@@ -1140,7 +1215,8 @@ fn capabilities() -> core::PlaybackClientCapabilities {
 
 impl Player {
     pub fn open(
-        parent: &impl IsA<gtk::Window>,
+        parent: &gtk::Window,
+        pages: &gtk::Stack,
         client: Arc<core::Client>,
         item_id: String,
         title: &str,
@@ -1154,8 +1230,12 @@ impl Player {
             "Couldn’t open the video player. Check your Screenroom installation.";
         const MISSING_COMPONENTS: &str =
             "Required video components are missing. Check your Screenroom installation.";
-        gst::init().map_err(|error| {
-            eprintln!("GStreamer initialization failed: {error}");
+        let record_open = |failure| {
+            core::record_native_playback_failure(core::NativePlaybackStage::OpenPlayer, failure);
+        };
+        gst::init().map_err(|_| {
+            record_open(core::NativePlaybackFailure::Initialization);
+            eprintln!("GStreamer initialization failed");
             PLAYER_UNAVAILABLE
         })?;
         // Disable native diagnostic output: media URIs carry bearer capabilities.
@@ -1163,21 +1243,25 @@ impl Player {
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
             .map_err(|_| {
+                record_open(core::NativePlaybackFailure::MissingComponent);
                 eprintln!("Required GStreamer element unavailable: gtk4paintablesink");
                 MISSING_COMPONENTS
             })?;
         let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
-        let first_frame = Cell::new(false);
+        let first_frame = Rc::new(Cell::new(false));
+        let frame_seen = Rc::clone(&first_frame);
         paintable.connect_invalidate_contents(move |frame| {
-            if frame.intrinsic_width() > 0 && !first_frame.replace(true) {
+            if frame.intrinsic_width() > 0 && !frame_seen.replace(true) {
                 core::record_playback_first_frame(startup.elapsed().as_millis() as u64);
             }
         });
         let pipeline = gst::ElementFactory::make("playbin").build().map_err(|_| {
+            record_open(core::NativePlaybackFailure::MissingComponent);
             eprintln!("Required GStreamer element unavailable: playbin");
             MISSING_COMPONENTS
         })?;
         let bin = pipeline.clone().downcast::<gst::Bin>().map_err(|_| {
+            record_open(core::NativePlaybackFailure::Initialization);
             eprintln!("GStreamer playbin is not a bin");
             PLAYER_UNAVAILABLE
         })?;
@@ -1194,16 +1278,10 @@ impl Player {
         pipeline.set_property("video-sink", &sink);
         let caps = capabilities();
         if !caps.mp4 || !caps.h264 || !caps.aac || !has("souphttpsrc") {
+            record_open(core::NativePlaybackFailure::MissingComponent);
             eprintln!("Required GStreamer support: HTTP, MP4, H.264 and AAC");
             return Err(MISSING_COMPONENTS);
         }
-        let window = adw::Window::builder()
-            .title(title)
-            .transient_for(parent)
-            .modal(true)
-            .default_width(1100)
-            .default_height(720)
-            .build();
         let stage = gtk::Overlay::new();
         stage.add_css_class("native-player");
         stage.set_focusable(true);
@@ -1323,7 +1401,6 @@ impl Player {
             .child(&options)
             .build();
         menu.set_child(Some(&scroll));
-        window.set_content(Some(&stage));
         let (commands, receiver) = tokio::sync::mpsc::channel(16);
         let (sender, mut replies) = tokio::sync::mpsc::channel(16);
         crate::backend::runtime().spawn(control(
@@ -1344,7 +1421,12 @@ impl Player {
             sender,
         ));
         let player = Rc::new(Self {
-            window,
+            window: parent.downgrade(),
+            window_signals: RefCell::new(Vec::new()),
+            previous_focus: gtk::prelude::GtkWindowExt::focus(parent)
+                .map(|focus| focus.downgrade()),
+            was_fullscreen: parent.is_fullscreen(),
+            previous_title: parent.title(),
             pipeline,
             status,
             time,
@@ -1378,6 +1460,7 @@ impl Player {
             allow_update: Cell::new(false),
             closed: Cell::new(false),
             started: Cell::new(false),
+            first_frame,
             paused: Cell::new(false),
             seeking: Cell::new(false),
             preroll: Cell::new(false),
@@ -1404,7 +1487,7 @@ impl Player {
             });
         }
         let weak = Rc::downgrade(&player);
-        let application_hold = parent.as_ref().application().map(|app| app.hold());
+        let application_hold = parent.application().map(|app| app.hold());
         gtk::glib::MainContext::default().spawn_local(async move {
             let _application_hold = application_hold;
             while let Some(reply) = replies.recv().await {
@@ -1432,14 +1515,14 @@ impl Player {
             }
         });
         let weak = Rc::downgrade(&player);
-        player.window.connect_close_request(move |_| {
+        let close_signal = parent.connect_close_request(move |_| {
             if let Some(p) = weak.upgrade() {
                 p.close("player_exit");
             }
             gtk::glib::Propagation::Proceed
         });
         let weak = Rc::downgrade(&player);
-        player.window.connect_is_active_notify(move |window| {
+        let active_signal = parent.connect_is_active_notify(move |window| {
             if let Some(p) = weak.upgrade() {
                 if window.is_active() {
                     p.was_active.set(true);
@@ -1448,7 +1531,9 @@ impl Player {
                     let weak = Rc::downgrade(&p);
                     gtk::glib::idle_add_local_once(move || {
                         if let Some(p) = weak.upgrade() {
-                            if !p.window.is_active() && !p.closed.get() {
+                            if p.window.upgrade().is_some_and(|window| !window.is_active())
+                                && !p.closed.get()
+                            {
                                 p.close("background");
                             }
                         }
@@ -1463,14 +1548,17 @@ impl Player {
             let Some(p) = weak.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
+            let Some(window) = p.window.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
             p.keyboard_focus.set(true);
             idle_receipt(IdleRevealOrigin::Key, None, p.last_activity.get().elapsed());
             p.reveal();
             if key == gtk::gdk::Key::Escape {
                 use screenroom_linux::player_presentation::{Escape, escape};
-                match escape(p.menu.is_visible(), p.window.is_fullscreen()) {
+                match escape(p.menu.is_visible(), window.is_fullscreen()) {
                     Escape::Menu => p.menu.popdown(),
-                    Escape::Fullscreen => p.window.unfullscreen(),
+                    Escape::Fullscreen => window.unfullscreen(),
                     Escape::Exit => p.close("player_exit"),
                 }
                 return gtk::glib::Propagation::Stop;
@@ -1482,7 +1570,7 @@ impl Player {
                 p.fullscreen.emit_clicked();
                 return gtk::glib::Propagation::Stop;
             }
-            let stage_focus = gtk::prelude::GtkWindowExt::focus(&p.window)
+            let stage_focus = gtk::prelude::GtkWindowExt::focus(&window)
                 .is_none_or(|widget| widget == p.stage.clone().upcast::<gtk::Widget>());
             if stage_focus {
                 match key {
@@ -1495,23 +1583,26 @@ impl Player {
             }
             gtk::glib::Propagation::Proceed
         });
-        player.window.add_controller(keys);
+        player.stage.add_controller(keys);
         let weak = Rc::downgrade(&player);
         fullscreen.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
-                if p.window.is_fullscreen() {
-                    p.window.unfullscreen();
+            if let Some(window) = weak.upgrade().and_then(|p| p.window.upgrade()) {
+                if window.is_fullscreen() {
+                    window.unfullscreen();
                 } else {
-                    p.window.fullscreen();
+                    window.fullscreen();
                 }
             }
         });
         let weak = Rc::downgrade(&player);
-        player.window.connect_fullscreened_notify(move |_| {
+        let fullscreen_signal = parent.connect_fullscreened_notify(move |_| {
             if let Some(p) = weak.upgrade() {
                 p.refresh_presentation();
             }
         });
+        player
+            .window_signals
+            .replace(vec![close_signal, active_signal, fullscreen_signal]);
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(&player);
         motion.connect_motion(move |_, x, y| {
@@ -1700,6 +1791,7 @@ impl Player {
             .pipeline
             .bus()
             .ok_or_else(|| {
+                record_open(core::NativePlaybackFailure::Initialization);
                 eprintln!("GStreamer bus is unavailable");
                 PLAYER_UNAVAILABLE
             })?
@@ -1715,6 +1807,7 @@ impl Player {
                 }
             })
             .map_err(|_| {
+                record_open(core::NativePlaybackFailure::Initialization);
                 eprintln!("GStreamer bus could not be attached");
                 PLAYER_UNAVAILABLE
             })?;
@@ -1754,8 +1847,13 @@ impl Player {
             gtk::glib::ControlFlow::Continue
         });
         player.presentation_timer.replace(Some(timer));
+        pages.add_child(&player.stage);
+        pages.set_visible_child(&player.stage);
+        parent.set_title(Some(title));
+        player.refresh_accessible_chrome();
+        player.was_active.set(parent.is_active());
+        parent.fullscreen();
         player.send(Command::Create);
-        player.window.present();
         player.stage.grab_focus();
         Ok(player)
     }
@@ -1771,9 +1869,9 @@ impl Player {
             self.footer.is_child_revealed(),
         ]);
         if self.accessible_chrome.replace(Some(description)) != Some(description) {
-            self.window
-                .upcast_ref::<gtk::Widget>()
-                .update_property(&[gtk::accessible::Property::Description(description)]);
+            if let Some(window) = self.window.upgrade() {
+                window.update_property(&[gtk::accessible::Property::Description(description)]);
+            }
         }
     }
 
@@ -1790,10 +1888,12 @@ impl Player {
             return;
         }
         use screenroom_linux::player_presentation::Visibility;
-        let focus_in_controls =
-            gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|focus| {
-                focus.is_ancestor(&self.header) || focus.is_ancestor(&self.footer)
-            });
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let focus_in_controls = gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|focus| {
+            focus.is_ancestor(&self.header) || focus.is_ancestor(&self.footer)
+        });
         let visible = Visibility {
             paused: self.paused.get(),
             busy: self.busy.get(),
@@ -1853,7 +1953,7 @@ impl Player {
             &self.play,
             if self.paused.get() { "Resume" } else { "Pause" },
         );
-        let fullscreen = self.window.is_fullscreen();
+        let fullscreen = window.is_fullscreen();
         self.fullscreen.set_icon_name(if fullscreen {
             "view-restore-symbolic"
         } else {
@@ -2046,7 +2146,9 @@ impl Player {
             _ => {}
         }
         match message.view() {
-            gst::MessageView::Error(_) => self.media_error(),
+            gst::MessageView::Error(error) => {
+                self.media_error_with(classify_media_error(&error.error()))
+            }
             gst::MessageView::Eos(_) => self.close("ended"),
             gst::MessageView::AsyncDone(_) if self.preroll.get() => {
                 if !self.initial_seek.replace(true) {
@@ -2297,6 +2399,18 @@ impl Player {
     }
 
     fn media_error(&self) {
+        self.media_error_with(core::NativePlaybackFailure::Pipeline);
+    }
+
+    fn media_error_with(&self, reason: core::NativePlaybackFailure) {
+        if !self.denied.get() {
+            let stage = if self.first_frame.get() {
+                core::NativePlaybackStage::AfterFirstFrame
+            } else {
+                core::NativePlaybackStage::BeforeFirstFrame
+            };
+            core::record_native_playback_failure(stage, reason);
+        }
         self.observe();
         self.denied.set(true);
         self.detach();
@@ -2329,7 +2443,31 @@ impl Player {
         crate::backend::runtime().spawn(async move {
             let _ = commands.send(Command::Stop(observation, reason)).await;
         });
-        self.window.set_visible(false);
+        if let Some(window) = self.window.upgrade() {
+            for signal in self.window_signals.borrow_mut().drain(..) {
+                window.disconnect(signal);
+            }
+        }
+        if let Some(pages) = self.stage.parent().and_downcast::<gtk::Stack>() {
+            pages.set_visible_child_name("catalog");
+            pages.remove(&self.stage);
+            if let Some(window) = self.window.upgrade() {
+                window.set_title(self.previous_title.as_deref());
+                window.reset_property(gtk::AccessibleProperty::Description);
+                if self.was_fullscreen {
+                    window.fullscreen();
+                } else {
+                    window.unfullscreen();
+                }
+            }
+            if let Some(focus) = self
+                .previous_focus
+                .as_ref()
+                .and_then(|focus| focus.upgrade())
+            {
+                focus.grab_focus();
+            }
+        }
         (self.on_close)("Playback stopped. Checking saved progress…");
     }
 }
@@ -2338,6 +2476,5 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.close("player_disposed");
         self.watch.borrow_mut().take();
-        self.window.destroy();
     }
 }

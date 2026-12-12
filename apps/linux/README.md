@@ -136,6 +136,7 @@ The default `native-ui` feature requires the real GTK/GStreamer libraries.
 The headless library target tests presentation, navigation, pagination, timeline offsets, final positions, and report order without those libraries.
 
 The player offers play/pause, seek, time labels, mute, volume, fullscreen, audio choices, subtitle choices, and explicit Off.
+Playback opens fullscreen in the main window. Closing the player returns to the same details page and restores the previous fullscreen state.
 The gateway negotiates every track change. WebVTT uses gateway subtitle URLs; burn-in remains a gateway transport choice.
 The app advertises only installed software H.264/AAC decoders, MP4 demux, supported HLS components, and subtitle components.
 An absent sink or required decoder produces an explicit error. Runtime plugin or transport failures stop local media.
@@ -150,6 +151,8 @@ Lease expiry handles abandoned sessions and remote cleanup that fails.
 
 Control capabilities, gateway media URLs, exact create/update requests, and track choices stay in memory.
 They never enter settings, view snapshots, or logs. Native GStreamer diagnostics remain disabled to protect bearer URLs.
+Native failure traces distinguish player setup, session creation, failures before the first frame, and failures after it.
+They include only fixed stage and reason codes, not GStreamer error text, media URLs, or session identifiers.
 Create and transport retries reuse exact request bodies and UUIDs.
 Report failures stop media and block further reports; a state read never authorizes ambiguous event replay.
 Heartbeats run every 15 seconds. Progress reports run every 10 seconds while playback advances.
