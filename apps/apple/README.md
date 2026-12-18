@@ -38,7 +38,7 @@ The launch arguments `--SCREENROOM_API_ENDPOINT <origin>` take precedence over t
 `SCREENROOM_USER_ID` (or the matching launch argument) selects an enabled local UUID; it is not authentication.
 The selector defaults to empty. Use the UUID from the configured installation; no demo-user fallback exists. Web setup owns provider credentials and initial connection configuration. Native clients consume the public core only.
 `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates local settings files, not backend users.
-The core uses a five-second request timeout. Before core construction, Swift validates the endpoint:
+The catalog client allows 15 seconds per request. The profile client allows five seconds. Before core construction, Swift validates the endpoint:
 Debug permits HTTP only for localhost, 127.0.0.1, and ::1; Release requires HTTPS.
 Credentials, query strings, fragments, and non-root paths are rejected. Invalid configuration
 shows an error instead of constructing a network client. This check applies to Rust sockets,
@@ -48,15 +48,14 @@ without launching the Mac GUI.
 
 ## Interface
 
-Home presents server-defined horizontal poster rows. The persistent sidebar expands in the layout;
-on narrow windows and phones it becomes an inline top rail and expandable panel.
+Home presents populated server rows with wide cards for Continue watching. The sidebar expands within the layout. Compact views put Home, Search, Libraries and Profile in a bottom bar.
 Libraries contain movies and series; series open seasons, then episodes.
 Detail pages show server artwork, cast/crew roles and portraits, provider references, and rating snapshots.
 Provider identity, status, links, rating scale, vote counts, palette, and metadata dates come from server records.
 Missing vote counts remain distinct from zero votes. Missing colors use a neutral placeholder palette.
 The detail header uses two columns at 640 logical points of available content width.
-Narrow layouts stack a 160×240 poster above the summary; tablet and desktop posters use 200×300, and TV posters use 240×360.
-The provider row precedes the synopsis. Cast and Crew span the content width below the header.
+Narrow layouts place a smaller poster beside the title, with actions and synopsis below. Tablet and desktop posters use 200×300, and TV posters use 240×360.
+Cast and Crew span the content width below the header. Each section initially shows up to eight people.
 Adaptive people grids preserve full names, roles, initials, and character-still labels.
 Episode cards show the series name and muted `S05:E09`, with the episode title below.
 Explicit season children show `E09` instead. Missing numbering context uses Episode without invented numbers.
@@ -73,14 +72,14 @@ Continue Watching errors show a sanitized row message and Retry; other rows rema
 
 Search uses stable server library IDs and titles and waits 350 ms after query edits. Local settings supply selected types.
 The server specifies the catalog choices, media types, search methods, and maximum query length.
-Open **Settings** to change the catalog or media types. Search methods include **Keyword match**, **Similar spellings**, **Search by meaning**, and **Title only**.
-The search field and **Clear search** remain outside **Settings**.
+Open **Filters** to change the library, catalog or media types. Search methods include **Keyword match**, **Similar spellings**, **Search by meaning**, and **Title only**.
+The search field and **Clear search** remain outside **Filters**.
 The catalog filter narrows the search without opening a live provider connection.
 If **Search by meaning** is unavailable, Search shows a notice and uses the other selected methods.
 Keep at least one media type selected. Keep **Keyword match** or **Similar spellings** selected.
 **Title only** disables **Search by meaning**. When you turn **Title only** off, **Search by meaning** stays unselected.
 The sidebar's Search action starts a fresh search, even from an existing search:
-it clears the query, restores All catalogs and all methods, turns Title only off, and closes Settings.
+it clears the query, restores All catalogs and all methods, turns Title only off, and closes Filters.
 Selected item types persist in local settings. Detail breadcrumbs and Back preserve the active
 query, catalog filter, item types, methods, title-only state, and library scope instead.
 Home uses All libraries, so search from Home covers every library. Search from a library retains
@@ -92,12 +91,12 @@ Library IDs are opaque and imply no icon or media type, even for literal `movies
 Refresh invalidates core reads and reloads active catalog, search, and artwork tasks.
 The status reports success or failure only after the active catalog/search request completes.
 The app has no Log out, Welcome, or Continue authentication flow.
-On tvOS, sidebar destinations use uniform 56-point rows with separate selected and focused
+On tvOS, sidebar destinations use separate selected and focused
 appearances. Refresh remains below the library navigation, which can scroll. Expansion pushes the content.
 
 ## Native playback
 
-Play creates an in-memory session with the current source/library scope and live Jellyfin resume policy.
+**Play** and **Resume** create an in-memory session with the current source/library scope and live Jellyfin resume policy. For partial progress, **Start over** requests the beginning.
 Restored catalog navigation never starts playback.
 AVKit receives gateway media URLs, not Jellyfin URLs or provider credentials.
 The app advertises H.264/AAC MP4, native HLS, and WebVTT support.

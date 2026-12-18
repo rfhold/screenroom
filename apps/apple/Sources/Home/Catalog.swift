@@ -72,7 +72,7 @@ struct CatalogItem: Identifiable, Hashable {
     let value: Item
     var id: String { value.id }
     var title: String { value.title }
-    var kind: String { value.kind }
+    var kind: String { value.kind == "collection" ? "Collection" : value.kind }
     var year: Int { Int(value.year) }
     var meta: String { value.subtitle.isEmpty ? value.runtime?.display ?? "" : value.subtitle }
     var overview: String { value.overview }
@@ -99,6 +99,29 @@ struct CatalogItem: Identifiable, Hashable {
     }
     func isSeasonChild(of parent: CatalogItem?) -> Bool {
         parent?.kind == "Season" && kind == "Episode" && self.parent == parent?.id
+    }
+    var duration: String {
+        if let display = value.runtime?.display, !display.isEmpty { return display }
+        guard let seconds = value.runtime?.seconds, seconds > 0 else { return "" }
+        let minutes = max(1, seconds / 60)
+        return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+    func orderedChildren(_ children: [CatalogItem]) -> [CatalogItem] {
+        var numbered: [(Int, CatalogItem)] = []
+        for child in children {
+            guard child.parent == id else { return children }
+            let number: Int?
+            if child.isSeasonChild(of: self) {
+                let label = child.labels(seasonContext: true).number
+                number = label.hasPrefix("E") ? Int(label.dropFirst()) : nil
+            } else if kind == "Series" && child.kind == "Season" {
+                let parts = child.title.split(whereSeparator: \.isWhitespace)
+                number = parts.count == 2 && parts[0].lowercased() == "season" ? Int(parts[1]) : nil
+            } else { return children }
+            guard let number, number >= 0 else { return children }
+            numbered.append((number, child))
+        }
+        return numbered.sorted { $0.0 < $1.0 }.map(\.1)
     }
     var rights: String { [value.titleRights?.label, value.titleRights?.note].compactMap { $0 }.joined(separator: " · ") }
     var rightsSource: String { value.titleRights?.source ?? "" }
@@ -661,9 +684,10 @@ final class CatalogStore {
             let endpoint = config("SCREENROOM_API_ENDPOINT", previewEndpoint)
             try Self.validateEndpoint(endpoint)
             let defaultUser = endpoint == previewEndpoint ? "2f0a7280-084b-55e6-7eb5-3fbec79a4075" : ""
-            let context = ClientConfig(endpoint: endpoint, userId: config("SCREENROOM_USER_ID", defaultUser), timeoutMs: 5000)
+            var context = ClientConfig(endpoint: endpoint, userId: config("SCREENROOM_USER_ID", defaultUser), timeoutMs: 15000)
             let reads = try Client(config: context)
             // Core mutation settlement invalidates reads on its owning client.
+            context.timeoutMs = 5000
             let profiles = try Client(config: context)
             client = reads
             profileClient = profiles
@@ -755,6 +779,8 @@ final class CatalogStore {
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 libraries = values; capabilities = caps
             }
+            try budget.check()
+            guard current == generation, profileRevision == jellyfinProfile.revision else { return }
             if let itemID {
                 let item = try await budget.run { try await client.getItem(id: itemID, scope: requestedScope) }
                 try Task.checkCancellation()
@@ -766,10 +792,21 @@ final class CatalogStore {
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 let mapped = try itemPage.append(descendants.items, next: descendants.nextPageToken, to: [])
-                detail = CatalogItem(value: item); credits = people; children = mapped
+                var title = item
+                if title.progressPercent == nil, let key = activeEntry,
+                   key.screen == "Home", key.itemID == itemID {
+                    let home = CatalogNavigationKey(screen: key.screen, library: key.library, itemID: "", query: "",
+                        source: key.source, types: key.types, methods: key.methods, titleOnly: key.titleOnly, sourceID: key.sourceID)
+                    if let snapshot = entrySnapshots[home], snapshot.profileRevision == profileRevision,
+                       snapshot.context?.scope == requestedScope {
+                        let row = snapshot.rows.first { $0.id == "continue-watching" }
+                        title.progressPercent = row?.items.first { $0.id == itemID }?.progressPercent
+                    }
+                }
+                let result = CatalogItem(value: title)
+                detail = result; credits = people
+                children = descendants.nextPageToken.isEmpty ? result.orderedChildren(mapped) : mapped
             } else if screen == "Home" {
-                try budget.check()
-                guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 let profileRevision = jellyfinProfile.revision
                 if homeProfileRevision != profileRevision { client.invalidateReads() }
                 let values = try await budget.run { try await client.getHome(scope: requestedScope) }

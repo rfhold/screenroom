@@ -309,7 +309,7 @@ final class NativePlayback {
         print("ScreenroomPlaybackDiagnostic " + fields.joined(separator: " "))
     }
 
-    init(client: Client, itemID: String, scope: SourceLibraryScope,
+    init(client: Client, itemID: String, scope: SourceLibraryScope, startPolicy: PlaybackStartPolicy = .resume,
          prepareTransport: ((PlaybackTransport) async throws -> Void)? = nil,
          readPosition: (() -> Double)? = nil, seekTransport: ((Double) async -> Void)? = nil) {
         self.client = client
@@ -319,7 +319,7 @@ final class NativePlayback {
         createRequest = CreatePlaybackSessionRequest(
             requestId: UUID().uuidString.lowercased(), itemId: itemID, scope: scope,
             clientCapabilities: PlaybackClientCapabilities(mp4: true, h264: true, aac: true, nativeHls: true, mseHls: false, webvtt: true),
-            startPolicy: .resume, positionMs: nil)
+            startPolicy: startPolicy, positionMs: nil)
         player.preventsDisplaySleepDuringVideoPlayback = true
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
@@ -1273,9 +1273,9 @@ private struct NativePlayerButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(.white.opacity(enabled ? 1 : 0.35))
-            .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(configuration.isPressed ? 0.3 : focused ? 0.22 : selected ? 0.14 : 0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(focused ? 0.95 : 0), lineWidth: 2))
+            .foregroundStyle((focused ? Color.black : Color.white).opacity(enabled ? 1 : 0.52))
+            .background(focused ? Color(red: 1, green: 0.96, blue: 0.875) : .white.opacity(configuration.isPressed ? 0.3 : selected ? 0.18 : 0.09), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(focused ? 1 : 0), lineWidth: 3))
     }
 }
 
@@ -1458,14 +1458,19 @@ private struct NativePlaybackContent: View {
             if case .active = phase { chrome.releaseTelevisionFocus(); interact(keyboard: false) }
         }
         .onKeyPress(phases: .down) { press in
+            let hidden = !chrome.visible
             interact(keyboard: true)
             guard chrome.menu == nil else { return .ignored }
+            if hidden && [.leftArrow, .rightArrow, .downArrow, .upArrow, .return].contains(press.key) {
+                focusedControl = "play"
+                return .handled
+            }
             switch press.key {
             case .space where focusedControl == nil || focusedControl == "stage" || focusedControl == "play":
                 Task { await playback.toggle() }; return .handled
-            case .leftArrow where focusedControl != "position":
+            case .leftArrow where focusedControl == "stage" || focusedControl == nil:
                 Task { await playback.seek(by: -30) }; return .handled
-            case .rightArrow where focusedControl != "position":
+            case .rightArrow where focusedControl == "stage" || focusedControl == nil:
                 Task { await playback.seek(by: 30) }; return .handled
             case "f":
                 guard !playback.busy && (!playback.closed || playback.presentation.fullscreen) else { return .handled }

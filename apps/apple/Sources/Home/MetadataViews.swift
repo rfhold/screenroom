@@ -2,35 +2,33 @@ import SwiftUI
 
 struct CoreImage: View {
     let url: String
+    var onLoad: ((Bool) -> Void)? = nil
     @Environment(CatalogStore.self) private var catalog
-    @State private var bytes: Data?
-    @State private var failed = false
+    @State private var artwork: Image?
     var body: some View {
         Group {
-            if let bytes {
-                #if os(macOS)
-                if let image = NSImage(data: bytes) { Image(nsImage: image).resizable() }
-                #else
-                if let image = UIImage(data: bytes) { Image(uiImage: image).resizable() }
-                #endif
-            } else if failed { Text("Artwork unavailable").font(.caption).accessibilityIdentifier("artwork.error") }
-            else { ProgressView().accessibilityLabel("Loading artwork").accessibilityIdentifier("artwork.loading") }
+            if let artwork { artwork.resizable() }
+            else { Color.clear }
         }
         .task(id: "\(url)|\(catalog.artworkRevision)") {
-            bytes = nil; failed = false
+            artwork = nil
+            onLoad?(false)
             do {
                 guard let client = catalog.client else { throw CocoaError(.fileReadUnknown) }
                 let data = try await catalog.artworkLoader.load(key: "\(url)|\(catalog.artworkRevision)") { try await client.loadArtwork(url: url) }
                 try Task.checkCancellation()
                 #if os(macOS)
-                let decodable = NSImage(data: data) != nil
+                guard let image = NSImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+                artwork = Image(nsImage: image)
                 #else
-                let decodable = UIImage(data: data) != nil
+                guard let image = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
+                let thumbnail = await image.byPreparingThumbnail(ofSize: CGSize(width: 1024, height: 1024))
+                try Task.checkCancellation()
+                artwork = Image(uiImage: thumbnail ?? image)
                 #endif
-                guard decodable else { throw CocoaError(.fileReadCorruptFile) }
-                bytes = data
                 catalog.failedArtwork.remove(url)
-            } catch { if !Task.isCancelled { failed = true; catalog.failedArtwork.insert(url) } }
+                onLoad?(true)
+            } catch { if !Task.isCancelled { catalog.failedArtwork.insert(url) } }
         }
     }
 }
@@ -43,12 +41,8 @@ struct ProviderRow: View {
     private var ratingDetail: String { record.ratingDetail }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { providerReferences }
-                VStack(alignment: .leading, spacing: 4) { providerReferences }
-            }
             Button { expanded.toggle() } label: {
-                Text(expanded ? "Hide details" : "Rating and sources").font(.caption)
+                Label(expanded ? "Hide details" : "Rating and sources", systemImage: expanded ? "chevron.up" : "chevron.down").font(.callout)
                     .padding(.horizontal, 8).frame(minHeight: ScreenroomTheme.controlSize)
                     .background(infoFocused ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
                     .contentShape(RoundedRectangle(cornerRadius: 8))
@@ -60,6 +54,10 @@ struct ProviderRow: View {
             .accessibilityLabel(expanded ? "Hide rating and sources" : "Show rating and sources")
             .accessibilityIdentifier("metadata.info")
             if expanded {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { providerReferences }
+                    VStack(alignment: .leading, spacing: 4) { providerReferences }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(ratingDetail)
                     if !record.retrievedAt.isEmpty { Text("Metadata retrieved: \(record.retrievedAt)") }
@@ -110,27 +108,43 @@ struct ProviderRow: View {
 struct PeopleView: View {
     let title: String
     let people: [Credit]
+    @State private var expanded = false
     var body: some View {
+        if !people.isEmpty {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            if people.isEmpty { Text("No \(title.lowercased()) credits available.").font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: ScreenroomTheme.personWidth - 12, maximum: ScreenroomTheme.personWidth + 24), spacing: 16, alignment: .top)], alignment: .leading, spacing: 24) {
-                ForEach(Array(people.enumerated()), id: \.offset) { _, person in
-                    VStack(alignment: .leading, spacing: 5) {
-                        if let art = person.artwork {
-                            CoreImage(url: art.url).scaledToFill().frame(width: ScreenroomTheme.personWidth - 12, height: ScreenroomTheme.personWidth - 12).clipped().clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityLabel(art.label)
-                        } else {
-                            Text(person.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
-                                .frame(width: ScreenroomTheme.personWidth - 12, height: ScreenroomTheme.personWidth - 12)
-                                .background(ScreenroomTheme.sidebar, in: RoundedRectangle(cornerRadius: 8))
-                                .accessibilityHidden(true)
-                        }
-                        Text(person.name).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        Text(person.role).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if person.artwork?.kind == "character still" { Text("Character still").font(.caption2).foregroundStyle(.secondary) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if people.count > 8 {
+                    Button(expanded ? "Show less" : "Show all \(people.count)") { expanded.toggle() }
+                        .frame(minHeight: ScreenroomTheme.controlSize)
+                        .accessibilityLabel(expanded ? "Show fewer \(title)" : "Show all \(title)")
                 }
             }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: ScreenroomTheme.personWidth - 12, maximum: ScreenroomTheme.personWidth + 24), spacing: 16, alignment: .top)], alignment: .leading, spacing: 24) {
+                ForEach(Array(people.prefix(expanded ? people.count : 8).enumerated()), id: \.offset) { _, person in
+                    VStack(alignment: .leading, spacing: 5) {
+                        ZStack {
+                            ScreenroomTheme.surface
+                            Text(person.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
+                                .font(.title2.weight(.medium))
+                            if let art = person.artwork {
+                                CoreImage(url: art.url).scaledToFill()
+                            }
+                        }
+                        .frame(width: ScreenroomTheme.personWidth - 12, height: ScreenroomTheme.personWidth - 12)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                        Text(person.name).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        Text(person.role).font(.callout).foregroundStyle(ScreenroomTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        if person.artwork?.kind == "character still" { Text("Character still").font(.caption2).foregroundStyle(.secondary) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+                    #if os(tvOS)
+                    .focusable()
+                    #endif
+                }
+            }
+        }
         }
     }
 }
