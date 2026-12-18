@@ -151,7 +151,8 @@ The ordinary `Client` exposes these methods on Rust, native UniFFI, and WASM:
 The [playback contract](playback.md) owns states, sequences, revisions, receipts, personal identity, and HTTP media rules.
 These methods require an enabled local-user selector; session operations also require an in-memory control capability.
 They do not use `OperatorClient` or direct provider HTTP.
-Preparation uses 30 seconds; other playback calls use 10 seconds, independent of the Web metadata default of three seconds.
+The core allows 30 seconds for preparation and 10 seconds for each other playback call.
+These deadlines apply independently of the catalog client's timeout.
 Playback calls serialize through the mutation gate and retain no completed-read cache.
 The core never retries mutations automatically.
 Explicit same-session retries retain the exact mutation UUID and body in memory; reload supplies no journal recovery.
@@ -171,6 +172,8 @@ The [native player contract](playback.md#native-players) owns controls, restorat
 Shared bindings alone do not establish player integration or native application acceptance.
 
 ### Metadata and artwork
+
+Web, Android, Linux, and Apple clients allow 15 seconds per catalog or artwork request.
 
 Episode artwork in catalog reads uses the season poster, then the series poster from the episode's selected source. Only complete published posters qualify. Without either poster, artwork is absent and clients show their normal placeholder. `ListChildren` for a season is the exception: its episode grid keeps each episode's own artwork. This selection happens on reads and needs no metadata update, reindex, or provider request.
 
