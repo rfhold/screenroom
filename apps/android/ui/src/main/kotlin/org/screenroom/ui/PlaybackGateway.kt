@@ -24,7 +24,7 @@ internal class CorePlaybackGateway(private val client: Client) : PlaybackGateway
 }
 
 internal fun playbackFailure(error: Exception): String = when ((error as? ClientException.Playback)?.code) {
-    PlaybackErrorCode.PROFILE_REQUIRED -> "Choose a Jellyfin profile before you play this title."
+    PlaybackErrorCode.PROFILE_REQUIRED -> "Link your personal Jellyfin profile in Profile to play this title."
     PlaybackErrorCode.PROFILE_CHANGED -> "Your Jellyfin profile changed. Return to title details to play again."
     PlaybackErrorCode.SOURCE_UNAVAILABLE -> "The server for this title is unavailable."
     PlaybackErrorCode.ITEM_UNAVAILABLE -> "This title is not available to play."

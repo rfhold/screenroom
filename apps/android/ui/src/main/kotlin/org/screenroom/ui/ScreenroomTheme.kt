@@ -9,14 +9,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 
 internal data class ScreenroomColors(
-    val background: Color = Color(0xFF101010),
-    val surface: Color = Color(0xFF171717),
-    val text: Color = Color(0xFFF2F2F2),
-    val secondary: Color = Color(0xFFA0A0A0),
-    val accent: Color = Color(0xFFA8C9FF),
+    val background: Color = Color(0xFF101113),
+    val surface: Color = Color(0xFF18191D),
+    val raised: Color = Color(0xFF22242A),
+    val line: Color = Color(0xFF34363C),
+    val text: Color = Color(0xFFF8F7F4),
+    val secondary: Color = Color(0xFFB5B7C1),
+    val accent: Color = Color(0xFFFF795B),
+    val cream: Color = Color(0xFFFFF5DF),
 )
 
 internal val LocalScreenroomColors = staticCompositionLocalOf { ScreenroomColors() }
+internal val LocalTelevision = staticCompositionLocalOf { false }
 internal val BodyStyle = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = 16.sp, lineHeight = 24.sp)
 
 @Composable

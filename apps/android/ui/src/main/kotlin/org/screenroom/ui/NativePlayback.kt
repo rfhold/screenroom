@@ -22,10 +22,11 @@ internal enum class StopOutcome { NONE, LOCAL_ONLY, PENDING, UNCERTAIN, CONFIRME
 @UnstableApi
 internal class NativePlayback(val player: Player, private val gateway: PlaybackGateway, itemId: String, scope: SourceLibraryScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    startPolicy: PlaybackStartPolicy = PlaybackStartPolicy.RESUME,
     private val mediaItem: (PlaybackSession) -> MediaItem = ::gatewayMediaItem) {
-    constructor(context: Context, client: Client, itemId: String, scope: SourceLibraryScope) :
+    constructor(context: Context, client: Client, itemId: String, scope: SourceLibraryScope, startPolicy: PlaybackStartPolicy) :
         this(ExoPlayer.Builder(context.applicationContext).setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true).build(), CorePlaybackGateway(client), itemId, scope)
+            .setHandleAudioBecomingNoisy(true).build(), CorePlaybackGateway(client), itemId, scope, startPolicy = startPolicy)
     private val work = CoroutineScope(SupervisorJob() + dispatcher)
     private val commands = Channel<suspend () -> Unit>(32)
     private val lifetime = PlaybackLifetime()
@@ -52,7 +53,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     private val creation = CreatePlaybackSessionRequest(
         UUID.randomUUID().toString(), itemId, scope,
         PlaybackClientCapabilities(true, true, true, true, false, true),
-        PlaybackStartPolicy.RESUME, null)
+        startPolicy, null)
     var session by mutableStateOf<PlaybackSession?>(null)
         private set
     var message by mutableStateOf("Preparing playback…")

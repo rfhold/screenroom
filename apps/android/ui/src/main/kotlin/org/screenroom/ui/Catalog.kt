@@ -1,5 +1,6 @@
 package org.screenroom.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.sync.Mutex
@@ -10,7 +11,8 @@ import org.screenroom.core.*
 
 internal typealias Art = Artwork
 internal data class Person(val name: String, val role: String, val art: Art?)
-internal data class HomeSection(val title: String, val items: List<Title>, val error: String?)
+internal data class HomeSection(val title: String, val items: List<Title>, val error: String?, val id: String)
+internal data class TitleDetail(val item: Title, val ancestors: List<Title>)
 internal typealias Rights = org.screenroom.core.Rights
 internal data class Title(val record: Item, val cast: List<Person> = emptyList(), val crew: List<Person> = emptyList()) {
     val id get() = record.id
@@ -29,6 +31,12 @@ internal data class Title(val record: Item, val cast: List<Person> = emptyList()
         else labels(seasonContext).let { listOf(it.heading, it.subtitle, playbackAccessibility).filter(String::isNotEmpty).joinToString(", ") }
     val cardAccessibility get() = accessibility()
     val date get() = record.releaseDate
+    val runtime: String? get() = record.runtime?.let { time ->
+        time.display.takeIf(String::isNotBlank) ?: time.seconds?.takeIf { it > 0u }?.let {
+            val minutes = ((it.toLong() + 30) / 60).coerceAtLeast(1)
+            listOfNotNull("${minutes / 60}h".takeIf { minutes >= 60 }, "${minutes % 60}m".takeIf { minutes % 60 != 0L }).joinToString(" ")
+        }
+    }
     val artwork get() = record.artwork
 }
 internal data class Methods(val text: Boolean = true, val fuzzy: Boolean = true, val semantic: Boolean = true, val titleOnly: Boolean = false)
@@ -61,16 +69,20 @@ internal fun ProviderReference.presentation(rating: Rating?, score: String): Pro
 
 internal class CoreStore(endpoint: String, userId: String, private val settingsStore: SettingsStore) {
     private val config = ClientConfig(endpoint, userId, 3000u)
-    val client = Client(config)
+    val client = Client(config.copy(timeoutMs = 15_000u))
     fun profileClient() = Client(config)
     var pendingProfileSource by mutableStateOf<String?>(null)
-    var catalog by mutableStateOf(emptyList<Title>())
     var homeRows by mutableStateOf(emptyList<HomeSection>())
     val artworkRequests = ArtworkRequests { url: String ->
         val bytes = coreRequest { client.loadArtwork(url) }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                ?: error("Artwork unavailable")
+            // A single decoded full-size poster can occupy more than 20 MB.
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            options.inJustDecodeBounds = false
+            val longest = maxOf(options.outWidth, options.outHeight)
+            while (longest / options.inSampleSize > 1152) options.inSampleSize *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap() ?: error("Artwork unavailable")
         }
     }
     var homeScope by mutableStateOf<SourceLibraryScope?>(null)
@@ -84,6 +96,13 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
     private val bootstrapRequests = RequestGeneration()
     private val detailRequests = RequestGeneration()
     fun refreshReads() { client.invalidateReads(); readRefresh.advance() }
+    fun clearProfileReads() {
+        bootstrapRequests.next()
+        detailRequests.next()
+        homeScope = null
+        homeRows = emptyList()
+        refreshReads()
+    }
     fun libraryId(selection: String) = selection.takeUnless { it == "all" }.orEmpty()
     fun requestScope(selection: String) = SourceLibraryScope(preferences.scope?.sourceId.orEmpty(), libraryId(selection))
     fun libraryTitle(selection: String) = libraries.resolveLibrary(selection)?.title.orEmpty()
@@ -91,18 +110,21 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
         val request = bootstrapRequests.next()
         val caps = coreRequest { client.getSearchCapabilities() }.let { it.copy(types = it.types.map { type -> type.replaceFirstChar(Char::uppercase) }) }
         val libraries = collectPages { token -> coreRequest { client.listLibraries(scope.sourceId, org.screenroom.core.Page(100u, token)) }.let { it.libraries to it.nextPageToken } }
-        val rows = coreRequest { client.getHome(scope) }.map { HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }) }
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
         val source = caps.allowedSource(preferences.source)
         if (source.isNotEmpty() && source != preferences.source) update(source = source)
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
-        capabilities = caps; catalog = (rows.flatMap { it.items } + catalog).distinctBy { it.id }; homeRows = rows
-        homeScope = scope
+        capabilities = caps
         this.libraries = listOf(MediaLibrary("all", "All libraries")) + libraries
+        val rows = coreRequest { client.getHome(scope) }.map { HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }, it.id) }
+        currentCoroutineContext().ensureActive()
+        if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
+        homeRows = rows
+        homeScope = scope
     }
-    suspend fun detail(id: String, library: String): Pair<Title, List<Title>> = readOperation {
+    suspend fun detail(id: String, library: String): TitleDetail = readOperation {
         val request = detailRequests.next()
         val scope = requestScope(library)
         val item = coreRequest { client.getItem(id, scope) }.ui()
@@ -113,11 +135,9 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
         }
         val full = item.copy(cast = credits.filter { it.department.equals("cast", true) }.map { Person(it.name, it.role, it.artwork) },
             crew = credits.filterNot { it.department.equals("cast", true) }.map { Person(it.name, it.role, it.artwork) })
-        val children = emptyList<Title>()
         currentCoroutineContext().ensureActive()
         if (!detailRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
-        catalog = (listOf(full) + ancestors + children + catalog).distinctBy { it.id }
-        full to children
+        TitleDetail(full, ancestors)
     }
     suspend fun update(types: Set<String>? = null, methods: Methods? = null, source: String? = null, library: String? = null) = preferenceLock.withLock {
         saving = true

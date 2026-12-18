@@ -9,7 +9,7 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Ea
 Home rows, library IDs/order/titles, children, complete paginated credits, rights, ratings, and provenance come from the server.
 Every artwork record, including provider logos, comes from the server. All bytes pass through the core and decode off the UI thread.
 Failed images show placeholders. APKs contain no catalog JSON, media, portraits, or provider branding; app icons and native glyphs remain local.
-Compose displays licensed posters, portraits, and character stills where available. Posters without artwork use a neutral placeholder. Portraits without artwork use initials.
+Compose displays licensed posters, portraits, and character stills where available. Cards near the viewport request artwork. Tinted title cards and initials stand in for missing posters and portraits.
 Cast and crew cards preserve snapshot roles. Character stills carry explicit labels.
 There is no global attribution or technical-credit footer, footer-only request, or artwork inventory request.
 Backend CatalogInfo, artwork credits, provenance, and rights APIs remain available; no provider-credit UI is required.
@@ -26,7 +26,7 @@ Unknown episode numbers stay absent. The core supplies episode artwork and the s
 Artwork reads share URLs and limit active work to eight requests.
 Cancellation detaches individual consumers and preserves reads that other consumers still need.
 
-The sidebar expands within the layout. Mobile uses a fixed top toggle with horizontally scrollable text links.
+Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Profile in a bottom bar. Libraries expands the list of destinations.
 TV uses a 72 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
 Its 48 dp navigation rows keep destination selection separate from remote-focus outlines.
 Libraries can scroll within the sidebar while Refresh remains below navigation. Playback settings contain subtitle controls.
@@ -42,23 +42,22 @@ After an uncertain change, **Check profile** reads the current link without resu
 An unknown link state disables both profile actions. These controls provide no sign-in or operator interface.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
 Search uses the current library and a 350 ms debounce.
-The **Search settings** panel starts closed and contains the catalog source, title type, and search method filters.
+The **Search settings** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to the settings button.
 Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
 Title details preserve server rating provider/scale, provider identities/statuses/valid links, runtime notes, and metadata snapshot disclosures.
 Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Missing ratings remain distinct from missing metadata dates.
 Compact text breadcrumbs retain search returns within one row.
-Detail headers use two columns at 640 dp of available content width; narrower screens stack the 160 × 240 dp poster above the summary.
+Detail headers use two columns at 640 dp of available content width. Narrower screens place the actions and synopsis below the poster and title. At large text sizes the title can move below the poster.
 Wider mobile layouts use 200 × 300 dp posters. TV uses 140 × 210 dp posters, or 280 × 420 pixels on the 1080p profile.
 Cast and Crew follow the header at full content width.
 People grids wrap across rows with square images and complete names, roles, and character-still labels.
-TV uses 90 dp image squares, equivalent to 180 pixels on its 1080p profile.
 Keyboard and remote focus remains visible. Touch input does not add keyboard-focus outlines to buttons.
 TV entry focus selects content controls; focus scrolls only enough to reveal an offscreen control.
-**Rating and sources** includes vote counts, dates, and the distinction between catalog membership and playback availability.
+**Catalog details** includes vote counts, dates, and the distinction between catalog membership and playback availability.
 Search calls the core after the debounce. **Title only** disables **Match by meaning** and does not restore it when you turn **Title only** off.
 At least one type and one method remain selected.
 Each immutable search history entry retains its query, catalog, types, and methods across details and Android Back.
-Fresh searches reset query, catalog, and methods. Type preferences persist in local settings.
+A new search starts with a blank query in the current library and uses your saved catalog, media types, and search methods. Tap Search again on the Search screen to return to the current query.
 
 Search settings use validated version-1 SharedPreferences JSON with synchronous `commit` and explicit failure reporting.
 Old settings files ignore the obsolete subtitle field. The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid settings.
@@ -72,7 +71,7 @@ Native deep links are not implemented.
 
 ## Playback
 
-Movie and Episode details expose Play. Both apps use Media3 ExoPlayer for MP4, HLS, and gateway WebVTT subtitles.
+Movie and Episode details offer **Play**, or **Resume** and **Start over** for partial progress. Both apps use Media3 ExoPlayer for MP4, HLS, and gateway WebVTT subtitles.
 The ordinary shared Client controls sessions; the player reads media directly from gateway URLs.
 The apps never send playback requests directly to Jellyfin.
 The gateway reads the current personal profile's resume position; catalog percentages never supply seek positions.
