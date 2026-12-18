@@ -9,6 +9,8 @@ pub enum Kind {
     Series,
     Season,
     Episode,
+    Collection,
+    Other,
 }
 impl Kind {
     pub fn label(self) -> &'static str {
@@ -17,6 +19,8 @@ impl Kind {
             Self::Series => "Series",
             Self::Season => "Season",
             Self::Episode => "Episode",
+            Self::Collection => "Collection",
+            Self::Other => "Title",
         }
     }
 }
@@ -27,6 +31,7 @@ pub struct Item {
     pub kind: Kind,
     pub year: u16,
     pub meta: String,
+    pub runtime: Option<String>,
     pub overview: String,
     pub colors: (String, String),
     pub parent: Option<String>,
@@ -63,14 +68,43 @@ impl Item {
         .join(", ")
     }
 }
+#[derive(Clone)]
+pub struct Shelf {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<(String, Option<u8>)>,
+    pub error: Option<&'static str>,
+}
+impl From<&core::HomeRow> for Shelf {
+    fn from(row: &core::HomeRow) -> Self {
+        Self {
+            id: row.id.clone(),
+            title: row.title.clone(),
+            items: row
+                .items
+                .iter()
+                .map(|item| {
+                    (
+                        item.id.clone(),
+                        item.progress_percent.map(|p| p.min(100) as u8),
+                    )
+                })
+                .collect(),
+            error: row
+                .read_error
+                .as_ref()
+                .map(|error| crate::presentation::row_error(&error.code)),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Catalog {
     pub items: Vec<Item>,
     pub libraries: Vec<core::MediaLibrary>,
     pub members: HashMap<String, Vec<String>>,
     pub children: HashMap<String, Vec<String>>,
-    pub homes: HashMap<String, Vec<(String, Vec<(String, Option<u8>)>)>>,
-    pub home_errors: HashMap<String, String>,
+    pub homes: HashMap<String, Vec<Shelf>>,
 }
 thread_local! { static DATA: RefCell<Catalog> = RefCell::default(); }
 pub fn install(mut data: Catalog) {
@@ -98,7 +132,7 @@ pub fn catalog() -> Vec<Item> {
 pub fn snapshot() -> Catalog {
     DATA.with(|d| d.borrow().clone())
 }
-pub fn home_rows(library: &str) -> Vec<(String, Vec<(String, Option<u8>)>)> {
+pub fn home_rows(library: &str) -> Vec<Shelf> {
     DATA.with(|d| d.borrow().homes.get(library).cloned().unwrap_or_default())
 }
 pub fn libraries() -> Vec<core::MediaLibrary> {
@@ -110,37 +144,10 @@ pub fn members(library: &str) -> Vec<String> {
 pub fn children(parent: &str) -> Vec<String> {
     DATA.with(|d| d.borrow().children.get(parent).cloned().unwrap_or_default())
 }
-pub fn home_error(title: &str) -> Option<String> {
-    DATA.with(|d| d.borrow().home_errors.get(title).cloned())
-}
 pub fn replace_home(library: &str, rows: Vec<core::HomeRow>) {
-    merge_items(rows.iter().flat_map(|r| r.items.clone()).collect());
-    DATA.with(|d| {
-        let mut data = d.borrow_mut();
-        data.home_errors.clear();
-        for row in &rows {
-            if let Some(error) = &row.read_error {
-                data.home_errors.insert(
-                    row.title.clone(),
-                    crate::presentation::row_error(&error.code).into(),
-                );
-            }
-        }
-        data.homes.insert(
-            library.into(),
-            rows.into_iter()
-                .map(|r| {
-                    (
-                        r.title,
-                        r.items
-                            .into_iter()
-                            .map(|i| (i.id, i.progress_percent.map(|p| p.min(100) as u8)))
-                            .collect(),
-                    )
-                })
-                .collect(),
-        );
-    });
+    let shelves = rows.iter().map(Shelf::from).collect();
+    merge_items(rows.into_iter().flat_map(|r| r.items).collect());
+    DATA.with(|d| d.borrow_mut().homes.insert(library.into(), shelves));
 }
 pub fn append_page(library: &str, parent: Option<&str>, ids: Vec<String>, items: Vec<core::Item>) {
     merge_items(items);
@@ -250,10 +257,24 @@ pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
             "Series" => Kind::Series,
             "Season" => Kind::Season,
             "Episode" => Kind::Episode,
-            _ => Kind::Movie,
+            "Movie" => Kind::Movie,
+            "collection" | "Collection" => Kind::Collection,
+            _ => Kind::Other,
         },
         year: item.year as u16,
         meta: item.subtitle,
+        runtime: item.runtime.and_then(|runtime| {
+            if !runtime.display.trim().is_empty() {
+                return Some(runtime.display);
+            }
+            let minutes = (runtime.seconds?.saturating_add(30)) / 60;
+            match (minutes / 60, minutes % 60) {
+                (0, 0) => None,
+                (0, m) => Some(format!("{m}m")),
+                (h, 0) => Some(format!("{h}h")),
+                (h, m) => Some(format!("{h}h {m}m")),
+            }
+        }),
         overview: item.overview,
         colors: (
             item.colors.first().cloned().unwrap_or("#303038".into()),

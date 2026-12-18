@@ -155,7 +155,9 @@ impl State {
             return;
         };
         match item.kind {
-            Kind::Movie | Kind::Episode => self.detail = Some(id.into()),
+            Kind::Movie | Kind::Episode | Kind::Collection | Kind::Other => {
+                self.detail = Some(id.into())
+            }
             Kind::Series | Kind::Season => {
                 self.search_origin |= self.screen == Screen::Search;
                 self.screen = Screen::Browse;

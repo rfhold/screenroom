@@ -1,6 +1,6 @@
 use crate::catalog::{Item, Kind};
 use adw::prelude::*;
-use gtk::cairo::{self, Context};
+use gtk::cairo;
 use std::cell::RefCell;
 
 #[path = "poster_progress.rs"]
@@ -45,35 +45,32 @@ pub fn refresh_pending() {
         }
     }
 }
-pub fn needs_artwork(file: &str) -> bool {
+pub fn nearby(page: &gtk::ScrolledWindow) -> Vec<String> {
+    let width = page.width() as f32;
+    let height = page.height() as f32;
+    let mut visible = Vec::new();
+    let mut upcoming = Vec::new();
     PENDING.with(|pending| {
-        pending
-            .borrow()
-            .iter()
-            .any(|(widget, url, ..)| url == file && widget.upgrade().is_some())
-    })
+        for (widget, url, ..) in pending.borrow().iter() {
+            let Some(bounds) = widget
+                .upgrade()
+                .and_then(|picture| picture.compute_bounds(page))
+            else {
+                continue;
+            };
+            let dx = (bounds.x() - width).max(-bounds.x() - bounds.width());
+            let dy = (bounds.y() - height).max(-bounds.y() - bounds.height());
+            if dx < 0. && dy < 0. {
+                visible.push(url.clone());
+            } else if dx < 320. && dy < 420. {
+                upcoming.push(url.clone());
+            }
+        }
+    });
+    visible.extend(upcoming);
+    visible
 }
 
-fn rounded(cr: &Context, w: f64, h: f64) {
-    let r = 10.;
-    cr.new_sub_path();
-    for (x, y, start) in [
-        (w - r, r, -90.),
-        (w - r, h - r, 0.),
-        (r, h - r, 90.),
-        (r, r, 180.),
-    ] {
-        cr.arc(
-            x,
-            y,
-            r,
-            f64::to_radians(start),
-            f64::to_radians(start + 90.),
-        );
-    }
-    cr.close_path();
-    cr.clip();
-}
 pub fn picture(file: &str, title: &str, width: i32, height: i32) -> gtk::Picture {
     fitted_picture(file, title, width, height, false)
 }
@@ -180,27 +177,157 @@ fn picture_for_texture(
     picture
 }
 pub fn view(item: &Item, width: i32, progress: Option<u8>, announce: bool) -> gtk::Widget {
-    view_context(item, width, progress, announce, None)
+    view_context(item, width, width * 3 / 2, progress, announce, None)
+}
+
+fn artwork(item: &Item) -> gtk::Overlay {
+    let overlay = gtk::Overlay::builder()
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["artwork"])
+        .build();
+    let hash = item.id.encode_utf16().fold(0u32, |hash, c| {
+        hash.wrapping_mul(31).wrapping_add(u32::from(c))
+    });
+    overlay.add_css_class(&format!("tint-{}", hash % 7));
+    overlay
+}
+
+pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
+    let overlay = artwork(item);
+    let column = crate::home::column(4);
+    column.set_width_request(158);
+    column.set_height_request(126);
+    column.set_margin_top(18);
+    column.set_margin_bottom(18);
+    column.set_margin_start(16);
+    column.set_margin_end(118);
+    let episode = (item.kind == Kind::Episode)
+        .then(|| crate::presentation::episode_labels(&item.meta, false));
+    let title = episode
+        .as_ref()
+        .map(|labels| labels.primary.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&item.title);
+    let title = crate::home::label(title, "resume-title");
+    title.set_halign(gtk::Align::Fill);
+    title.set_max_width_chars(1);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_lines(2);
+    column.append(&title);
+    if let Some(episode) = episode {
+        column.append(&crate::home::label(&episode.number, "resume-meta"));
+    } else if item.year != 0 {
+        column.append(&crate::home::label(&item.year.to_string(), "resume-meta"));
+    }
+    if let Some(value) = progress.or(item.progress) {
+        let text = crate::home::label(&format!("{value}% complete"), "resume-meta");
+        text.set_valign(gtk::Align::End);
+        text.set_vexpand(true);
+        column.append(&text);
+        let bar = gtk::DrawingArea::builder()
+            .content_height(5)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .margin_top(2)
+            .build();
+        bar.set_draw_func(move |_, cr, width, height| {
+            cr.set_source_rgba(0., 0., 0., 0.56);
+            let _ = cr.paint();
+            cr.set_source_rgb(1., 121. / 255., 91. / 255.);
+            cr.rectangle(
+                0.,
+                0.,
+                f64::from(width) * f64::from(value) / 100.,
+                f64::from(height),
+            );
+            let _ = cr.fill();
+        });
+        column.append(&bar);
+    }
+    overlay.set_child(Some(&column));
+    if let Some(art) = &item.art {
+        let cover = picture(crate::catalog::text(art, "file"), &item.title, 108, 162);
+        cover.remove_css_class("portrait-placeholder");
+        cover.remove_css_class("artwork");
+        cover.set_halign(gtk::Align::End);
+        cover.set_valign(gtk::Align::Fill);
+        overlay.add_overlay(&cover);
+    }
+    watched(&overlay, item);
+    overlay
 }
 pub fn view_context(
     item: &Item,
     width: i32,
+    height: i32,
     progress: Option<u8>,
     announce: bool,
     heading: Option<String>,
 ) -> gtk::Widget {
-    let overlay = gtk::Overlay::builder()
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
-        .build();
+    let overlay = artwork(item);
     let poster_title = if item.kind == Kind::Episode {
         format!("{}, {}", heading.clone().unwrap_or_else(|| crate::presentation::episode_labels(&item.meta, false).heading()), item.title)
     } else {
         item.title.clone()
     };
-    let art = crate::catalog::art_for(&item.id);
-    let artwork = artwork_view(item, art.as_ref(), width, progress, heading);
-    overlay.set_child(Some(&artwork));
+    let art = &item.art;
+    let frame = gtk::DrawingArea::builder()
+        .content_width(width)
+        .content_height(height)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    overlay.set_child(Some(&frame));
+    let fallback = gtk::Label::builder()
+        .label(
+            heading
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&item.title),
+        )
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .lines(if height < width { 3 } else { 5 })
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .justify(gtk::Justification::Center)
+        .valign(gtk::Align::Center)
+        .margin_start(14)
+        .margin_end(14)
+        .css_classes(["poster-type"])
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .can_target(false)
+        .build();
+    overlay.add_overlay(&fallback);
+    if let Some(art) = art {
+        let title = if item.kind == Kind::Episode {
+            poster_title.as_str()
+        } else {
+            crate::catalog::text(art, "label")
+        };
+        let image = picture(crate::catalog::text(art, "file"), title, width, height);
+        image.remove_css_class("portrait-placeholder");
+        fallback.set_visible(image.paintable().is_none());
+        image.connect_paintable_notify(move |image| {
+            fallback.set_visible(image.paintable().is_none())
+        });
+        overlay.add_overlay(&image);
+    }
+    if let Some(value) = progress {
+        let bar = gtk::DrawingArea::builder()
+            .content_height(progress::HEIGHT)
+            .valign(gtk::Align::End)
+            .margin_bottom(9)
+            .margin_start(10)
+            .margin_end(10)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .can_target(false)
+            .css_classes(["poster-progress"])
+            .build();
+        bar.set_draw_func(move |_, cr, width, height| {
+            progress::paint(cr, f64::from(width), f64::from(height), Some(value));
+        });
+        overlay.add_overlay(&bar);
+    }
     if announce {
         let image_state = match (item.kind, art.is_some()) {
             (Kind::Episode, true) => "episode image",
@@ -220,6 +347,10 @@ pub fn view_context(
             }),
         );
     }
+    watched(&overlay, item);
+    overlay.upcast()
+}
+fn watched(overlay: &gtk::Overlay, item: &Item) {
     if item.is_watched() {
         let badge = gtk::DrawingArea::builder()
             .content_width(26)
@@ -246,86 +377,4 @@ pub fn view_context(
         });
         overlay.add_overlay(&badge);
     }
-    overlay.upcast()
-}
-fn artwork_view(
-    item: &Item,
-    art: Option<&serde_json::Value>,
-    width: i32,
-    progress: Option<u8>,
-    heading_override: Option<String>,
-) -> gtk::Widget {
-    if let Some(art) = art {
-        let title = if item.kind == Kind::Episode {
-            format!(
-                "{}, {}",
-                heading_override.clone().unwrap_or_else(|| {
-                    crate::presentation::episode_labels(&item.meta, false).heading()
-                }),
-                item.title
-            )
-        } else {
-            crate::catalog::text(art, "label").into()
-        };
-        let overlay = gtk::Overlay::new();
-        overlay.set_halign(gtk::Align::Start);
-        overlay.set_valign(gtk::Align::Start);
-        overlay.add_css_class("artwork");
-        overlay.set_overflow(gtk::Overflow::Hidden);
-        overlay.set_child(Some(&picture(
-            crate::catalog::text(art, "file"),
-            &title,
-            width,
-            width * 3 / 2,
-        )));
-        if let Some(value) = progress {
-            let bar = gtk::DrawingArea::builder()
-                .content_height(progress::HEIGHT)
-                .halign(gtk::Align::Fill)
-                .valign(gtk::Align::End)
-                .accessible_role(gtk::AccessibleRole::Presentation)
-                .can_target(false)
-                .build();
-            bar.set_draw_func(move |_, cr, width, height| {
-                progress::paint(cr, f64::from(width), f64::from(height), Some(value));
-            });
-            overlay.add_overlay(&bar);
-        }
-        return overlay.upcast();
-    }
-    let placeholder = gtk::Overlay::builder()
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .build();
-    let area = gtk::DrawingArea::builder()
-        .content_width(width)
-        .content_height(width * 3 / 2)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .build();
-    area.set_draw_func(move |_, cr, width, height| {
-        let (w, h) = (width as f64, height as f64);
-        rounded(cr, w, h);
-        cr.set_source_rgb(0.125, 0.125, 0.125);
-        let _ = cr.paint();
-        progress::paint(cr, w, h, progress);
-    });
-    placeholder.set_child(Some(&area));
-    placeholder.add_overlay(
-        &gtk::Label::builder()
-            .label(if item.kind == Kind::Episode {
-                "No image"
-            } else {
-                "No poster"
-            })
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .css_classes(["muted"])
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .can_target(false)
-            .build(),
-    );
-    placeholder.upcast()
 }

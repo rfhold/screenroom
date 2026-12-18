@@ -9,7 +9,7 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 
 ## Interface
 
-- Home contains server-defined poster rows; mapped local users receive actual provider progress or explicit read errors.
+- Home shows populated server rows and uses wide cards for Continue watching. Mapped local users receive provider progress or explicit read errors.
 - If a Home row fails, **Retry Home** reloads all Home rows. The other rows stay usable.
 - The expanded sidebar shows the current Jellyfin profile and offers Link profile and Unlink profile. These controls do not sign you in.
 - If the profile list fails to load, choose **Retry loading profiles**.
@@ -17,19 +17,18 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - Profile tasks end when the panel departs. Later reads reconcile uncertain writes; profile reads never invalidate the catalog client's requests.
 - The sidebar expands within the layout and stays available across Home, libraries, search, and details.
 - Libraries contain responsive poster grids; series open seasons, and seasons open episodes.
-- Title details place a 200×300 poster beside the summary, provider row and synopsis, followed by full-width Cast and Crew sections.
-- Below 640 logical content pixels, the header stacks with a 160×240 poster.
-- Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Play from beginning** starts at zero.
+- Title details place the poster beside the summary and synopsis, followed by full-width Cast and Crew sections. Below 600 logical content pixels, the header stacks.
+- Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** starts at zero.
 - General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
 - People use adaptive grids with 140×140 portraits or honest placeholders, wrapping names and roles, and labels identifying character stills.
 - The provider row uses server identities, statuses, URLs, rating provider and scale. Its native disclosure shows vote counts, snapshot dates, and provider references; unknown votes, zero votes, and absent ratings remain distinct.
 - Clickable breadcrumbs return to libraries, series, seasons, or search results.
 - Search preserves its scope, query, and options across detail navigation.
-- Back and Alt+Left restore native view history, scope, search options, pages, scroll position, and title/search focus.
+- Arrow keys move through cards and sidebar controls. Enter opens the selection. Escape closes open options first. Back and Alt+Left restore native view history, scope, search options, pages, scroll position, and title/search focus.
 - The app retains at most eight view snapshots in memory. Profile changes clear these snapshots.
 - Search waits 350 milliseconds after query edits and supports clear, blank, and no-results states.
 - Search types start from local settings. At least one supported type stays enabled.
-- Server capabilities determine the source, content-type and search-method choices, query limit and Semantic description. Controls live inside Settings, closed initially.
+- **Search settings** includes the library selector. Server capabilities determine the source, content types, search methods, query limit and Semantic description.
 - Inline settings offer PostgreSQL full-text search, title similarity, and exact vector Semantic search with explicit lexical degradation.
 - Title only disables Semantic. Its later removal does not restore Semantic automatically.
 - Search settings persist in validated version-1 private XDG JSON through atomic file replacement.
@@ -48,7 +47,7 @@ The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid s
 All catalog artwork, including branding, comes from core-loaded server bytes. There are no local catalog, provenance, or artwork bundles; native application icons, CSS, system glyphs and generic placeholders remain local.
 The core owns all RPC and artwork HTTP requests; no API key participates.
 A two-thread Tokio runtime executes requests and raster image decode outside GTK's main thread.
-GTK's main context publishes metadata before artwork. A serial, bounded artwork task updates native pictures as bytes arrive.
+GTK's main context publishes metadata before artwork. A serial, bounded artwork task prioritizes cards near the viewport and updates native pictures as bytes arrive.
 Append and watch-state updates retain textures for stable artwork URLs.
 The pixel cache caps at 256 entries and 96 MiB; the texture cache caps at 512 entries and 32 MiB.
 Live pictures retain their textures independently of cache eviction.
@@ -117,7 +116,7 @@ Set `SCREENROOM_API_ENDPOINT` to override the default.
 If you set `SCREENROOM_ENDPOINT` or `SCREENROOM_E2E_API_ENDPOINT`, it must match the selected endpoint.
 `SCREENROOM_USER_ID` selects an enabled local UUID, not an account credential or authentication.
 The selector defaults to empty; use the configured installation UUID. Web setup owns provider credentials and initial connection configuration. The native shell consumes the public core only.
-The core uses a three-second request timeout.
+The catalog client allows 15 seconds per request. The separate profile client allows three seconds.
 `src/main.rs` owns application setup; `src/home.rs` owns navigation, the sidebar, grids, and details.
 `src/backend.rs` loads core metadata pages and decodes artwork.
 Library IDs, titles, order, Home rows and membership come from server responses, not local media-kind filters. Navigation retains stable library and item IDs across reordered records.

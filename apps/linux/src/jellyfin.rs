@@ -20,6 +20,9 @@ pub struct ProfileState {
     attempted: bool,
 }
 impl ProfileState {
+    pub fn changing(&self) -> bool {
+        self.busy && self.reconcile_pending
+    }
     pub fn cancel(&mut self) {
         self.owner.invalidate();
         if let Some(task) = self.task.take() {
@@ -291,13 +294,12 @@ impl App {
             drop(state);
             app.render_profile();
             if refresh {
-                app.refresh_profile_home();
+                app.clear_profile_views();
+                app.reload_catalog();
             }
         });
     }
     fn change_profile(self: &Rc<Self>, profile: Option<String>) {
-        self.stop_playback("profile_change");
-        self.clear_history();
         let (source, generation) = {
             let mut state = self.profile.borrow_mut();
             if state.busy
@@ -312,6 +314,8 @@ impl App {
             state.reconcile_pending = true;
             (state.source.clone(), state.begin())
         };
+        self.stop_playback("profile_change");
+        self.clear_profile_views();
         self.render_profile();
         let client = crate::backend::client();
         let task = crate::backend::runtime().spawn(crate::backend::operation(async move {
@@ -356,7 +360,7 @@ impl App {
             let mut state = app.profile.borrow_mut();
             if !state.owner.current(generation) { return; }
             state.busy = false;
-            let reconciled = match result {
+            match result {
                 Ok(Ok((link, confirmed, _))) => {
                     state.selected = link.as_ref().map(|l| l.jellyfin_user_id.clone()).or_else(|| state.profiles.first().map(|p| p.id.clone())).unwrap_or_default();
                     state.link = link; state.known = true;
@@ -368,19 +372,12 @@ impl App {
                     } else {
                         "Jellyfin profile unlinked."
                     }.into();
-                    true
                 }
-                _ => { state.error = true; false }
+                _ => state.error = true,
             };
             drop(state);
             app.render_profile();
-            if reconciled { app.refresh_profile_home(); }
+            app.reload_catalog();
         });
-    }
-    fn refresh_profile_home(self: &Rc<Self>) {
-        self.home_dirty.set(true);
-        if self.state.borrow().screen == crate::state::Screen::Home {
-            self.reload();
-        }
     }
 }

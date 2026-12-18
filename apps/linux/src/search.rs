@@ -1,4 +1,4 @@
-use crate::home::{App, accessible_label, clear, column, label};
+use crate::home::{App, accessible_label, clear, column, flow, label};
 use crate::state::Screen;
 use adw::prelude::*;
 use std::{rc::Rc, time::Duration};
@@ -6,7 +6,14 @@ use std::{rc::Rc, time::Duration};
 impl App {
     pub fn search(self: &Rc<Self>) -> gtk::Box {
         let content = column(20);
-        content.append(&label("Search", "heading"));
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let title = label("Search", "heading");
+        title.set_hexpand(true);
+        heading.append(&title);
+        let refresh = self.button("Refresh search", |app| app.reload());
+        refresh.add_css_class("link");
+        heading.append(&refresh);
+        content.append(&heading);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let state = self.state.borrow();
         let capabilities = self.capabilities.borrow().clone();
@@ -29,15 +36,19 @@ impl App {
         entry.set_widget_name("title-search");
         accessible_label(&entry, &search_label);
         toolbar.append(&entry);
-        let clear_button = gtk::Button::with_label("Clear query");
+        let clear_button = gtk::Button::from_icon_name("edit-clear-symbolic");
+        clear_button.set_tooltip_text(Some("Clear query"));
+        accessible_label(&clear_button, "Clear query");
+        clear_button.set_widget_name("clear-query");
         clear_button.set_visible(!state.query.is_empty());
         toolbar.append(&clear_button);
         let settings = gtk::ToggleButton::with_label("Search settings");
+        settings.set_widget_name("search-options");
         settings.set_active(state.settings);
         toolbar.append(&settings);
         content.append(&toolbar);
         let results = column(20);
-        let types = gtk::Box::new(gtk::Orientation::Horizontal, 20);
+        let types = flow();
         let type_buttons: Vec<_> = ["Movies", "Shows", "Episodes"]
             .into_iter()
             .enumerate()
@@ -50,14 +61,46 @@ impl App {
             .map(|(i, title)| {
                 let button = gtk::CheckButton::with_label(title);
                 button.set_active(state.types[i]);
-                types.append(&button);
+                types.insert(&button, -1);
                 (i, button)
             })
             .collect();
-        let panel = column(12);
+        let panel = column(6);
+        panel.add_css_class("search-options");
         panel.set_visible(state.settings);
-        panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let sources = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        let libraries = crate::catalog::libraries();
+        if !libraries.is_empty() {
+            let names = std::iter::once("All libraries")
+                .chain(libraries.iter().map(|library| library.title.as_str()))
+                .collect::<Vec<_>>();
+            let picker = gtk::DropDown::from_strings(&names);
+            picker.set_selected(if state.library.0.is_empty() {
+                0
+            } else {
+                libraries
+                    .iter()
+                    .position(|library| library.id == state.library.0)
+                    .map(|position| position as u32 + 1)
+                    .unwrap_or(gtk::INVALID_LIST_POSITION)
+            });
+            picker.set_widget_name("search-library");
+            accessible_label(&picker, "Search library");
+            let weak = Rc::downgrade(self);
+            picker.connect_selected_notify(move |picker| {
+                let Some(app) = weak.upgrade() else { return };
+                let id = match picker.selected() {
+                    0 => String::new(),
+                    gtk::INVALID_LIST_POSITION => return,
+                    index => libraries[index as usize - 1].id.clone(),
+                };
+                app.state.borrow_mut().library = crate::state::Library(id);
+                app.save_preferences();
+                app.reload();
+            });
+            panel.append(&label("Library", "row-heading"));
+            panel.append(&picker);
+        }
+        let sources = flow();
         let mut first: Option<gtk::CheckButton> = None;
         let source_buttons: Vec<_> = capabilities
             .sources
@@ -70,7 +113,7 @@ impl App {
                     first = Some(button.clone());
                 }
                 button.set_active(state.source == *title);
-                sources.append(&button);
+                sources.insert(&button, -1);
                 button
             })
             .collect();
@@ -244,21 +287,6 @@ impl App {
                 }
             }
         });
-        let keys = gtk::EventControllerKey::new();
-        let settings_button = settings.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(button) = settings_button.upgrade() {
-                    if button.is_active() {
-                        button.set_active(false);
-                        button.grab_focus();
-                        return gtk::glib::Propagation::Stop;
-                    }
-                }
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        content.add_controller(keys);
         let weak_entry = entry.downgrade();
         clear_button.connect_clicked(move |_| {
             if let Some(entry) = weak_entry.upgrade() {
@@ -317,8 +345,10 @@ impl App {
             return;
         }
         if let Some(error) = &state.search_error {
-            output.append(&label(error, "muted"));
-            output.append(&self.button("Retry search", |app| app.request_search()));
+            output.append(&label(error, "warning"));
+            let retry = self.button("Retry search", |app| app.request_search());
+            retry.set_halign(gtk::Align::Start);
+            output.append(&retry);
             return;
         }
         let results = state.results(&crate::catalog::catalog());
@@ -328,8 +358,8 @@ impl App {
             output.append(&label("No matches. Try another search.", "muted"));
         }
         if !state.query.trim().is_empty() {
-            let notice = label(&state.search_status, "muted");
-            notice.set_visible(!state.search_status.is_empty());
+            let notice = label(&result_summary(&state), "muted");
+            notice.set_visible(!notice.text().is_empty());
             self.search_notice.replace(notice.downgrade());
             output.append(&notice);
             let grid = self.grid(&results);
@@ -361,7 +391,6 @@ impl App {
             token
         } else {
             self.cancel_search();
-            self.cancel_artwork();
             self.search_paging.replace(crate::paging::Paging::default());
             String::new()
         };
@@ -446,6 +475,12 @@ impl App {
                             state.result_ids = app.search_paging.borrow().ids.clone();
                             state.search_status =
                                 search_notice(&response.degradation_reason).into();
+                            if !append {
+                                crate::catalog::install(crate::catalog::Catalog {
+                                    libraries: crate::catalog::libraries(),
+                                    ..Default::default()
+                                });
+                            }
                             crate::catalog::merge_items(response.items);
                         } else if !append {
                             eprintln!("Search page exceeded the item limit");
@@ -471,8 +506,8 @@ impl App {
                 app.update_page_controls(true);
                 if let Some(notice) = app.search_notice.borrow().upgrade() {
                     let state = app.state.borrow();
-                    notice.set_text(&state.search_status);
-                    notice.set_visible(!state.search_status.is_empty());
+                    notice.set_text(&result_summary(&state));
+                    notice.set_visible(!notice.text().is_empty());
                 }
             } else if let Some(output) = app.search_results.borrow().upgrade() {
                 app.update_results(&output);
@@ -482,10 +517,22 @@ impl App {
     }
     pub fn cancel_search(&self) {
         self.state.borrow_mut().search_revision += 1;
+        self.cancel_artwork();
         if let Some(task) = self.search_task.borrow_mut().take() {
             task.abort();
         }
     }
+}
+fn result_summary(state: &crate::state::State) -> String {
+    let count = state.result_ids.len();
+    let mut details = Vec::new();
+    if count != 0 {
+        details.push(format!("{count} loaded in {}", state.library.label()));
+    }
+    if !state.search_status.is_empty() {
+        details.push(state.search_status.clone());
+    }
+    details.join(" · ")
 }
 fn upgrade(
     buttons: &[(usize, gtk::glib::WeakRef<gtk::CheckButton>)],

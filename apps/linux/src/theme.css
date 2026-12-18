@@ -1,39 +1,127 @@
-.screenroom { background: #101010; color: #f2f2f2; font-family: sans-serif; font-size: 14px; }
-.screenroom .sidebar { background: #171717; border-right: 1px solid rgba(255,255,255,.11); }
-.screenroom .rail-toggle { margin-bottom: 20px; }
-.screenroom button { background: rgba(255,255,255,.045); color: #f2f2f2; border: 1px solid rgba(255,255,255,.11); border-radius: 8px; box-shadow: none; padding: 9px 12px; font-weight: 400; }
-.screenroom button:hover { background: rgba(255,255,255,.09); }
-.screenroom button:focus-visible, .screenroom entry:focus-within, .screenroom checkbutton:focus-visible { outline: 2px solid #a8c9ff; outline-offset: 3px; }
-.screenroom .nav-button, .screenroom .rail-toggle { min-height: 22px; padding: 10px; background: transparent; border-color: transparent; color: #a0a0a0; }
-.screenroom .nav-button.selected, .screenroom .nav-button:hover { background: rgba(255,255,255,.045); color: #f2f2f2; }
-.screenroom .heading { font-size: 28px; font-weight: 700; letter-spacing: -.6px; }
-.screenroom .row-heading { font-size: 21px; font-weight: 700; }
-.screenroom .muted, .screenroom .card-meta { color: #a0a0a0; font-size: 12px; }
-.screenroom .breadcrumbs button { background: transparent; border: 0; padding: 0 2px; min-height: 44px; color: #a0a0a0; font-size: 13px; }
-.screenroom .poster-card { background: transparent; border: 0; padding: 0; border-radius: 10px; }
-.screenroom .poster-card:hover { background: rgba(255,255,255,.04); }
-.screenroom .card-title { font-size: 14px; font-weight: 500; }
-.screenroom flowboxchild { padding: 0; }
-.screenroom entry { background: rgba(255,255,255,.03); color: #f2f2f2; border: 1px solid rgba(255,255,255,.11); border-radius: 10px; padding: 8px 12px; }
-.screenroom checkbutton { padding: 6px 0; }
-.screenroom .overview { line-height: 1.6; }
-.screenroom .accessible-only { font-size: 0; opacity: 0; }
-.screenroom .artwork { border-radius: 10px; }
-.screenroom .portrait-placeholder { background: #202020; border-radius: 10px; }
-.screenroom menubutton > button, .screenroom button.link { min-height: 24px; }
-.native-player {
-  background: #000;
-  color: #fff;
+.screenroom, .native-player, .player-menu contents {
+  background: #101113;
+  color: #F8F7F4;
+  font-size: 1.06rem;
 }
-.native-player .player-header { padding: 12px; background: linear-gradient(to bottom, rgba(0,0,0,.85), transparent); }
-.native-player .player-footer { padding: 40px 12px 12px; background: linear-gradient(to top, rgba(0,0,0,.9), transparent); }
-.native-player .player-icon, .native-player .player-icon > button { min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 22px; background: transparent; color: #fff; box-shadow: none; }
-.native-player .player-icon:hover, .native-player .player-icon > button:hover { background: rgba(255,255,255,.16); }
-.native-player button:focus-visible, .native-player scale:focus-visible, .player-menu button:focus-visible { outline: 2px solid #a8c9ff; outline-offset: -2px; }
-.native-player .muted { color: #ddd; }
-.native-player scale { min-height: 44px; }
-.native-player .player-feedback { padding: 20px; margin: 80px 24px 160px; border-radius: 12px; background: rgba(0,0,0,.6); }
+.screenroom .sidebar { background: #18191D; border-right: 1px solid #34363C; }
+.screenroom separator { background: #34363C; margin: 8px; }
+.screenroom button, .player-menu button {
+  background: #22242A;
+  color: #F8F7F4;
+  border: 1px solid #34363C;
+  border-radius: 10px;
+  box-shadow: none;
+  min-height: 30px;
+  min-width: 18px;
+  padding: 6px 12px;
+  font-weight: 500;
+}
+.screenroom button:hover, .player-menu button:hover { background: #303238; }
+.screenroom windowcontrols button { background: transparent; padding: 6px 4px; min-width: 30px; border-color: transparent; }
+.screenroom windowcontrols button:hover { background: #34363C; }
+.screenroom button:disabled, .player-menu button:disabled { color: #B5B7C1; }
+.screenroom .nav-button, .screenroom .rail-toggle {
+  background: transparent;
+  color: #B5B7C1;
+  padding: 8px 6px;
+  border-color: transparent;
+}
+.screenroom .rail-toggle { margin-bottom: 8px; color: #F8F7F4; }
+.screenroom .nav-label { font-size: 1rem; }
+.screenroom .rail-caption { font-size: .88rem; }
+.screenroom .nav-button:hover, .screenroom .rail-toggle:hover { background: #22242A; color: #F8F7F4; }
+.screenroom .nav-button.selected, .screenroom button:checked {
+  background: #392723;
+  color: #FFF5DF;
+}
+.screenroom .nav-button.selected image, .screenroom .nav-button.selected .nav-label,
+.screenroom .nav-button.selected .rail-caption { color: #FF795B; }
+.screenroom .profile { padding: 8px; }
+.screenroom .profile .row-heading { font-size: 1.22rem; }
+.screenroom .heading { font-size: 2.22rem; font-weight: 700; letter-spacing: -.6px; }
+.screenroom .row-heading, .native-player .row-heading { font-size: 1.45rem; font-weight: 600; }
+.screenroom .muted, .screenroom .card-meta { color: #B5B7C1; font-size: .95rem; }
+.screenroom .warning { color: #FFB29F; }
+.screenroom .overview { line-height: 1.48; font-size: 1.1rem; }
+.screenroom .breadcrumbs button, .screenroom button.link {
+  background: transparent;
+  border-color: transparent;
+  padding: 6px 8px;
+  color: #B5B7C1;
+  font-size: .95rem;
+}
+.screenroom .breadcrumbs button:hover, .screenroom button.link:hover { background: #22242A; color: #F8F7F4; }
+.screenroom button.primary, .native-player button.main-transport {
+  background: #FFF5DF;
+  color: #101113;
+  border-color: transparent;
+  font-weight: 700;
+}
+.screenroom button.primary { padding: 8px 24px; }
+.screenroom button.primary:hover, .native-player button.main-transport:hover { background: #FFFFFF; }
+.screenroom .poster-card {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 12px;
+}
+.screenroom .poster-card:hover { background: transparent; color: #FF997E; }
+.screenroom .poster-card:hover .artwork { box-shadow: 0 0 0 2px #FF997E; }
+.screenroom .card-title { font-size: 1.06rem; font-weight: 600; }
+.screenroom .shelf .card-copy { min-height: 5.7rem; }
+.screenroom .resume-title { font-size: 1.27rem; font-weight: 650; }
+.screenroom .resume-meta { font-size: .96rem; color: #E4E2E8; }
+.screenroom flowboxchild { padding: 0; }
+.screenroom .artwork, .screenroom .portrait-placeholder { border-radius: 12px; }
+.screenroom .portrait-placeholder { background: #22242A; }
+.screenroom .poster-type { font-size: 1.45rem; font-weight: 700; color: #FFF5DF; }
+.screenroom .poster-progress { background: rgba(0,0,0,.68); }
+.screenroom .tint-0 { background-color: #345361; }
+.screenroom .tint-1 { background-color: #6C4236; }
+.screenroom .tint-2 { background-color: #574469; }
+.screenroom .tint-3 { background-color: #405C50; }
+.screenroom .tint-4 { background-color: #634938; }
+.screenroom .tint-5 { background-color: #3F4B73; }
+.screenroom .tint-6 { background-color: #66394A; }
+.screenroom overlay.artwork {
+  background-image: linear-gradient(146deg, transparent 14%, rgba(255,255,255,.05) 14%, rgba(255,255,255,.05) 21%, transparent 21%, transparent 25%, rgba(255,255,255,.05) 25%, rgba(255,255,255,.05) 32%, transparent 32%),
+                    linear-gradient(145deg, transparent, rgba(25,25,28,.88));
+}
+.screenroom entry { background: #22242A; color: #F8F7F4; border: 1px solid #555963; border-radius: 10px; padding: 8px 12px; }
+.screenroom entry placeholder { color: #B5B7C1; }
+.screenroom checkbutton { padding: 4px; min-height: 36px; }
+.screenroom checkbutton check:checked, .screenroom checkbutton radio:checked { background: #FF795B; color: #101113; }
+.screenroom .search-options { padding: 16px 20px; background: #18191D; border-radius: 12px; }
+.screenroom .search-options .row-heading, .player-menu .muted { font-size: 1.06rem; font-weight: 600; margin-top: 8px; }
+.native-player { background: #000000; }
+.native-player .player-header { padding: 12px 24px; background: rgba(10,11,13,.88); }
+.native-player .player-footer { padding: 12px 24px 16px; background: rgba(10,11,13,.92); }
+.native-player .player-icon, .native-player .player-icon > button {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 24px;
+  background: transparent;
+  color: #FFF5DF;
+  box-shadow: none;
+}
+.native-player .player-icon image { -gtk-icon-size: 22px; }
+.native-player .player-icon:hover, .native-player .player-icon > button:hover { background: #34363C; }
+.native-player .muted { color: #F8F7F4; font-variant-numeric: tabular-nums; }
+.native-player scale, .player-menu scale { min-height: 44px; padding: 0 10px; }
+.native-player scale trough, .player-menu scale trough { min-height: 6px; background: #585960; }
+.native-player scale highlight, .player-menu scale highlight { background: #FF795B; }
+.native-player .player-feedback { padding: 24px; margin: 76px 16px 144px; border-radius: 12px; background: rgba(16,17,19,.95); }
 .native-player .player-feedback spinner { min-width: 32px; min-height: 32px; }
-.player-menu contents { background: #202020; color: #fff; padding: 12px; }
-.player-menu button { min-height: 44px; }
-.player-menu scale { min-height: 44px; }
+.player-menu contents { background: #18191D; padding: 10px; }
+.player-menu button.track-selected, .player-menu button.track-selected:disabled { opacity: 1; background: #392723; color: #FF997E; }
+.screenroom.remote button:focus, .screenroom.remote checkbutton:focus,
+.screenroom button:focus-visible, .screenroom entry:focus-within,
+.screenroom checkbutton:focus-visible, .screenroom dropdown:focus-visible,
+.native-player button:focus-visible, .native-player scale:focus-visible,
+.player-menu button:focus-visible, .player-menu scale:focus-visible,
+.player-menu expander:focus-visible {
+  outline: 3px solid #FFF5DF;
+  outline-offset: 3px;
+}

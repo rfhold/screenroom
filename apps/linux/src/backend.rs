@@ -34,6 +34,12 @@ fn user_selector(endpoint: &str, explicit: Option<String>) -> String {
 }
 
 pub fn client() -> Result<Arc<Client>, core::ClientError> {
+    configured_client(3000)
+}
+pub fn catalog_client() -> Result<Arc<Client>, core::ClientError> {
+    configured_client(15_000)
+}
+fn configured_client(timeout_ms: u32) -> Result<Arc<Client>, core::ClientError> {
     let endpoint =
         std::env::var("SCREENROOM_API_ENDPOINT").unwrap_or_else(|_| PREVIEW_ENDPOINT.into());
     for alias in ["SCREENROOM_ENDPOINT", "SCREENROOM_E2E_API_ENDPOINT"] {
@@ -46,7 +52,7 @@ pub fn client() -> Result<Arc<Client>, core::ClientError> {
     Client::new(ClientConfig {
         user_id: user_selector(&endpoint, std::env::var("SCREENROOM_USER_ID").ok()),
         endpoint,
-        timeout_ms: 3000,
+        timeout_ms,
     })
 }
 
@@ -197,34 +203,19 @@ async fn load_snapshot(
             )
             .await?;
             next = response.next_page_token;
-            let children = response.items;
+            let mut children = response.items;
+            if next.is_empty() {
+                numbered_children(&data.items[0], &mut children);
+            }
             data.children
                 .insert(id, children.iter().map(|i| i.id.clone()).collect());
             children
         };
     } else if screen == Screen::Home {
         let rows = client.clone().get_home(scope.clone()).await?;
-        for row in &rows {
-            if let Some(error) = &row.read_error {
-                data.home_errors.insert(
-                    row.title.clone(),
-                    crate::presentation::row_error(&error.code).into(),
-                );
-            }
-        }
         data.homes.insert(
             scope.library_id.clone(),
-            rows.iter()
-                .map(|r| {
-                    (
-                        r.title.clone(),
-                        r.items
-                            .iter()
-                            .map(|i| (i.id.clone(), i.progress_percent.map(|p| p as u8)))
-                            .collect(),
-                    )
-                })
-                .collect(),
+            rows.iter().map(catalog::Shelf::from).collect(),
         );
         items = rows.into_iter().flat_map(|r| r.items).collect();
     } else if screen == Screen::Browse {
@@ -254,6 +245,39 @@ async fn load_snapshot(
         next,
     })
 }
+
+fn numbered_children(parent: &catalog::Item, children: &mut [core::Item]) {
+    let number = |child: &core::Item| -> Option<u32> {
+        if child.parent_id.as_ref() != Some(&parent.id) {
+            return None;
+        }
+        match (parent.kind, child.kind.as_str()) {
+            (catalog::Kind::Series, "Season") => {
+                let mut words = child.title.split_whitespace();
+                let (name, number) = (words.next()?, words.next()?);
+                if name.eq_ignore_ascii_case("season")
+                    && words.next().is_none()
+                    && number.bytes().all(|c| c.is_ascii_digit())
+                {
+                    number.parse().ok()
+                } else {
+                    None
+                }
+            }
+            (catalog::Kind::Season, "Episode") => {
+                crate::presentation::episode_labels(&child.subtitle, true)
+                    .number
+                    .strip_prefix('E')?
+                    .parse()
+                    .ok()
+            }
+            _ => None,
+        }
+    };
+    if children.iter().all(|item| number(item).is_some()) {
+        children.sort_by_cached_key(number);
+    }
+}
 pub async fn item_page(
     client: Arc<Client>,
     scope: SourceLibraryScope,
@@ -270,39 +294,39 @@ pub async fn item_page(
     })
     .await
 }
-pub fn artwork_records(data: &Catalog) -> Vec<serde_json::Value> {
-    data.items
-        .iter()
-        .filter_map(|i| i.art.clone())
-        .chain(data.items.iter().flat_map(|i| {
-            ["cast", "crew"].into_iter().flat_map(move |key| {
-                i.metadata[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(catalog::person_art)
-            })
-        }))
-        .collect::<Vec<_>>()
-}
-pub async fn artwork(
+pub async fn visible_artwork(
     client: Arc<Client>,
-    record: serde_json::Value,
-) -> Result<HashMap<String, Pixels>, core::ClientError> {
-    operation(load_artwork_records(&[record], |url| {
-        client.clone().load_artwork(url)
-    }))
-    .await
-}
-pub async fn search_artwork(
-    client: Arc<Client>,
-    items: &[core::Item],
-) -> Result<HashMap<String, Pixels>, core::ClientError> {
-    let records = items
-        .iter()
-        .filter_map(|item| item.artwork.as_ref().map(catalog::art_record))
-        .collect::<Vec<_>>();
-    load_artwork_records(&records, |url| client.clone().load_artwork(url)).await
+    mut viewport: tokio::sync::watch::Receiver<Vec<String>>,
+    sender: tokio::sync::mpsc::Sender<HashMap<String, Pixels>>,
+) -> Result<(), core::ClientError> {
+    let mut seen = HashSet::new();
+    while viewport.changed().await.is_ok() {
+        // Each viewport owns one finite batch. Scrolling leaves the active image's deadline intact.
+        let urls = viewport.borrow_and_update().clone();
+        let batch = operation(async {
+            for url in urls {
+                if viewport.has_changed().unwrap_or(true) {
+                    break;
+                }
+                if !seen.contains(&url) {
+                    let image = load_artwork_records(&[serde_json::json!({"file": url})], |url| {
+                        client.clone().load_artwork(url)
+                    })
+                    .await?;
+                    if sender.send(image).await.is_err() {
+                        return Err(core::ClientError::Cancelled);
+                    }
+                    seen.insert(url);
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if matches!(batch, Err(core::ClientError::Cancelled)) {
+            return batch;
+        }
+    }
+    Ok(())
 }
 async fn load_artwork_records<F, Fut>(
     records: &[serde_json::Value],
@@ -324,6 +348,11 @@ where
                 eprintln!("core LoadArtwork: {url}, {} bytes", bytes.len());
                 match image::load_from_memory(&bytes) {
                     Ok(image) => {
+                        let image = if image.width().max(image.height()) > 768 {
+                            image.thumbnail(768, 768)
+                        } else {
+                            image
+                        };
                         let image = image.to_rgba8();
                         art.insert(
                             url,

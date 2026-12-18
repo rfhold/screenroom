@@ -1337,11 +1337,13 @@ impl Player {
         time.set_halign(gtk::Align::End);
         bottom.append(&time);
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
+        seek.set_increments(5_000., 30_000.);
         seek.set_draw_value(false);
         crate::home::accessible_label(&seek, "Playback position");
         bottom.append(&seek);
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let play = icon_button("media-playback-pause-symbolic", "Pause");
+        play.add_css_class("main-transport");
         let backward = icon_button("media-seek-backward-symbolic", "Back 30 seconds");
         let forward = icon_button("media-seek-forward-symbolic", "Forward 30 seconds");
         let mute = gtk::ToggleButton::new();
@@ -1375,6 +1377,10 @@ impl Player {
         menu.set_position(gtk::PositionType::Top);
         settings.set_popover(Some(&menu));
         let options = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        options.set_margin_top(6);
+        options.set_margin_bottom(6);
+        options.set_margin_start(6);
+        options.set_margin_end(6);
         options.append(&crate::home::label("Volume", "muted"));
         options.append(&volume);
         let tracks = crate::home::column(8);
@@ -1544,17 +1550,24 @@ impl Player {
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&player);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        let mute_button = mute.downgrade();
+        let menu_button = settings.downgrade();
+        let back_button = close.downgrade();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            use crate::home::navigation;
+            use gtk::gdk::Key;
+            use gtk::glib::Propagation;
             let Some(p) = weak.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
             let Some(window) = p.window.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
+            let hidden = !p.footer.reveals_child();
             p.keyboard_focus.set(true);
             idle_receipt(IdleRevealOrigin::Key, None, p.last_activity.get().elapsed());
             p.reveal();
-            if key == gtk::gdk::Key::Escape {
+            if navigation::back(key, modifiers) {
                 use screenroom_linux::player_presentation::{Escape, escape};
                 match escape(p.menu.is_visible(), window.is_fullscreen()) {
                     Escape::Menu => p.menu.popdown(),
@@ -1563,25 +1576,105 @@ impl Player {
                 }
                 return gtk::glib::Propagation::Stop;
             }
-            if p.menu.is_visible() {
-                return gtk::glib::Propagation::Proceed;
-            }
-            if key == gtk::gdk::Key::f || key == gtk::gdk::Key::F {
-                p.fullscreen.emit_clicked();
-                return gtk::glib::Propagation::Stop;
-            }
-            let stage_focus = gtk::prelude::GtkWindowExt::focus(&window)
-                .is_none_or(|widget| widget == p.stage.clone().upcast::<gtk::Widget>());
-            if stage_focus {
-                match key {
-                    gtk::gdk::Key::space => p.play.emit_clicked(),
-                    gtk::gdk::Key::Left => p.seek_relative(false),
-                    gtk::gdk::Key::Right => p.seek_relative(true),
-                    _ => return gtk::glib::Propagation::Proceed,
+            let focus = gtk::prelude::GtkWindowExt::focus(&window);
+            match key {
+                Key::AudioPlay => p.play.emit_clicked(),
+                Key::AudioPause => {
+                    if !p.paused.get() {
+                        p.play.emit_clicked();
+                    }
                 }
-                return gtk::glib::Propagation::Stop;
+                Key::AudioStop => p.close("player_exit"),
+                Key::AudioRewind => p.seek_relative(false),
+                Key::AudioForward => p.seek_relative(true),
+                Key::AudioMute => {
+                    if let Some(mute) = mute_button.upgrade() {
+                        mute.set_active(!mute.is_active());
+                    }
+                }
+                _ => {
+                    if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right)
+                        || navigation::select(key)
+                    {
+                        window.set_focus_visible(true);
+                        if hidden {
+                            p.play.grab_focus();
+                            return Propagation::Stop;
+                        }
+                    }
+                    if p.menu.is_visible() {
+                        if matches!(key, Key::Up | Key::Down)
+                            && navigation::move_focus(&p.menu, key)
+                        {
+                            return Propagation::Stop;
+                        }
+                        if navigation::select(key) && focus.as_ref().is_some_and(|w| w.activate()) {
+                            return Propagation::Stop;
+                        }
+                        return Propagation::Proceed;
+                    }
+                    if matches!(key, Key::f | Key::F) {
+                        p.fullscreen.emit_clicked();
+                        return Propagation::Stop;
+                    }
+                    if focus
+                        .as_ref()
+                        .is_none_or(|w| w == p.stage.upcast_ref::<gtk::Widget>())
+                    {
+                        match key {
+                            Key::space
+                            | Key::Return
+                            | Key::KP_Enter
+                            | Key::Select
+                            | Key::SelectButton => p.play.emit_clicked(),
+                            Key::Left => p.seek_relative(false),
+                            Key::Right => p.seek_relative(true),
+                            Key::Down => {
+                                if !p.play.grab_focus() {
+                                    if let Some(settings) = menu_button.upgrade() {
+                                        settings.grab_focus();
+                                    }
+                                }
+                            }
+                            Key::Up => {
+                                if let Some(close) = back_button.upgrade() {
+                                    close.grab_focus();
+                                }
+                            }
+                            _ => return Propagation::Proceed,
+                        }
+                        return Propagation::Stop;
+                    }
+                    if navigation::select(key) {
+                        if focus.as_ref().is_some_and(|w| w.is::<gtk::Scale>()) {
+                            p.stage.grab_focus();
+                        } else if let Some(menu) = menu_button
+                            .upgrade()
+                            .filter(|menu| focus.as_ref().is_some_and(|w| w.is_ancestor(menu)))
+                        {
+                            menu.popup();
+                        } else if !focus.as_ref().is_some_and(|w| w.activate()) {
+                            return Propagation::Proceed;
+                        }
+                        return Propagation::Stop;
+                    }
+                    if matches!(key, Key::Left | Key::Right)
+                        && focus.as_ref().is_some_and(|w| w.is::<gtk::Scale>())
+                    {
+                        return Propagation::Proceed;
+                    }
+                    if matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) {
+                        if !navigation::move_focus(&p.stage, key)
+                            && matches!(key, Key::Down | Key::Up)
+                        {
+                            p.stage.grab_focus();
+                        }
+                        return Propagation::Stop;
+                    }
+                    return Propagation::Proceed;
+                }
             }
-            gtk::glib::Propagation::Proceed
+            Propagation::Stop
         });
         player.stage.add_controller(keys);
         let weak = Rc::downgrade(&player);
@@ -2227,6 +2320,8 @@ impl Player {
             Some(duration) => format!("{elapsed} / {}", clock(duration)),
             None => elapsed,
         });
+        self.seek
+            .update_property(&[gtk::accessible::Property::ValueText(&self.time.text())]);
         self.seek.set_range(
             0.0,
             duration.unwrap_or(timeline.position.max(timeline.offset + 1)) as f64,
@@ -2304,6 +2399,18 @@ impl Player {
     }
 
     fn render_tracks(self: &Rc<Self>, session: &core::PlaybackSession) {
+        let focus = self.tracks.root().and_then(|root| root.focus());
+        let focused = focus
+            .as_ref()
+            .filter(|widget| widget.is_ancestor(&self.tracks));
+        let selected_label = focused
+            .and_then(|widget| widget.downcast_ref::<gtk::Button>())
+            .and_then(|button| button.label());
+        let expanded = self
+            .tracks
+            .last_child()
+            .and_downcast::<gtk::Expander>()
+            .is_some_and(|info| info.is_expanded());
         crate::home::clear(&self.tracks);
         for (kind, title) in [
             (core::PlaybackTrackKind::Audio, "Audio"),
@@ -2316,6 +2423,9 @@ impl Player {
                     .iter()
                     .any(|track| track.kind == core::PlaybackTrackKind::Subtitle && track.selected);
                 let off = menu_button(if selected { "Off · selected" } else { "Off" });
+                if selected {
+                    off.add_css_class("track-selected");
+                }
                 off.set_sensitive(!self.denied.get());
                 let weak = Rc::downgrade(self);
                 off.connect_clicked(move |_| {
@@ -2343,6 +2453,9 @@ impl Player {
                     mode,
                     if track.selected { " · selected" } else { "" }
                 ));
+                if track.selected {
+                    button.add_css_class("track-selected");
+                }
                 button.set_sensitive(
                     track.available && !track.selected && !blocked(session) && !self.denied.get(),
                 );
@@ -2365,6 +2478,7 @@ impl Player {
             }
         }
         let info = gtk::Expander::builder().label("Playback status").build();
+        info.set_expanded(expanded);
         let progress = match session.report_outcome {
             core::PlaybackReportOutcome::NotSent => "No progress saved yet.",
             core::PlaybackReportOutcome::Confirmed => "Progress saved.",
@@ -2373,6 +2487,18 @@ impl Player {
         };
         info.set_child(Some(&crate::home::label(progress, "muted")));
         self.tracks.append(&info);
+        if focused.is_some() {
+            let mut child = self.tracks.first_child();
+            while let Some(widget) = child {
+                if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+                    if button.label() == selected_label && button.grab_focus() {
+                        return;
+                    }
+                }
+                child = widget.next_sibling();
+            }
+            info.grab_focus();
+        }
     }
 
     fn update(&self, choices: core::PlaybackTrackChoices, fallback: bool) {
