@@ -178,6 +178,8 @@ Episode `Item.subtitle` reads project `Series title · S02E05` from the selected
 Apple, Android, and Linux episode cards show the series name beside a small muted number such as `S05:E09`.
 The episode title appears below. Explicit season grids shorten the number to `E09` only when the episode's parent matches that season.
 Unknown episode numbers stay absent; shells do not invent hierarchy from navigation history.
+For a complete single page of numbered seasons or episodes under the same parent, the apps can show children in numerical order. Paginated lists preserve server order.
+Collections have title records, but the public catalog does not expose a list of collection members. Clients show the collection details without a playback action.
 `Item.provenance_notes` contains ordered strings for generic display; `metadata_retrieved_at` preserves the metadata snapshot timestamp.
 Backend and core records retain these values; client detail views omit provenance notes and per-item legal panels.
 `HomeRow` contains ordered items; `MediaLibrary` exposes a library identifier and title.

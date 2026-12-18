@@ -224,8 +224,8 @@ This contract changes no gateway authority, mutation/retry semantics, logical se
 
 ## Web player lifecycle
 
-Movie and Episode details expose **Play** with the current source/library scope.
-Play grants a one-use in-memory launch intent and navigates to `/play/[itemId]`, which opens a viewport-sized player.
+Movie and Episode details offer **Play** with the current source/library scope. When partial progress is available, they offer **Resume** and **Start over**.
+Each action grants a one-use in-memory launch intent and navigates to `/play/[itemId]`, which opens a viewport-sized player.
 The [shared presentation contract](#shared-player-presentation) governs the stable video stage, icon overlays, menus, and idle behavior.
 Loading and unavailable states show a concise message and relevant actions instead of an empty native video surface.
 The modal blocks catalog interaction and background scroll.
@@ -235,7 +235,8 @@ The optional **Fullscreen** action uses the browser API; unsupported browsers ex
 The route preserves source/library scope in query parameters.
 Direct entry, reload, and Forward require explicit Play; none recreates a previous session.
 Playback authority and mutation bodies never enter URLs, history state, or storage.
-The player requests live personal resume; labelled custom controls operate the video element for play, pause, seek, mute, and volume.
+**Play** and **Resume** request the live personal position. **Start over** requests `beginning`. The displayed percentage never supplies a seek position.
+Labelled controls operate the video element for play, pause, seek, mute, and volume.
 Timeline labels use the logical session position, converting the transport offset once in each direction.
 **Playback settings** contains track choices and expandable session information, including explicit checks and transport retries.
 WebVTT cue placement reserves space above visible control overlays.
@@ -258,7 +259,8 @@ Page reload discards playback authority; lease expiry and durable cleanup handle
 
 ## Native players
 
-Movie and Episode details expose explicit Play with the current source/library scope and live personal resume policy.
+Movie and Episode details offer **Play** or **Resume** with the current source/library scope and live personal resume policy.
+**Start over** requests `beginning`. Linux always offers it for playable titles; Apple and Android show it for partial progress.
 Catalog history restores presentation context, not playback sessions.
 Process restart and a return after a background stop require explicit Play from details.
 No native client exposes Maintenance, operator onboarding, provider credentials, Picture in Picture, or background playback.
