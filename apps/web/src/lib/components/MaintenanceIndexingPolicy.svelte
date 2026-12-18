@@ -48,5 +48,13 @@
 </fieldset>
 
 <style>
-  fieldset { border:0; padding:0; margin:16px 0; min-width:0; } legend,.hint { color:var(--muted); font-size:12px; line-height:1.6; } .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; } label { display:grid; gap:8px; font-size:12px; min-width:0; margin:8px 0; } input,select,textarea { width:100%; min-width:0; min-height:44px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font:inherit; } .checks { display:flex; flex-wrap:wrap; gap:4px 20px; } .checks label { display:flex; align-items:center; min-height:44px; margin:0; overflow-wrap:anywhere; } input[type=checkbox] { width:16px; min-height:16px; flex-shrink:0; } details { border-top:1px solid var(--border); margin-top:20px; } summary { min-height:44px; padding:14px 0; cursor:pointer; font-size:13px; } :disabled { opacity:.6; } @media(max-width:600px) { .grid { grid-template-columns:minmax(0,1fr); gap:4px; } }
+  fieldset { border:0; padding:0; margin:16px 0; min-width:0; }
+  legend, .hint { color: var(--muted); font-size: .9375rem; }
+  .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: .5rem 1rem; }
+  label { display: grid; gap: .5rem; min-width: 0; margin: .5rem 0; }
+  input:not([type=checkbox]), select, textarea { width: 100%; background: var(--background); }
+  .checks { display:flex; flex-wrap:wrap; gap:4px 20px; }
+  .checks label { display:flex; align-items:center; min-height:44px; margin:0; overflow-wrap:anywhere; }
+  details { border-top:1px solid var(--border); margin-top:20px; }
+  summary { min-height: 44px; padding: 1rem 0; }
 </style>

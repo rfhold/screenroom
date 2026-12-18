@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Player from './Player.svelte';
   import type { SourceLibraryScope } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { itemId, title, context, onClose }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void } = $props();
+  let { itemId, title, context, onClose, beginning = false }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean } = $props();
   let screen: HTMLDialogElement;
   let viewport: HTMLDivElement;
   let player: Player;
@@ -49,7 +49,7 @@
 }}>
   <div class="viewport" bind:this={viewport}>
   {#if fullscreenError}<p role="status">{fullscreenError}</p>{/if}
-  <Player bind:this={player} {itemId} {title} {context} onClose={close} {fullscreen} {fullscreenSupported} onFullscreen={toggleFullscreen} />
+  <Player bind:this={player} {itemId} {title} {context} {beginning} onClose={close} {fullscreen} {fullscreenSupported} onFullscreen={toggleFullscreen} />
   </div>
 </dialog>
 

@@ -1,8 +1,17 @@
 import type { PageSnapshot } from './pagination';
 
 const pages = new Map<string, PageSnapshot<{ id: string }>>();
-const positions = new Map<string, { x: number; y: number; focus?: string }>();
+const positions = new Map<string, {
+  x: number;
+  y: number;
+  focus?: string;
+  shelves: Map<string, number>;
+  filters: boolean;
+  width: number;
+  height: number;
+}>();
 let restoring = '';
+let enterContent = false;
 export function savePages<T extends { id: string }>(key: string, value: PageSnapshot<T>) {
   if (value.entries.length > 1000) return;
   pages.delete(key); pages.set(key, value);
@@ -13,19 +22,45 @@ export function savedPages<T extends { id: string }>(key: string): PageSnapshot<
 }
 export function rememberView(key: string) {
   const element = document.activeElement;
-  const focus = element instanceof HTMLAnchorElement ? `a[href="${CSS.escape(element.getAttribute('href') ?? '')}"]`
+  const shelf = element?.closest<HTMLElement>('[data-view]')?.dataset.view;
+  const root = shelf ? `[data-view="${CSS.escape(shelf)}"]` : element?.closest('main') ? 'main' : 'aside';
+  const focus = element instanceof HTMLAnchorElement ? `${root} a[href="${CSS.escape(element.getAttribute('href') ?? '')}"]`
     : element instanceof HTMLInputElement && element.type === 'search' ? 'input[type="search"]'
-    : element instanceof HTMLButtonElement && element.closest('article.detail') ? 'article.detail button' : undefined;
-  positions.delete(key); positions.set(key, { x: scrollX, y: scrollY, focus });
+    : element instanceof HTMLButtonElement && element.dataset.action ? `button[data-action="${CSS.escape(element.dataset.action)}"]` : undefined;
+  const shelves = new Map<string, number>();
+  for (const row of document.querySelectorAll<HTMLElement>('[data-view]')) {
+    const offset = row.querySelector('.poster-row')?.scrollLeft;
+    if (offset) shelves.set(row.dataset.view!, offset);
+  }
+  positions.delete(key);
+  positions.set(key, { x: scrollX, y: scrollY, focus, shelves, filters: !!document.getElementById('search-settings'), width: innerWidth, height: innerHeight });
   while (positions.size > 32) positions.delete(positions.keys().next().value!);
 }
-export function restoreView(key: string, popstate: boolean) { restoring = popstate ? key : ''; }
+export function restoreView(key: string, popstate: boolean, keyboard = false) {
+  restoring = popstate ? key : '';
+  enterContent = keyboard;
+}
+export function restoreFilters() { return !!positions.get(restoring)?.filters; }
+export function returning(key: string) { return restoring === key && positions.has(key); }
 export function viewReady(key: string) {
-  if (restoring !== key) return;
-  const position = positions.get(key);
+  const position = restoring === key ? positions.get(key) : undefined;
+  restoring = '';
+  const focusFirst = enterContent;
+  enterContent = false;
+  if (document.querySelector('dialog[open]')) return;
   if (position) {
-    document.querySelector<HTMLElement>(position.focus ?? '#main')?.focus({ preventScroll: true });
+    for (const [row, offset] of position.shelves) {
+      const shelf = document.querySelector(`[data-view="${CSS.escape(row)}"] .poster-row`);
+      if (shelf) shelf.scrollLeft = offset;
+    }
+    const target = position.focus && document.querySelector<HTMLElement>(position.focus);
+    (target || document.getElementById('main'))?.focus({ preventScroll: true });
     window.scrollTo(position.x, position.y);
+    if (target && (position.width !== innerWidth || position.height !== innerHeight)) {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    }
+  } else if (focusFirst && !document.activeElement?.closest('main')) {
+    document.querySelector<HTMLElement>('main [data-entry], main .card, main [role="alert"] button')?.focus();
   }
 }
-export function clearViews() { pages.clear(); positions.clear(); restoring = ''; }
+export function clearViews() { pages.clear(); positions.clear(); restoring = ''; enterContent = false; }

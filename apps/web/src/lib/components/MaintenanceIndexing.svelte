@@ -12,6 +12,7 @@
   type IndexingBody = OperatorIndexingConfigureRequest|OperatorStartRequest|OperatorRedriveRequest;
   type Pending = {operation:IndexingOperation;entity:string;action:SessionAction<IndexingBody>};
   let api: OperatorClient | undefined, owned: OwnedReads | undefined;
+  let unavailable = $state(false);
   const owner = new ReadOwner(), policyOwner = new ReadOwner(), runOwner = new ReadOwner(), statusOwner = new ReadOwner(), jobOwner = new ReadOwner(), queueOwner = new ReadOwner(), writeOwner = new ReadOwner();
   const candidateOwner = new ReadOwner();
   let candidates = $state<OperatorCandidate[]>([]), candidatesAfter = $state<string|null>(null), candidatesLoading = $state(false), candidateOpen = $state(false), pendingOnly = $state(false);
@@ -159,23 +160,25 @@
   }
   onMount(() => {
     let disposed = false;
-    void newOperatorClient().then(client => { if (disposed) { client.free(); return; } api = client; owned = new OwnedReads(client); void loadSources(); }).catch(report);
+    void newOperatorClient().then(client => { if (disposed) { client.free(); return; } api = client; owned = new OwnedReads(client); void loadSources(); }).catch(() => unavailable = true);
     const visibility = () => { clearTimeout(timer); statusOwner.reset(); if (!document.hidden && runId && !writing) void poll(); };
     document.addEventListener('visibilitychange',visibility);
     return () => { disposed = true; owner.reset(); policyOwner.reset(); writeOwner.reset(); stop(); owned?.dispose(); document.removeEventListener('visibilitychange',visibility); };
   });
 </script>
 
+{#if unavailable}
+  <p role="alert">Maintenance is unavailable on this connection.</p>
+{:else}
 <div class="indexing">
   <MaintenanceConnections onSaved={async result => { await loadSources(); source = result.connection.source_id; await changeSource(); if (result.run_id) void openRun(result.run_id); }} />
   {#if sources.length || source}
   <div class="toolbar"><label>Catalog source<select bind:value={source} onchange={changeSource} disabled={writing}><option value="">Choose a source</option>{#each sources as s}<option value={s.id}>{s.source_key} · {s.provider} · {s.state}</option>{/each}</select></label><button onclick={() => source ? changeSource() : loadSources()} disabled={writing || loading}>Reload</button>{#if sourceAfter}<button onclick={() => loadSources(true)} disabled={loading}>More sources</button>{/if}</div>
-  <p class="hint context">Refresh metadata and posters, or let Screenroom keep them up to date on a schedule.</p>
+  <p class="hint context">Choose a source to refresh its library or set a schedule.</p>
   {/if}
   {#if error}<div class="callout error" role="alert"><h2>Could not complete this action</h2><p>{error}</p>{#if activeRun}<button onclick={() => openRun(activeRun)} disabled={writing}>View current refresh</button>{/if}<a href="#maintenance-advanced" onclick={() => advanced = true}>More options</a></div>{/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if loading}<p role="status" class="hint">Loading maintenance…</p>{/if}
-  {#if !source && sources.length}<section class="panel empty"><h2>Choose a library source</h2><p>Refresh your library or set up automatic maintenance.</p></section>{/if}
   {#if source}
     {#if pending && !writing}<section class="callout" role="status"><h2>Could not confirm this action</h2><p>Retry sends the same request while this page is open. Reload checks the server’s current state without repeating it.</p><button onclick={retryPending}>Retry request</button></section>{/if}
   {/if}
@@ -224,10 +227,88 @@
     </section>
   </details>{/if}
 </div>
+{/if}
 
 <style>
-  .refresh-panel .plan { text-transform:none;font-size:13px; }
-  .refresh-panel .primary { margin-top:0;min-width:120px; } .schedule { border-top:1px solid var(--border);margin-top:24px;padding-top:16px;display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px; } .schedule > p { margin:0; } .schedule > label:not(.check) { min-width:150px; } .retry-work { display:flex;justify-content:space-between;align-items:center;gap:16px;border-top:1px solid var(--border);margin-top:20px;padding-top:12px;font-size:13px; } .result-notes { margin:16px 0; } .result-notes p { margin:6px 0; } .advanced > summary { font-size:15px;color:var(--text);padding:4px 0; } @media(max-width:600px) { .refresh-panel > .section-heading { align-items:stretch;flex-direction:column; } .refresh-panel .primary { width:100%;max-width:none; } .schedule { align-items:start;flex-direction:column;gap:8px; } }
+  .refresh-panel .plan { text-transform: none; font-size: 1rem; }
+  .refresh-panel .primary { margin-top:0;min-width:120px; }
+  .schedule { border-top:1px solid var(--border);margin-top:24px;padding-top:16px;display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px; }
+  .schedule > p { margin:0; }
+  .schedule > label:not(.check) { min-width:150px; }
+  .retry-work { display:flex; justify-content:space-between; align-items:center; gap:16px; flex-wrap:wrap; border-top:1px solid var(--border); margin-top:20px; padding-top:12px; }
+  .result-notes { margin:16px 0; }
+  .result-notes p { margin:6px 0; }
+  .advanced > summary { font-weight: 600; color: var(--text); }
+  @media(max-width:600px) { .refresh-panel > .section-heading { align-items:stretch;flex-direction:column; }
+  .refresh-panel .primary { width:100%;max-width:none; }
+  .schedule { align-items:start;flex-direction:column;gap:8px; } }
   .history-list { max-height:320px; overflow-y:auto; overflow-wrap:anywhere; padding-right:8px; }
-  .indexing { min-width:0; } .toolbar,.actions,.section-heading { display:flex; align-items:end; gap:12px; flex-wrap:wrap; } .toolbar label { flex:1; min-width:0; max-width:450px; } .section-heading { justify-content:space-between; align-items:center; margin-bottom:20px; } label { display:grid; gap:8px; font-size:12px; color:var(--muted); } select,input:not([type=checkbox]) { width:100%; min-width:0; min-height:44px; padding:10px 12px; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:8px; font:inherit; } button { min-height:44px; font-size:13px; } p { overflow-wrap:anywhere; line-height:1.7; } h2 { margin:0; font-size:19px; } h3 { font-size:14px; margin:16px 0 10px; } .hint,.section-heading p { font-size:12px; color:var(--muted); line-height:1.7; } .context { margin:12px 0 24px; } .panel { min-width:0; background:var(--surface); border:1px solid var(--border); border-radius:12px; margin-top:24px; padding:24px; } .empty { padding:48px 24px; text-align:center; } .empty p { color:var(--muted); font-size:13px; } .eyebrow { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:1.2px; margin:0 0 6px; } .badge { font-size:11px; border:1px solid var(--border); border-radius:6px; padding:5px 8px; color:var(--muted); } .callout { padding:20px; margin:20px 0; border:1px solid var(--border); border-left:2px solid #a8c9ff70; background:#ffffff04; border-radius:8px; } .callout h2 { font-size:14px; } .callout p { font-size:12px; color:var(--muted); } .callout a { color:var(--text); } .error { border-color:#cf8f7b70; } .error h2 { color:#edb7a7; } .notice { font-size:13px; color:#c4d7f5; } .workflow { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:32px; border-top:1px solid var(--border); padding-top:24px; margin-top:20px; align-items:start; } .plan { font-size:16px; text-transform:capitalize; } .scope { border:0; padding:0; margin:20px 0; display:flex; flex-wrap:wrap; gap:4px 20px; min-width:0; } legend { color:var(--muted); font-size:12px; margin-bottom:8px; } .scope label,.check { display:flex; align-items:center; gap:10px; min-height:44px; overflow-wrap:anywhere; color:var(--text); } input[type=checkbox] { width:16px; height:16px; flex-shrink:0; margin:0; } .primary { color:#151719; background:#c4d7f5; border-color:#c4d7f5; font-weight:600; margin-top:16px; } .danger { color:#edb7a7; border-color:#cf8f7b60; } .actions .danger { margin-left:auto; } .unsaved,.warning { color:#e0c38a; font-size:12px; } .editor { border:1px solid var(--border); border-radius:8px; padding:0 16px; min-width:0; } .editor > summary { display:flex; flex-direction:column; gap:6px; padding:16px 0; } .editor strong { color:var(--text); font-weight:500; } summary { cursor:pointer; min-height:44px; font-size:13px; padding:14px 0; color:var(--muted); } details { margin:16px 0; } .editor form { border-top:1px solid var(--border); padding-bottom:16px; } .run-list,.job-list { display:grid; gap:4px; } .run-row { display:flex; width:100%; justify-content:space-between; align-items:center; gap:12px; background:transparent; border-color:transparent; border-bottom-color:var(--border); border-radius:0; padding:12px 0; font-size:12px; text-align:left; } .run-row > span { min-width:0; overflow-wrap:anywhere; } .run-row[aria-pressed=true] { color:#c4d7f5; } .mono { font-family:ui-monospace,monospace; overflow-wrap:anywhere; font-size:12px; } .verdict { padding:12px 20px; border-left:2px solid #c4d7f570; background:#ffffff04; } .verdict h3 { margin-top:0; } .verdict p { color:var(--muted); font-size:12px; margin-bottom:0; } dl { margin:20px 0; } .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; } .stats > div { padding:16px; border:1px solid var(--border); border-radius:8px; } dt { font-size:12px; color:var(--muted); overflow-wrap:anywhere; } dd { margin:8px 0 0; font-size:24px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; } .facts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; } .facts dd { font-size:14px; } .execution { border-top:1px solid var(--border); border-bottom:1px solid var(--border); padding:4px 0; margin:20px 0; } .execution p { font-size:12px; } .job-heading { border-top:1px solid var(--border); padding-top:16px; margin-top:24px; } .job-detail { margin-top:24px; padding-top:8px; border-top:1px solid var(--border); } .history-list p { font-size:12px; color:var(--muted); padding:12px 0; border-bottom:1px solid var(--border); } .history-list strong { color:var(--text); font-weight:500; } pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; max-width:100%; } @media(max-width:1000px) { .workflow { grid-template-columns:minmax(0,1fr); gap:20px; } } @media(max-width:600px) { .panel { padding:20px 16px; } .toolbar { align-items:stretch; } .toolbar label { flex-basis:100%; max-width:none; } .section-heading { align-items:start; } .section-heading > div { min-width:0; } .section-heading > button { max-width:120px; } .run-row { flex-wrap:wrap; justify-content:start; } .run-row > span:last-child { flex-basis:100%; } .stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; } .facts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; } .stats dd { font-size:22px; } .callout { padding:16px; } .actions .danger { margin-left:0; } }
+  .indexing { min-width:0; }
+  .toolbar,.actions,.section-heading { display:flex; align-items:end; gap:12px; flex-wrap:wrap; }
+  .toolbar label { flex: 1 1 15rem; min-width: 0; max-width: 32rem; }
+  .section-heading { justify-content:space-between; align-items:center; margin-bottom:20px; }
+  label { display: grid; gap: .5rem; color: var(--muted); }
+  select, input:not([type=checkbox]) { width: 100%; color: var(--text); background: var(--background); }
+  h2 { margin: 0; }
+  h3 { font-size: 1.0625rem; margin: 1rem 0 .625rem; }
+  .hint, .section-heading p, legend, .verdict p, dt, .history-list p { font-size: .9375rem; color: var(--muted); }
+  .section-heading p { margin: .375rem 0 0; }
+  .context { margin:12px 0 24px; }
+  .panel, .callout { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; margin-top: 1.5rem; padding: clamp(1rem, 2vw, 1.5rem); }
+  .section-heading .eyebrow { font-size: .8125rem; color: var(--accent); font-weight: 600; margin: 0 0 .375rem; }
+  .badge { font-size: .8125rem; border: 1px solid var(--border); border-radius: .5rem; padding: .375rem .625rem; color: var(--muted); }
+  .callout h2 { font-size: 1.125rem; }
+  .error, .danger { border-color: #cf8f7b; }
+  .error h2, .danger { color: #ffb39e; }
+  .notice { color: var(--cream); }
+  .workflow { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:32px; border-top:1px solid var(--border); padding-top:24px; margin-top:20px; align-items:start; }
+  .plan { font-size:16px; text-transform:capitalize; }
+  .scope { border:0; padding:0; margin:20px 0; display:flex; flex-wrap:wrap; gap:4px 20px; min-width:0; }
+  legend { margin-bottom: .5rem; }
+  .scope label,.check { display:flex; align-items:center; gap:10px; min-height:44px; overflow-wrap:anywhere; color:var(--text); }
+  .actions .danger { margin-left:auto; }
+  .unsaved, .warning { color: #efca88; font-size: .9375rem; }
+  .editor { border:1px solid var(--border); border-radius:8px; padding:0 16px; min-width:0; }
+  .editor > summary { padding: 1rem 0; }
+  .editor > summary > span { display: block; margin-top: .375rem; }
+  .editor strong { color:var(--text); font-weight:500; }
+  summary { min-height: 44px; padding: .875rem 0; color: var(--muted); }
+  details { margin:16px 0; }
+  .editor form { border-top:1px solid var(--border); padding-bottom:16px; }
+  .run-list,.job-list { display:grid; gap:4px; }
+  .run-row { width: 100%; justify-content: space-between; gap: .75rem; background: transparent; border-bottom-color: var(--border); border-radius: 0; padding: .75rem .5rem; font-weight: 500; text-align: left; }
+  .run-row > span { min-width:0; overflow-wrap:anywhere; }
+  .run-row[aria-pressed=true] { color: var(--accent); background: var(--raised); border-left: 3px solid; }
+  .mono { font-family: ui-monospace, monospace; overflow-wrap: anywhere; font-size: .875rem; }
+  .verdict { padding: .875rem 1.25rem; border-left: 3px solid var(--accent); background: var(--raised); }
+  .verdict h3 { margin-top:0; }
+  .verdict p { margin-bottom: 0; }
+  dl { margin:20px 0; }
+  .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+  .stats > div { padding:16px; border:1px solid var(--border); border-radius:8px; }
+  dt { overflow-wrap:anywhere; }
+  dd { margin:8px 0 0; font-size:24px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  .facts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; }
+  .facts dd { font-size:1rem; }
+  .execution { border-top:1px solid var(--border); border-bottom:1px solid var(--border); padding:4px 0; margin:20px 0; }
+  .execution p { font-size:.9375rem; }
+  .job-heading { border-top:1px solid var(--border); padding-top:16px; margin-top:24px; }
+  .job-detail { margin-top:24px; padding-top:8px; border-top:1px solid var(--border); }
+  .history-list p { padding:12px 0; border-bottom:1px solid var(--border); }
+  .history-list strong { color:var(--text); font-weight:500; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.875rem; max-width:100%; }
+  @media(max-width:1000px) { .workflow { grid-template-columns:minmax(0,1fr); gap:20px; } }
+  @media(max-width:600px) { .panel { padding:20px 16px; }
+  .toolbar { align-items:stretch; }
+  .toolbar label { flex-basis:100%; max-width:none; }
+  .section-heading { align-items:start; }
+  .section-heading > div { min-width:0; }
+  .section-heading > button { max-width:120px; }
+  .run-row { flex-wrap:wrap; justify-content:start; }
+  .run-row > span:last-child { flex-basis:100%; }
+  .stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .facts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+  .stats dd { font-size:22px; }
+  .callout { padding:16px; }
+  .actions .danger { margin-left:0; } }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import Icon from './Icon.svelte';
   import type { OperatorClient, OperatorConnection, OperatorConnectionDiscovery, OperatorSaveConnectionRequest, OperatorSavedConnection, OperatorFailure } from '../../../../../target/client-core/wasm/screenroom_client_core';
   import { newOperatorClient, ReadOwner } from '../core/operator';
   import { OwnedReads } from '../core/owned-reads';
@@ -15,6 +16,14 @@
   let opened = $state(false), url = $state(''), key = $state(''), discovery = $state<OperatorConnectionDiscovery|null>(null), profile = $state(''), libraries = $state<string[]>([]);
   let busy = $state(false), error = $state(''), notice = $state(''), pending = $state<SessionAction<OperatorSaveConnectionRequest>|null>(null), uncertain = $state(false);
   const validation = $derived(selectionError(discovery,profile,libraries));
+  let addServer: HTMLButtonElement;
+  let setup = $state<HTMLDivElement>();
+  async function openSetup() {
+    opened = true;
+    notice = '';
+    await tick();
+    setup?.focus();
+  }
   const request = <T,>(start:()=>Promise<T>) => reads ? reads.read(start) : Promise.reject(new Error('Unavailable'));
   async function load(more = false) {
     if (!client || listing) return;
@@ -54,12 +63,15 @@
 </script>
 
 <section class="connections" aria-labelledby="servers-title">
-  <div class="heading"><div><h2 id="servers-title">Your servers</h2><p>Connect Jellyfin to bring your own library into Screenroom.</p></div><button onclick={() => {opened = true; notice = '';}}>Add server</button></div>
+  <div class="heading">
+    <h2 id="servers-title">Your servers</h2>
+    <button data-entry bind:this={addServer} class:primary={!connections.length && !listError} aria-expanded={opened} onclick={openSetup}>Add server</button>
+  </div>
   {#if listError}<p role="alert">{listError}</p>{/if}
-  {#if connections.length}<ul>{#each connections as connection}<li><strong>{connection.display_name}</strong><span>Jellyfin {connection.server_version} · {connection.state}</span></li>{/each}</ul>{:else}<p class="hint">{listing ? 'Loading servers…' : 'No servers connected yet. Add your Jellyfin server to get started.'}</p>{/if}
-  <div class="actions"><button onclick={() => load()} disabled={listing}>Reload servers</button>{#if after}<button onclick={() => load(true)} disabled={listing}>More servers</button>{/if}</div>
+  {#if connections.length}<ul>{#each connections as connection}<li><strong>{connection.display_name}</strong><span>Jellyfin {connection.server_version} · {connection.state}</span></li>{/each}</ul>{:else if !listError}<p>{listing ? 'Loading servers…' : 'No servers connected yet. Add your Jellyfin server to get started.'}</p>{/if}
+  <div class="actions"><button onclick={() => load()} disabled={listing}><Icon name="refresh" size={18}/>Reload servers</button>{#if after}<button onclick={() => load(true)} disabled={listing}>More servers</button>{/if}</div>
   {#if notice}<p role="status">{notice}</p>{/if}
-  {#if opened}<div class="setup" aria-labelledby="setup-title"><h3 id="setup-title">Add Jellyfin server</h3>
+  {#if opened}<div class="setup" role="region" tabindex="-1" bind:this={setup} aria-labelledby="setup-title"><h3 id="setup-title">Add Jellyfin server</h3>
     <p>Your administrator API key is sent only to Screenroom’s private backend for secure storage. It is never saved in this browser.</p>
     {#if !configuredUser}<p role="alert">This installation has no local user selector or it is invalid. Configure VITE_SCREENROOM_USER_ID before adding a server; a profile cannot be assigned without it.</p>{/if}
     <form onsubmit={e => {e.preventDefault();void connect();}}>
@@ -79,10 +91,27 @@
     </div>{/if}
     {#if error}<p class="warning" role="alert">{error}</p>{/if}
     {#if uncertain}<button onclick={send} disabled={busy}>Retry save</button>{/if}
-    <button class="cancel" onclick={cancel}>Cancel setup</button>
+    <button class="cancel" onclick={() => { cancel(); addServer.focus(); }}>Cancel setup</button>
   </div>{/if}
 </section>
 
 <style>
-  .connections{border:1px solid var(--border);border-radius:12px;background:var(--surface);padding:24px;margin-bottom:24px;min-width:0}.heading,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.actions{justify-content:flex-start}.heading h2{font-size:19px;margin:0}p{font-size:13px;color:var(--muted);line-height:1.7;overflow-wrap:anywhere}h3{font-size:17px}button,input,select{min-height:44px}button{font-size:13px}label{display:grid;gap:8px;font-size:13px;margin:16px 0}input:not([type=checkbox]),select{width:100%;min-width:0;box-sizing:border-box;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font:inherit}.setup{border-top:1px solid var(--border);margin-top:24px;padding-top:8px;max-width:720px}fieldset{border:0;padding:0;min-width:0;margin:24px 0}legend{font-size:14px;font-weight:600}.check{display:flex;align-items:center;gap:12px;min-height:44px;margin:4px 0}.check input{min-width:18px;margin:0}.check small{display:block;color:var(--muted);font-size:12px}.warning{color:#edb7a7}.cancel{margin-top:20px}.primary{background:#c4d7f5;color:#101010}ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 0;border-bottom:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}li span{color:var(--muted)}@media(max-width:600px){.connections{padding:20px 16px}.heading{align-items:start}.actions>button{flex:1}}
+  .connections { border: 1px solid var(--border); border-radius: 1rem; background: var(--surface); padding: clamp(1rem, 2vw, 1.5rem); margin-bottom: 2rem; }
+  .heading, .actions, li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+  .actions { justify-content: flex-start; }
+  h2 { margin: 0; }
+  p, li span, small { color: var(--muted); }
+  p, small { font-size: .9375rem; }
+  label { display: grid; gap: .5rem; margin: 1rem 0; }
+  input:not([type=checkbox]), select { width: 100%; background: var(--background); }
+  .setup { margin-top: 1.5rem; border-top: 1px solid var(--border); max-width: 45rem; }
+  fieldset { border: 0; padding: 0; min-width: 0; margin: 1.5rem 0; }
+  legend { font-weight: 600; }
+  .check { display: flex; align-items: center; gap: .75rem; min-height: 44px; margin: .5rem 0; }
+  small { display: block; }
+  .warning, [role=alert] { color: #ffb39e; }
+  .cancel { margin-top: 1.25rem; }
+  ul { list-style: none; padding: 0; }
+  li { padding-bottom: .875rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+  li + li { padding-top: .875rem; }
 </style>

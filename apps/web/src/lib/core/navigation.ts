@@ -42,7 +42,8 @@ export function readLocation(url: { pathname?: string; searchParams: Pick<URLSea
     methods = { titleOnly: rawMethods.includes('titleOnly'), text: rawMethods.includes('text'), fuzzy: rawMethods.includes('fuzzy'), semantic: rawMethods.includes('semantic') };
     if (methods.titleOnly) { methods.semantic = false; if (!methods.text && !methods.fuzzy) methods.text = true; }
   }
-  let title = catalog.find(item => item.id === p.get('title') && ['Movie', 'Episode'].includes(item.kind));
+  let title = catalog.find(item => item.id === p.get('title') &&
+    (item.kind === 'Movie' || item.kind === 'Episode' || (screen === 'browse' && item.kind === 'Collection')));
   if ((screen === 'browse' || screen === 'play') && path.length && title) {
     const parentId = title.parent;
     const parent = catalog.find(item => item.id === parentId);
@@ -103,7 +104,7 @@ export function href(location: Location, changes: Partial<Location> = {}): strin
     if (next.screen === 'browse' && next.path.length) pathname = `/titles/${encodeURIComponent(next.path.at(-1)!.id)}`;
   }
   if (next.screen === 'search') {
-    if (next.source !== 'all') p.set('source', next.source);
+    p.set('source', next.source);
     if (next.query) p.set('q', next.query);
     if (next.types) p.set('types', Object.entries(next.types).filter(([, value]) => value).map(([key]) => key).join(','));
     p.set('methods', Object.entries(next.methods).filter(([, value]) => value).map(([key]) => key).join(','));

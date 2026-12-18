@@ -1,20 +1,22 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import { page } from '$app/state';
-  import { savedPages, savePages, viewReady } from '../core/view-history';
+  import { savedPages, savePages, viewReady, restoreFilters } from '../core/view-history';
+  import { focusControl, remoteKey } from '../core/remote';
   import { beforeNavigate, goto } from '$app/navigation';
   import { href, itemHref, type Location } from '../core/navigation';
   import { defaultTypes, loadTypes, saveTypes, search, type Types, type Methods, type Source } from '../core/search';
   import { client, newClient, saveSettings } from '../core/client';
   import type { SearchCapabilities } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  import type { Item } from '../core/models';
+  import type { Item, Library } from '../core/models';
+  import Icon from './Icon.svelte';
   import PosterCard from './PosterCard.svelte';
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
   import { IncrementalPages } from '../core/pagination';
   import LoadMore from './LoadMore.svelte';
   import { OwnedReads } from '../core/owned-reads';
 
-  let { location: route, capabilities, operation, refreshVersion = 0, onReadComplete, onRetry }: { location: Location; capabilities: SearchCapabilities; operation: MetadataOperation; refreshVersion?: number; onReadComplete: (error?: string) => void; onRetry: () => void } = $props();
+  let { location: route, libraries, capabilities, operation, refreshVersion = 0, onReadComplete, onRetry }: { location: Location; libraries: Library[]; capabilities: SearchCapabilities; operation: MetadataOperation; refreshVersion?: number; onReadComplete: (error?: string) => void; onRetry: () => void } = $props();
   let pending = $state<Location | null>(null);
   let revision = 0;
   let generation = 0;
@@ -22,6 +24,7 @@
   let queue = Promise.resolve();
   let issuedHref: string | undefined;
   const location = $derived(pending ?? route);
+  const routeKey = $derived(page.url.pathname + page.url.search);
   let savedTypes = $state(defaultTypes());
   const types = $derived.by(() => {
     const selected = Object.fromEntries(Object.entries(location.types ?? savedTypes).map(([key, value]) => [key, value && capabilities.types.includes(key)])) as Types;
@@ -37,9 +40,31 @@
     return selected;
   });
   let settled = $state('');
-  let options = $state(false);
+  let options = $state(restoreFilters());
   let input: HTMLInputElement;
   let settingsButton: HTMLButtonElement;
+  let submitted: string | undefined;
+  export function dismissSettings() {
+    if (!options) return false;
+    options = false;
+    settingsButton.focus();
+    return true;
+  }
+  function queryKey(event: KeyboardEvent) {
+    if (!['Enter', 'Select'].includes(remoteKey(event))) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (!location.query.trim()) { focusControl(settingsButton); return; }
+    submitted = location.query;
+    if (resultsVisible) focusResult();
+  }
+  function focusResult() {
+    if (submitted === location.query && document.activeElement === input) {
+      const result = document.querySelector<HTMLElement>('[aria-label="Search results"] a');
+      if (result) focusControl(result);
+    }
+    submitted = undefined;
+  }
   let results = $state<Item[]>([]);
   let searching = $state(false);
   let error = $state('');
@@ -66,12 +91,13 @@
   });
   onDestroy(() => { active = false; searchGeneration++; searchClient?.cancel_all(); });
   beforeNavigate(navigation => {
+    if (navigation.shallow) return;
     if (navigation.type !== 'goto' || navigation.to?.url.href !== issuedHref) { generation++; revision++; pending = null; }
   });
   $effect(() => { if (pending && href(route) === href(pending)) pending = null; });
   $effect(() => {
     const query = location.query;
-    const viewKey = page.url.pathname + page.url.search;
+    const viewKey = routeKey;
     const library = location.library; const selectedTypes = types; const selectedMethods = methods; const source = location.source; const sourceId = location.sourceId;
     if (lastRefresh !== refreshVersion) { searchClient?.invalidate_reads(); lastRefresh = refreshVersion; }
     const current = ++searchGeneration;
@@ -112,9 +138,15 @@
           if (isCurrent()) { results = pager.entries; more = pager.more; }
         }
         budget.check();
-        if (active && current === searchGeneration) { settled = query; searching = false; onReadComplete(); await tick(); if (isCurrent()) viewReady(viewKey); }
+        if (isCurrent()) {
+          settled = query;
+          searching = false;
+          onReadComplete();
+          await tick();
+          if (isCurrent()) { viewReady(viewKey); focusResult(); }
+        }
       } catch (cause) { if (active && current === searchGeneration && budget.active() && !(cause instanceof MetadataCancelled)) { error = 'Could not complete the search.'; searching = false; onReadComplete(error); } }
-    }, Math.max(0, Math.min(350, budget.deadline - budget.now())));
+    }, !query.trim() || savedPages(viewKey) ? 0 : Math.max(0, Math.min(350, budget.deadline - budget.now())));
     return () => { clearTimeout(timer); searchGeneration++; pages?.cancel(); reads?.dispose(); if (searchClient === owned) searchClient = undefined; };
   });
   function navigate(changes: Partial<Location>, replace = false) {
@@ -127,11 +159,14 @@
       if (!active || batch !== generation || (replace && current !== revision)) return;
       const destination = href(next);
       issuedHref = new URL(destination, window.location.origin).href;
-      try { await goto(destination, { replace, reset: false }); }
+      try { await goto(destination, { replace, reset: false, state: { filter: !replace } }); }
       finally { issuedHref = undefined; }
     });
   }
-  function updateQuery(query: string) { navigate({ query: query.slice(0, maximumQueryLength) }, true); }
+  function updateQuery(query: string) {
+    submitted = undefined;
+    navigate({ query: query.slice(0, maximumQueryLength) }, true);
+  }
   function toggleType(key: keyof Types) {
     if (types[key] && Object.values(types).filter(Boolean).length === 1) return;
     const next = { ...types, [key]: !types[key] };
@@ -148,20 +183,33 @@
   }
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === 'Escape') { event.preventDefault(); if (options) { options = false; settingsButton.focus(); } } }} />
 <h1>Search</h1>
 <div class="search-toolbar" aria-busy={pending !== null || searching}>
   <div class="query">
-    <input bind:this={input} type="search" aria-label={searchLabel} placeholder={searchLabel} maxlength={maximumQueryLength} value={location.query} oninput={(event) => updateQuery(event.currentTarget.value)} />
-    {#if location.query}<button onclick={() => { updateQuery(''); settled = ''; input.focus(); }}>Clear search</button>{/if}
-    <button bind:this={settingsButton} class="settings" aria-label="Search settings" aria-expanded={options} aria-controls="search-settings" onclick={() => options = !options}>
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 17h16" /><circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" /></svg>
-      <span>Settings</span>
+    <div class="field">
+      <Icon name="search" />
+      <input data-entry bind:this={input} type="search" aria-label={searchLabel} placeholder={searchLabel} maxlength={maximumQueryLength} enterkeyhint="search" value={location.query} onkeydown={queryKey} oninput={(event) => updateQuery(event.currentTarget.value)} />
+      {#if location.query}<button class="icon-button" aria-label="Clear search" title="Clear search" onclick={() => { updateQuery(''); settled = ''; input.focus(); }}><Icon name="close" size={20}/></button>{/if}
+    </div>
+    <button bind:this={settingsButton} class="settings" aria-label="Search settings" title="Search settings" aria-expanded={options} aria-controls={options ? 'search-settings' : undefined} onclick={() => options = !options}>
+      <Icon name="filter" /><span>Search settings</span>
     </button>
   </div>
   {#if options}
     <section id="search-settings" class="settings-panel" aria-label="Search settings">
-      <div class="source-control"><h2><label for="catalog-source">Catalog</label></h2><select id="catalog-source" value={location.source} onchange={(event) => navigate({ source: event.currentTarget.value as Source })}>{#each capabilities?.sources ?? [] as source}<option value={source}>{sourceLabels[source] ?? source}</option>{/each}</select><span class="muted">A title in the catalog may not be available to play.</span></div>
+      <div class="source-control">
+        {#if libraries.length > 1}
+          <label>Library
+            <select value={location.library.id} onchange={event => navigate({ library: libraries.find(l => l.id === event.currentTarget.value)! })}>
+              {#each libraries as library}<option value={library.id}>{library.title}</option>{/each}
+            </select>
+          </label>
+        {/if}
+        <label>Catalog
+          <select id="catalog-source" value={location.source} onchange={(event) => navigate({ source: event.currentTarget.value as Source })}>{#each capabilities?.sources ?? [] as source}<option value={source}>{sourceLabels[source] ?? source}</option>{/each}</select>
+        </label>
+      </div>
+      <p class="muted">Some titles in the catalog may be unavailable to play.</p>
       <section aria-label="Media types; keep at least one selected">
         <h2>Media types</h2>
         <div class="controls">
@@ -172,16 +220,17 @@
       </section>
       <section aria-label="Search methods">
         <h2>Search methods</h2>
-        <p class="muted">Keep at least one method selected.{#if capabilities?.methods.includes('semantic')} Semantic matches by meaning, not just words.{/if}</p>
+        <p class="muted">Choose at least one method.{capabilities.methods.includes('semantic') ? ' Semantic search matches by meaning.' : ''}</p>
         {#each capabilities?.methods ?? [] as method}
           {@const key = methodKeys[method]}
           <label class="option"><input type="checkbox" checked={methods[key]} disabled={(key === 'semantic' && methods.titleOnly) || (key !== 'titleOnly' && methods[key] && [methods.text, methods.fuzzy, methods.semantic].filter(Boolean).length === 1)} onchange={() => toggleMethod(key)} /><span>{method === 'text' && methods.titleOnly ? 'Text (titles only)' : methodLabels[method] ?? method}{#if key === 'titleOnly'}<small>Limit text to titles and turn off Semantic.</small>{/if}</span></label>
         {/each}
       </section>
+      <button class="primary" onclick={dismissSettings}>Done</button>
     </section>
   {/if}
 </div>
-<div aria-live="polite" aria-atomic="true" class="result-status" class:count-only={resultsVisible && results.length > 0}>
+<div aria-live="polite" aria-atomic="true" class="result-status">
   {#if error}<span role="alert">{error}</span><button onclick={onRetry}>Retry search</button>
   {:else if !location.query.trim()}Enter a title or search terms.
   {:else if searching || location.query !== settled}Searching titles…
@@ -195,26 +244,31 @@
 {/if}
 
 <style>
-  .search-toolbar { margin-top: 24px; max-width: 800px; }
-  .query { display: flex; align-items: stretch; gap: 10px; }
-  .query input { flex: 1; width: 100%; }
-  .settings { display: flex; align-items: center; justify-content: center; gap: 8px; }
-  .settings svg { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.5; }
-  .settings circle { fill: var(--surface); }
-  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin-top: 16px; }
-  .controls label { display: flex; align-items: center; gap: 6px; font-size: 14px; }
-  .source-control { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
-  .source-control label { font-weight: 600; font-size: 16px; }
-  .source-control span { flex-basis: 100%; font-size: 12px; }
-  select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
-  .result-status { color: var(--muted); margin: 28px 0 20px; font-size: 14px; }
-  .count-only { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .grid { margin-top: 24px; }
-  .settings-panel { margin-top: 20px; }
-  .settings-panel h2 { font-size: 16px; margin: 0; }
-  .settings-panel p { font-size: 12px; }
-  .settings-panel > section { border-top: 1px solid var(--border); padding-top: 20px; margin-top: 22px; }
-  .option { display: flex; align-items: start; gap: 10px; margin-top: 20px; font-size: 14px; }
-  .option small { display: block; font-size: 12px; line-height: 1.5; color: var(--muted); margin-top: 6px; }
-  @media (max-width: 600px) { .query { flex-wrap: wrap; } .query input { flex-basis: calc(100% - 60px); } .settings span { display: none; } .query > button:not(.settings) { order: 3; } }
+  .search-toolbar { margin-top: 1.75rem; max-width: 54rem; }
+  .query { display: flex; gap: .75rem; }
+  .field { display: flex; align-items: center; position: relative; flex: 1; min-width: 0; color: var(--muted); }
+  .field :global(> svg) { position: absolute; left: .875rem; pointer-events: none; }
+  .field input[type='search'] { width: 100%; min-height: 52px; color: var(--text); padding: .75rem 3rem; font-size: 1.125rem; }
+  .field input::-webkit-search-cancel-button { display: none; }
+  .field .icon-button { position: absolute; right: .25rem; background: transparent; }
+  .settings[aria-expanded='true'] { background: var(--cream); color: var(--background); }
+  .result-status { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); margin: 1.25rem 0; font-size: .9375rem; }
+  .settings-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: 1.25rem; margin-top: 1rem; }
+  .source-control { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--gap); }
+  .source-control label { font-weight: 600; min-width: 0; }
+  select { display: block; width: 100%; margin-top: .5rem; font-weight: 400; }
+  .settings-panel h2 { font-size: 1rem; margin: 0; }
+  .settings-panel p { font-size: .875rem; margin: .5rem 0; }
+  .settings-panel > section { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1rem; }
+  .controls { display: flex; flex-wrap: wrap; column-gap: 1.5rem; margin-top: .5rem; }
+  .controls label, .option { display: flex; align-items: center; gap: .75rem; min-height: 44px; font-size: .9375rem; }
+  .option small { display: block; font-size: .875rem; color: var(--muted); }
+  .primary { margin-top: 1rem; }
+  @media (max-width: 44rem) {
+    .search-toolbar { margin-top: 1.25rem; }
+    .settings { padding-inline: .875rem; }
+    .settings span { display: none; }
+    .field input[type='search'] { font-size: 1rem; }
+    .settings-panel { padding: 1rem; }
+  }
 </style>

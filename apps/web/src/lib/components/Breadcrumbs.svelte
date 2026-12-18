@@ -1,27 +1,36 @@
 <script lang="ts">
   import { href, libraryHref, type Location } from '../core/navigation';
-  let { location }: { location: Location } = $props();
+  import Icon from './Icon.svelte';
+  let { location, onBack }: { location: Location; onBack: () => void } = $props();
   const browse = $derived({ ...location, screen: 'browse' as const, title: undefined });
+  const ancestors = $derived(location.title ? location.path : location.path.slice(0, -1));
 </script>
 
-<nav aria-label="Breadcrumb"><ol>
-  <li><a href="/" aria-current={location.screen === 'home' && !location.title ? 'page' : undefined}>Home</a></li>
-    {#if location.screen !== 'home'}
-      <li><a href={libraryHref(location.library, location.sourceId)} aria-current={!location.path.length && location.screen === 'browse' && !location.title ? 'page' : undefined}>{location.library.title}</a></li>
-      {#each location.path as item, index}
-        <li><a href={href(browse, { path: location.path.slice(0, index + 1) })} aria-current={index === location.path.length - 1 && location.screen === 'browse' && !location.title ? 'page' : undefined}>{item.title}</a></li>
-       {/each}
+<nav aria-label="Breadcrumb">
+  <button class="icon-button" aria-label="Back" title="Back" data-entry={location.title?.kind === 'Collection' ? '' : undefined} onclick={onBack}><Icon name="back" /></button>
+  <ol>
+    <li><a href={libraryHref({ id: 'all', title: '' }, location.sourceId)}>Libraries</a></li>
+    {#if location.library.id !== 'all' && !location.notFound && (location.path.length || location.title)}
+      <li><a href={libraryHref(location.library, location.sourceId)}>{location.library.title}</a></li>
     {/if}
-    {#if location.screen === 'search'}<li><a href={href(location, { title: undefined })} aria-current={!location.title ? 'page' : undefined}>Search</a></li>{/if}
-    {#if location.title}<li><a href={href(location)} aria-current="page">{location.title.title}</a></li>{/if}
-</ol></nav>
+    {#each ancestors as item, index}
+      <li><a href={href(browse, { path: location.path.slice(0, index + 1) })}>{item.title}</a></li>
+    {/each}
+  </ol>
+</nav>
 
 <style>
-  nav { margin-bottom: 28px; min-height: 20px; }
-  ol { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; font-size: 13px; line-height: 1.6; }
-  li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  nav { display: flex; align-items: start; gap: 1rem; margin-bottom: 1.5rem; }
+  ol { display: flex; flex-wrap: wrap; column-gap: .75rem; padding: 0; margin: 0; list-style: none; font-size: .9375rem; }
+  li { display: flex; align-items: center; gap: .75rem; min-width: 0; }
   li + li::before { content: ''; width: 5px; height: 5px; border-top: 1px solid var(--muted); border-right: 1px solid var(--muted); transform: rotate(45deg); align-self: center; flex: none; margin-right: 2px; }
-  a { color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
+  a { color: var(--muted); text-decoration: none; display: flex; align-items: center; min-height: 44px; }
   a:hover { color: var(--text); text-decoration: underline; }
-  a[aria-current] { color: var(--text); }
+  @media (max-width: 44rem) {
+    nav { margin-bottom: 1rem; }
+    ol { column-gap: .5rem; font-size: .875rem; }
+    li { gap: .5rem; }
+    li:first-child:not(:last-child) { display: none; }
+    li:nth-child(2)::before { display: none; }
+  }
 </style>

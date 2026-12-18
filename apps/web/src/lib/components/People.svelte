@@ -2,34 +2,52 @@
   import type { PersonCredit } from '../core/models';
   import RemoteImage from './RemoteImage.svelte';
   let { title, people }: { title: string; people: PersonCredit[] } = $props();
-  const initials = (name: string) => name.split(' ').map(n => n[0]).slice(0, 2).join('');
+  const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map(n => Array.from(n)[0]).join('');
+  let expanded = $state(false);
+  const visible = $derived(expanded ? people : people.slice(0, 8));
 </script>
 
 <section aria-label={title}>
-  <h2>{title}</h2>
-  {#if people.length}
-    <ul>{#each people as person (`${person.id}-${person.role}`)}
+  <header>
+    <h2>{title}</h2>
+    {#if people.length > 8}
+      <button aria-expanded={expanded} aria-controls={`credits-${title}`} onclick={() => expanded = !expanded}>
+        {expanded ? 'Show fewer' : `Show all ${people.length}`}
+      </button>
+    {/if}
+  </header>
+  <ul id={`credits-${title}`}>
+    {#each visible as person}
       <li>
-        {#if person.artwork}<div class="portrait"><RemoteImage art={person.artwork} /></div>
-        {:else}<div class="initials" aria-hidden="true">{initials(person.name)}</div>{/if}
-        <strong>{person.name}</strong><span>{person.role}</span>
+        <div class="portrait" aria-hidden="true">
+          {#if person.artwork}
+            <RemoteImage art={person.artwork} lazy><span class="initials">{initials(person.name)}</span></RemoteImage>
+          {:else}<span class="initials">{initials(person.name)}</span>{/if}
+        </div>
+        <strong>{person.name}</strong>
+        {#if person.role}<span>{person.role}</span>{/if}
         {#if person.artwork?.type === 'character still'}<small>Character still</small>{/if}
       </li>
-    {/each}</ul>
-  {:else}<p class="muted">No {title.toLowerCase()} credits available.</p>{/if}
+    {/each}
+  </ul>
 </section>
 
 <style>
-  section { margin-top: 30px; }
-  h2 { font-size: 20px; }
-  ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 20px 16px; padding: 0; margin: 0; }
+  section { margin-top: 2.5rem; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+  h2 { margin: 0; }
+  button { font-size: .875rem; }
+  ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); gap: 1.5rem var(--gap); padding: 0; margin: 0; }
   li { min-width: 0; }
-  .portrait, .initials { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; background: #ffffff09; }
-  .initials { display: grid; place-items: center; color: var(--muted); font-size: 28px; border: 1px solid var(--border); }
+  .portrait { width: 100%; aspect-ratio: 1; border-radius: .75rem; background: var(--raised); }
   strong, span, small { display: block; overflow-wrap: anywhere; }
-  strong { font-size: 13px; line-height: 1.4; margin-top: 8px; min-height: 2.8em; }
-  span { min-height: 3em; }
-  span, small, p { color: var(--muted); font-size: 12px; line-height: 1.5; }
-  small { margin-top: 4px; }
-  @container (min-width: 640px) { ul { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
+  .initials { display: grid; place-items: center; height: 100%; font-size: 1.75rem; }
+  strong { font-size: .9375rem; line-height: 1.4; margin-top: .625rem; }
+  span, small { color: var(--muted); font-size: .875rem; margin-top: .125rem; }
+  @container (max-width: 40rem) {
+    li { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr); column-gap: .625rem; }
+    .portrait { grid-row: 1 / 4; border-radius: 50%; }
+    .initials { font-size: 1rem; }
+    strong { margin: 0; }
+  }
 </style>

@@ -1,12 +1,17 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import Icon from './Icon.svelte';
   import { newClient } from '../core/client';
   import { collectPages } from '../core/pagination';
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
   import { changeJellyfinLink } from '../core/jellyfin.mjs';
   import { revokePlayback } from '../core/playback-lifecycle';
   import type { Client, JellyfinSource, JellyfinProfile, JellyfinLink } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { onChanged, maintenance }: { onChanged: () => void; maintenance: boolean } = $props();
+  let { open, onChanged, maintenance, onClose }: { open: boolean; onChanged: () => void; maintenance: boolean; onClose: () => void } = $props();
+  function show(dialog: HTMLDialogElement) {
+    dialog.showModal();
+    return { destroy: () => dialog.close() };
+  }
   const errors = {
     load: ['Could not load your Jellyfin profile settings.', 'Unable to read Jellyfin profile settings. Retry to read the server state.'],
     conflict: ['Screenroom could not confirm the change. Check the current profile below before you try again.', 'The requested change was not confirmed. Current server state is shown; choose a profile before trying again.'],
@@ -36,7 +41,7 @@
     const op = begin();
     known = false; profiles = [];
     try {
-      const c = connection ??= await op.read(newClient);
+      const c = connection ??= await op.read(() => newClient(3000));
       c.invalidate_reads();
       sources = await collectPages(async page => {
         const response = await c.list_jellyfin_sources(page);
@@ -70,27 +75,33 @@
       op.check();
       link = result.link; known = true;
       selected = link?.jellyfin_user_id ?? profiles[0]?.id ?? '';
-      if (result.confirmed) {
-        success = { unlinked: profile === null, ambiguous: result.ambiguous };
-        onChanged();
-      } else {
-        error = 'conflict';
-        onChanged();
-      }
+      if (result.confirmed) success = { unlinked: profile === null, ambiguous: result.ambiguous };
+      else error = 'conflict';
     } catch (cause) {
       if (!(cause instanceof MetadataCancelled) && op === operation) {
         connection?.cancel_all();
         error = 'change';
       }
-    } finally { if (op === operation) busy = false; }
+    } finally {
+      if (op === operation) {
+        busy = false;
+        onChanged();
+      }
+    }
   }
-  $effect(() => { untrack(() => { void load(); }); });
+  $effect(() => {
+    if (open) untrack(() => { if (!busy) void load(); });
+  });
   onDestroy(() => { generation++; operation?.cancel(); connection?.cancel_all(); });
 </script>
 
-<section aria-labelledby="jellyfin-profile-title" aria-busy={busy}>
-  <h2 id="jellyfin-profile-title">Jellyfin profile</h2>
-  <p>{maintenance ? 'Server-saved progress mapping for this local user selector. This is not sign-in.' : 'Choose a Jellyfin profile for playback and watch progress. This does not sign you in.'}</p>
+{#if open}
+<dialog use:show aria-labelledby="jellyfin-profile-title" aria-busy={busy} oncancel={event => { event.preventDefault(); onClose(); }}>
+  <header>
+    <h2 id="jellyfin-profile-title">Jellyfin profile</h2>
+    <button class="icon-button" aria-label="Close profile" onclick={onClose}><Icon name="close" /></button>
+  </header>
+  <p>Choose whose watch history and playback settings to use. This does not sign you in.</p>
   {#if busy}<p role="status">{maintenance ? 'Loading Jellyfin profile settings…' : 'Checking Jellyfin profile…'}</p>{/if}
   {#if error}<p role="alert">{errors[error][maintenance ? 1 : 0]}</p><button disabled={busy} onclick={() => load()}>{maintenance ? 'Retry Jellyfin settings' : 'Check current profile'}</button>{/if}
   {#if success}
@@ -101,17 +112,22 @@
     <p>Current profile: {known ? link ? profiles.find(entry => entry.id === link?.jellyfin_user_id)?.display_name ?? (maintenance ? 'Linked profile unavailable in choices' : 'Linked profile unavailable') : (maintenance ? 'Not linked' : 'No profile linked') : 'Not confirmed'}</p>
     <label>Profile<select bind:value={selected} disabled={busy || !known || !profiles.length}>{#each profiles as entry (entry.id)}<option value={entry.id}>{entry.display_name}</option>{/each}</select></label>
     {#if known && !profiles.length}<p>{maintenance ? 'No enabled profiles are available.' : 'No profiles are available to link.'}</p>{/if}
-    <button disabled={busy || !known || !profiles.some(entry => entry.id === selected)} onclick={() => change(selected)}>Save Jellyfin profile</button>
-    <button disabled={busy || !known || !link} onclick={() => change(null)}>Unlink Jellyfin profile</button>
+    <div class="actions">
+      <button class="primary" disabled={busy || !known || !profiles.some(entry => entry.id === selected)} onclick={() => change(selected)}>Save Jellyfin profile</button>
+      <button disabled={busy || !known || !link} onclick={() => change(null)}>Unlink Jellyfin profile</button>
+    </div>
   {:else if !busy && !error}<p>No Jellyfin sources are available.</p>{/if}
-</section>
+</dialog>
+{/if}
 
 <style>
-  section { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 16px; }
-  h2 { font-size: 14px; }
-  p, label, button, select { font-size: 12px; }
-  p { color: var(--muted); }
-  label { display: grid; gap: 6px; margin: 12px 0; }
-  select { width: 100%; min-width: 0; }
-  button { margin: 6px 0; }
+  dialog { width: min(30rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); padding: clamp(1rem, 4vw, 1.75rem); color: var(--text); background: var(--surface); border-radius: 1.25rem; border: 1px solid var(--border); }
+  dialog::backdrop { background: #050609bf; }
+  header, .actions { display: flex; align-items: center; gap: .75rem; justify-content: space-between; }
+  h2 { margin: 0; }
+  p { color: var(--muted); font-size: .9375rem; }
+  label { display: grid; gap: .5rem; margin-top: 1.25rem; }
+  select { width: 100%; }
+  .actions { margin-top: 1.5rem; flex-wrap: wrap; }
+  .actions button { flex: auto; }
 </style>

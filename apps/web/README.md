@@ -1,12 +1,13 @@
 # Screenroom Web
 
-This Svelte SPA adapts the Moviee desktop layout: horizontal Home rows, an expandable in-flow sidebar, library catalogs, series/season browsing, title detail pages, and a separate search screen. The sidebar stays in the catalog shell. It pushes content sideways and stays visible during desktop scroll; on narrow screens it expands above the content without an overlay.
+Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** opens the operator tools separately.
+Home shows a horizontal **Continue watching** row when available and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
+Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. In Search, Enter moves from the query to the first result.
 The Rust WASM client core reads metadata, artwork, credits, ratings, and search through the persistent backend's public gRPC-Web API.
 Managed Jellyfin connections supply real provider data through backend adapters; the app contains no catalog snapshots or image bundles.
-Abstract posters and initials identify absent images; failed artwork loads show an unavailable state.
+Tinted covers and initials stand in for missing or unavailable artwork. Cards near the viewport request artwork first.
 Cards open details or browse children; Movie and Episode details expose gateway-backed **Play**.
 There are no accounts or client-owned provider connections.
-Maintenance in the shared sidebar supports backend-managed Jellyfin setup and canonical index controls.
 Watched snapshots remain separate from Continue Watching progress, Up Next, and addition order; none implies watched completion.
 The static public website lives separately in [`../../website/`](../../website/).
 The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
@@ -21,18 +22,18 @@ Playback requires an enabled local user, a current personal Jellyfin link, and b
 The gateway never substitutes the indexing profile for an absent personal link or enables Quick Connect automatically.
 The [Jellyfin guide](../../docs/jellyfin.md#personal-playback-authorization) owns that prerequisite.
 
-**Play** requests the live personal resume position, not the catalog percentage.
-It grants a one-use in-memory launch intent and opens `/play/[itemId]` with source/library scope and a validated internal return path.
+**Play** and **Resume** request the live personal resume position. When partial progress is available, **Start over** requests the beginning.
+Each action grants a one-use in-memory launch intent and opens `/play/[itemId]` with source/library scope and a validated internal return path.
 **Back to details**, **Close player**, and Escape return to that detail URL; browser Back restores the prior view.
 Direct entry, reload, and browser Forward show an explicit **Play** button without creating a session.
 The black stage preserves the video aspect ratio, with compact charcoal title and playback-control overlays.
 Loading and unavailable states show a concise central message and relevant actions.
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
-Labelled custom controls provide play, pause, seek, mute, and volume without auto-hiding.
+Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
 **Playback settings** contains track choices and expandable session information with explicit check/retry actions.
 Audio and subtitle choices renegotiate transport. Subtitle options mark tracks shown in the video and unavailable tracks, and include **Off**.
 The initial conservative profile targets H.264/AAC MP4 and HLS through native video or pinned `hls.js`.
-Preparation uses a 30-second deadline; control uses 10 seconds, separate from three-second metadata calls.
+Preparation uses a 30-second deadline; control uses 10 seconds. The catalog client allows 15 seconds per request.
 Autoplay refusal exposes an explicit Play action.
 
 Ordinary rerenders, viewport changes, and fullscreen changes preserve the player and its session.
@@ -247,9 +248,9 @@ Rendered screens receive no push updates; refresh or another read obtains curren
 See the [watched contract](../../docs/client-api.md#watched-state) for unknown values, source selection, and freshness.
 Backend acquisition requires separate [configuration and activation approval](../../docs/backend.md#watched-snapshots).
 
-Title details use a poster-and-summary header followed by full-width Cast and Crew sections. The detail surface is at most 1120 CSS pixels wide. At an available content width of 640 pixels or more the header uses a 200×300 poster beside the summary; below that it stacks a 160×240 poster above the summary. Provider names link to catalog listings when a URL is available. **Rating and catalog details** shows reference status and rating information, including the scale and vote count when supplied. A missing rating does not imply missing metadata or a provider connection problem. People wrap into square-photo cards with fully visible names and roles; character stills retain their labels.
+Title details place the poster beside the title. On narrow screens the actions and synopsis span the full width below them. **Catalog details** shows available provider links, reference status, ratings, scale and votes. Cast and Crew show up to eight people each before expansion. Character stills retain their labels.
 
-Home always includes all libraries. Browse and search use the selected library. Breadcrumb links and browser history replace application Back buttons. Search retains the underlying browse hierarchy in its URL. Search waits 350ms after query edits and cancels stale timers. Movies and Shows default on; Episodes defaults off. At least one type and one search method remain selected.
+Home covers all libraries. Browse and Search use the selected library. Back restores the prior screen; breadcrumb links open specific ancestors. Search waits 350 ms after query edits and cancels stale timers. Movies and Shows default on; Episodes defaults off. At least one type and one search method remain selected.
 
 The Catalog selector intersects catalog membership with the query, library, types and methods. Library IDs, labels and ordering come from ListLibraries. Available methods, types, sources and the maximum query length come from GetSearchCapabilities. Search settings displays only supported options. Empty results do not imply a provider connection problem. Fresh Search resets catalog scope and methods; reload, history and detail-return links preserve the current scope.
 
@@ -268,18 +269,17 @@ Initial RPC and search failures expose errors and Retry, never hidden local fixt
 
 ## URL navigation
 
-All routes use the SPA's existing `/` path with readable query parameters:
+The [SPA routes](#run) encode the destination in the path and retain context in query parameters:
 
 - `/` — Home.
-- `/?screen=maintenance` — redirects to `/maintenance`, which uses the configured backend.
-- `/?screen=browse&library=<public-library-id>` — browse a server-supplied library.
-- `series=<public-series-id>&season=<public-season-id>` — hierarchy within the current library.
-- `/?screen=search&library=<public-library-id>&q=<query>` — library-scoped search.
-- `source=<supported-provider>` — capability-admitted catalog scope; omission or an invalid value means All catalogs.
+- `/maintenance` — backend-managed connections and indexing.
+- `/libraries/<public-library-id>` — browse a server-supplied library.
+- `/titles/<public-item-id>` — open a title or browse its children.
+- `/search?library=<public-library-id>&q=<query>` — library-scoped search.
+- `source=<supported-provider>` — catalog filter. A fresh search uses `all`; a direct link without a filter can use the saved setting.
 - `types=Movie,Series,Episode` — enabled search types; `methods=text,fuzzy,semantic` — enabled methods, with optional `titleOnly`.
-- `title=<public-item-id>` — title detail within the current route context; details render as pages, not modal overlays.
 
-Links support normal browser navigation and modified-click/new-tab behavior. Reload and direct entry reconstruct the screen, hierarchy, query, filters, methods, and detail context. Item IDs and ancestry are validated asynchronously through core GetItem calls. Query edits replace the current history entry; links and filter changes create history entries. Sidebar expansion is UI-only state. Invalid screen/library/item relationships fall back to safe defaults; malformed filters revert to defaults and method guards prevent empty or incompatible selections. URL-backed filter selections take precedence over saved type preferences. Search settings contain every option: catalog, media types and methods. The inline disclosure starts closed beside the query. Escape closes it and returns focus to Settings; selected filters remain active.
+Links support normal browser navigation and new tabs. The core resolves title IDs and ancestry through GetItem. Query edits replace the current history entry; links and filter changes create history entries. URL filters take precedence over saved type preferences. **Search settings** contains the library, catalog, media types and methods. Escape closes it and returns focus to the button. Selected filters remain active.
 
 ## Provider data
 

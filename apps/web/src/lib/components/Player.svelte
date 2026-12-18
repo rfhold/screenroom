@@ -5,10 +5,11 @@
   import { webConfig } from '../core/config';
   import { Playback, mediaURL, seconds } from '../core/playback';
   import { registerPlayback } from '../core/playback-lifecycle';
+  import { focusControl, moveFocus, remoteKey, selectControl } from '../core/remote';
   import { observeFirstFrame } from '../core/telemetry';
   import PlayerIcon from './PlayerIcon.svelte';
   import type { SourceLibraryScope, PlaybackTransport, PlaybackSession } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { itemId, title, context, onClose, fullscreen = false, fullscreenSupported = false, onFullscreen }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; fullscreen?: boolean; fullscreenSupported?: boolean; onFullscreen?: () => void } = $props();
+  let { itemId, title, context, onClose, beginning = false, fullscreen = false, fullscreenSupported = false, onFullscreen }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean; fullscreen?: boolean; fullscreenSupported?: boolean; onFullscreen?: () => void } = $props();
   let video: HTMLVideoElement;
   let playback = $state<Playback>();
   let session = $state<PlaybackSession | null>(null);
@@ -26,6 +27,10 @@
   let detailsOpen = $state(false);
   let surface: HTMLElement;
   let settingsButton: HTMLButtonElement;
+  let playButton: HTMLButtonElement;
+  let muteButton: HTMLButtonElement;
+  let volumeSlider: HTMLInputElement;
+  let timeline: HTMLInputElement;
   let settingsPanel = $state<HTMLDivElement>();
   let idle = $state(false);
   let keyboardFocus = $state(false);
@@ -70,10 +75,59 @@
     if (detailsOpen && !settingsPanel?.contains(event.target as Node) && !settingsButton?.contains(event.target as Node)) dismissMenu();
   }
   function keyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    const key = remoteKey(event);
+    const active = document.activeElement;
+    const hidden = !controlsVisible;
     keyboardInteraction = true;
-    keyboardFocus = isChromeFocus(document.activeElement);
-    if (event.key === 'Escape' && dismissMenu()) { event.preventDefault(); event.stopPropagation(); return; }
+    keyboardFocus = isChromeFocus(active);
     flushSync(reveal);
+    if (!key) return;
+    if (hidden && (key === 'Enter' || key === 'Select')) {
+      event.preventDefault();
+      return;
+    }
+    if (key === 'Back') {
+      event.preventDefault();
+      if (event.repeat) return;
+      const disclosure = settingsPanel?.querySelector('details[open]');
+      if (disclosure instanceof HTMLDetailsElement) {
+        disclosure.open = false;
+        disclosure.querySelector('summary')?.focus();
+      } else if (!dismissMenu()) {
+        if (fullscreen) onFullscreen?.();
+        else onClose();
+      }
+    } else if (key.startsWith('Arrow')) {
+      if (!hidden) {
+        if (active === surface && !disabled) focusControl(playButton);
+        else if (active === timeline && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+          const jump = Math.min(10, (duration - offset) / 10);
+          seek(video.currentTime + offset + (key === 'ArrowRight' ? jump : -jump));
+        }
+        else if (active === timeline && key === 'ArrowDown') focusControl(playButton);
+        else if (active === muteButton && key === 'ArrowDown' && volumeSlider.getClientRects().length) focusControl(volumeSlider);
+        else if (active === volumeSlider && key === 'ArrowUp') focusControl(muteButton);
+        else if (!moveFocus(key, settingsPanel ?? surface)) return;
+      }
+      event.preventDefault();
+    } else if (event.repeat && (key === 'Enter' || key === 'Select' || key === ' ')) event.preventDefault();
+    else if (active === surface && (key === 'Enter' || key === 'Select' || key === ' ')) {
+      event.preventDefault();
+      togglePlay();
+    } else if (selectControl(key, active)) event.preventDefault();
+    else if (key.startsWith('Media')) {
+      switch (key) {
+        case 'MediaPlayPause': if (!event.repeat) togglePlay(); break;
+        case 'MediaPause': if (!paused) togglePlay(); break;
+        case 'MediaPlay': if (paused) togglePlay(); break;
+        case 'MediaFastForward': seek(logicalTime + 30); break;
+        case 'MediaRewind': seek(logicalTime - 30); break;
+        case 'MediaStop': if (!event.repeat) onClose(); break;
+        default: return;
+      }
+      event.preventDefault();
+    }
   }
   function isChromeFocus(target: EventTarget | null) {
     return target instanceof Node && !!(surface?.querySelector('header')?.contains(target) || surface?.querySelector('.controls')?.contains(target));
@@ -118,7 +172,10 @@
   function seek(value: number) {
     if (disabled || !Number.isFinite(value)) return;
     const target = Math.max(offset, Math.min(duration, value)) - offset;
-    if (Number.isSafeInteger(Math.round(target * 1000))) video.currentTime = target;
+    if (Number.isSafeInteger(Math.round(target * 1000))) {
+      video.currentTime = target;
+      currentTime = video.currentTime;
+    }
   }
   let hls: Hls | undefined;
   let installing = false;
@@ -194,7 +251,7 @@
       else { status = 'Your Jellyfin profile changed. Reopen this title to continue.'; busy = false; }
     });
     video.crossOrigin = 'anonymous';
-    void newClient().then(c => {
+    void newClient(3000).then(c => {
       if (disposed) { c.free(); return; }
       owned = c;
       playback = new Playback(c, {
@@ -206,7 +263,7 @@
         void client().then(c => c.invalidate_reads());
       }, frameObservation.parent);
       const mp4 = !!video.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
-      void playback.create(itemId, context, { mp4, h264: mp4, aac: mp4, native_hls: !!video.canPlayType('application/vnd.apple.mpegurl'), mse_hls: Hls.isSupported(), webvtt: 'textTracks' in video });
+      void playback.create(itemId, context, { mp4, h264: mp4, aac: mp4, native_hls: !!video.canPlayType('application/vnd.apple.mpegurl'), mse_hls: Hls.isSupported(), webvtt: 'textTracks' in video }, beginning);
     }).catch(() => {
       frameObservation.cancel();
       if (!disposed) { status = 'Screenroom could not open the player. Return to details to try again.'; busy = false; }
@@ -263,15 +320,15 @@
   <div class="controls" class:hidden={!controlsVisible} inert={!controlsVisible} aria-label="Playback controls">
     {#if autoplayBlocked}<p class="hint" role="status">Press Play to begin.</p>{/if}
     <div class="timeline">
-      <input aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={() => { scrubbing = true; }} oninput={event => seek(Number(event.currentTarget.value))} />
+      <input bind:this={timeline} aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={() => { scrubbing = true; }} oninput={event => seek(Number(event.currentTarget.value))} />
       <span class="time" aria-label="Playback time">{formatTime(logicalTime)} <span>/ {formatTime(duration)}</span></span>
     </div>
     <div class="toolbar">
-      <button class="icon" disabled={disabled} onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}><PlayerIcon name={paused ? 'play' : 'pause'} /></button>
+      <button bind:this={playButton} class="icon play" disabled={disabled} onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}><PlayerIcon name={paused ? 'play' : 'pause'} /></button>
       <button class="icon" disabled={disabled} onclick={() => seek(logicalTime - 30)} aria-label="Back 30 seconds" title="Back 30 seconds"><PlayerIcon name="rewind" /></button>
       <button class="icon" disabled={disabled} onclick={() => seek(logicalTime + 30)} aria-label="Forward 30 seconds" title="Forward 30 seconds"><PlayerIcon name="forward" /></button>
-      <button class="icon" disabled={disabled} onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'} title={muted || volume === 0 ? 'Unmute' : 'Mute'}><PlayerIcon name={muted || volume === 0 ? 'muted' : 'volume'} /></button>
-      <input class="volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} />
+      <button bind:this={muteButton} class="icon" disabled={disabled} onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'} title={muted || volume === 0 ? 'Unmute' : 'Mute'}><PlayerIcon name={muted || volume === 0 ? 'muted' : 'volume'} /></button>
+      <input bind:this={volumeSlider} data-vertical class="volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} />
       <div class="spacer"></div>
       <button bind:this={settingsButton} class="icon" aria-label="Playback settings" title="Playback settings" aria-expanded={detailsOpen} aria-controls="player-settings" onclick={toggleSettings}><PlayerIcon name="settings" /></button>
       <button class="icon" disabled={!fullscreenSupported} aria-label={!fullscreenSupported ? 'Fullscreen unavailable' : fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreenSupported ? fullscreen ? 'Exit fullscreen' : 'Fullscreen' : 'Fullscreen unavailable'} onclick={() => { dismissMenu(); onFullscreen?.(); }}><PlayerIcon name={fullscreen ? 'shrink' : 'fullscreen'} /></button>
@@ -305,8 +362,8 @@
 
 <style>
   section { position: relative; flex: 1; min-height: 0; min-width: 0; background: #000; color: #fff; overflow: hidden; }
-  header { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: max(16px, env(safe-area-inset-top)) 20px 32px; background: linear-gradient(#000b, transparent); }
-  h1 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: max(16px, env(safe-area-inset-top)) 24px 32px; background: linear-gradient(#000d, #0009 55%, transparent); }
+  h1 { flex: 1; min-width: 0; margin: 0; font-size: clamp(1rem, 1.4vw, 1.375rem); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.015em; }
   header, .controls { transition: opacity .2s ease, visibility .2s; }
   .hidden { opacity: 0; visibility: hidden; pointer-events: none; }
   .stage, video { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -316,11 +373,11 @@
   h2 { margin: 12px 0; font-size: 20px; font-weight: 500; }
   p { color: var(--muted, #a0a0a0); font-size: 14px; line-height: 1.6; }
   .state-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-  .controls { position: absolute; z-index: 2; bottom: 0; left: 0; right: 0; padding: 40px 24px max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, #000c); }
+  .controls { position: absolute; z-index: 2; bottom: 0; left: 0; right: 0; padding: 40px 24px max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, #000b 36%, #000e); }
   .timeline { display: flex; gap: 16px; align-items: center; }
   .timeline input { flex: 1; min-width: 0; }
-  input[type=range] { accent-color: var(--text, #f2f2f2); height: 44px; margin: 0; cursor: pointer; }
-  .time { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  input[type=range] { accent-color: var(--accent); height: 44px; margin: 0; cursor: pointer; }
+  .time { font-size: .9375rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .time span { color: var(--muted, #a0a0a0); }
   .toolbar { display: flex; align-items: center; gap: 8px; }
   .spacer { flex: 1; }
@@ -330,14 +387,16 @@
   button, summary { cursor: pointer; }
   button:hover { background: #ffffff0c; }
   button:disabled, input:disabled { opacity: .4; cursor: default; }
-  .icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 0; background: transparent; border-color: transparent; }
-  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--focus, #a8c9ff); outline-offset: 2px; }
-  .settings { position: absolute; right: 24px; bottom: calc(100% - 24px); width: 340px; max-width: calc(100% - 48px); max-height: max(44px, calc(100dvh - 220px)); overflow: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 20px; background: #181818f5; border: 1px solid #ffffff24; border-radius: 12px; box-shadow: 0 8px 32px #0008; }
-  .settings h2 { margin: 0 0 20px; font-size: 15px; }
-  label { display: grid; gap: 8px; margin-bottom: 16px; font-size: 13px; }
+  .icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 0; background: transparent; border-color: transparent; border-radius: 50%; }
+  .icon.play, .icon[aria-expanded="true"] { background: var(--cream); color: var(--background); }
+  .icon.play:hover:enabled, .icon[aria-expanded="true"]:hover { background: white; }
+  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 6px #0009; }
+  .settings { position: absolute; right: 24px; bottom: calc(100% - 24px); width: 360px; max-width: calc(100% - 48px); max-height: max(44px, calc(100dvh - 220px)); overflow: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 8px 32px #0008; }
+  .settings h2 { margin: 0 0 20px; font-size: 1.125rem; font-weight: 600; }
+  label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 16px; font-size: 1rem; }
   select { width: 100%; min-width: 0; text-overflow: ellipsis; }
   .settings p { overflow-wrap: anywhere; }
-  summary { display: flex; align-items: center; min-height: 44px; color: var(--muted, #a0a0a0); font-size: 13px; }
+  summary { min-height: 44px; padding-block: .625rem; color: var(--muted); font-size: .9375rem; }
   details button { width: 100%; margin-top: 8px; font-size: 13px; }
   .hint { margin: 0; font-size: 13px; }
   @media (max-width: 600px) { header { padding-inline: 12px; gap: 8px; } .controls { padding-inline: 12px; } .timeline { gap: 8px; } .toolbar { gap: 0; } .volume { width: 64px; } .settings { right: 12px; max-width: calc(100% - 24px); } h2 { font-size: 18px; } }

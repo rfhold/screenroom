@@ -1,55 +1,181 @@
 <script lang="ts">
+  import { page } from '$app/state';
+  import { goto } from '$app/navigation';
+  import { tick } from 'svelte';
   import type { Library } from '../core/models';
-  import JellyfinProfile from './JellyfinProfile.svelte';
   import { href, libraryHref, type Location } from '../core/navigation';
-   let { location, libraries, expanded = $bindable(false), refresh }: { location: Location; libraries: Library[]; expanded: boolean; refresh: () => void } = $props();
-  const searchHref = $derived(href(location, { screen: 'search', query: '', types: undefined, title: undefined }));
+  import { defaultMethods } from '../core/search';
+  import Icon from './Icon.svelte';
+  import JellyfinProfile from './JellyfinProfile.svelte';
+
+  let { location, libraries, expanded = $bindable(false), refresh }: {
+    location: Location;
+    libraries: Library[];
+    expanded: boolean;
+    refresh: () => void;
+  } = $props();
+  const searchHref = $derived(href(location, { screen: 'search', query: '', source: 'all', methods: defaultMethods(), types: undefined, title: undefined }));
   const maintenance = $derived(location.screen === 'maintenance');
-  const searchLabel = $derived(maintenance ? 'Search titles' : 'Search');
+  const profile = $derived((page.state as { profile?: boolean }).profile);
+  let profileButton: HTMLButtonElement;
+  $effect(() => {
+    if (profile) return () => {
+      void tick().then(() => profileButton?.focus({ preventScroll: true }));
+    };
+  });
+  const destinations = $derived([
+    { name: 'home', label: 'Home', href: '/', current: location.screen === 'home' },
+    { name: 'search', label: maintenance ? 'Search titles' : 'Search', href: searchHref, current: location.screen === 'search' },
+    { name: 'libraries', label: 'Libraries', href: libraryHref({ id: 'all', title: '' }, location.sourceId), current: location.screen === 'browse' }
+  ] as const);
+  function openProfile() {
+    void goto(page.url.href, { shallow: true, state: { profile: true } });
+  }
 </script>
 
-<aside class:expanded aria-label="Sidebar">
-  <div class="rail-top"><button class="toggle" aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'} aria-expanded={expanded} aria-controls="sidebar-content" onclick={() => expanded = !expanded}>
-    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16M5.5 8h1M5.5 12h1" /></svg>
-  </button></div>
-  <div id="sidebar-content">
-    <nav aria-label="Main menu">
-      <a href="/" aria-label="Home" aria-current={location.screen === 'home' ? 'page' : undefined}><span class="icon" aria-hidden="true">⌂</span><span class="label">Home</span></a>
-      <a href={searchHref} aria-label={searchLabel} aria-current={location.screen === 'search' ? 'page' : undefined}><span class="icon" aria-hidden="true">⌕</span><span class="label">{searchLabel}</span></a>
-      <a href="/maintenance" aria-label="Maintenance" aria-current={location.screen === 'maintenance' ? 'page' : undefined}><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m4 20 8-8m-5-8 3 3-3 3-3-3a6 6 0 0 0 8 7l6 6a2 2 0 0 0 3-3l-6-6a6 6 0 0 0-8-7Z" /></svg></span><span class="label">Maintenance</span></a>
-      {#if expanded}<h2>Libraries</h2>{/if}
-      {#each libraries as library}
-        <a href={libraryHref(library, location.sourceId)} aria-label={library.title} aria-current={location.screen === 'browse' && location.library.id === library.id ? 'page' : undefined}><span class="icon" aria-hidden="true">▤</span><span class="label">{library.title}</span></a>
-      {/each}
-    </nav>
-    {#if expanded}
-      <JellyfinProfile onChanged={refresh} {maintenance} />
-      <div class="actions"><button onclick={refresh}>Refresh</button></div>
-    {/if}
+<aside class:expanded aria-label="Sidebar" data-rail>
+  <div class="brand">
+    <img src="/favicon.svg" width="40" height="40" alt="Screenroom" />
+    <strong aria-hidden="true">Screenroom</strong>
+    <button class="toggle icon-button" aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+      aria-expanded={expanded} aria-controls="sidebar-content" onclick={() => expanded = !expanded}>
+      <Icon name={expanded ? 'close' : 'sidebar'} />
+    </button>
   </div>
+  <nav aria-label="Main menu">
+    <div class="destinations" data-destinations>
+      {#each destinations as destination}
+        <a href={destination.href} aria-current={destination.current ? 'page' : undefined}>
+          <Icon name={destination.name} size={24} /><span>{destination.label}</span>
+        </a>
+      {/each}
+      <button bind:this={profileButton} class="profile" onclick={openProfile} aria-haspopup="dialog">
+        <Icon name="profile" size={24} /><span>Profile</span>
+      </button>
+    </div>
+    <div id="sidebar-content" hidden={!expanded}>
+      {#if libraries.length > 1}
+        <h2>My libraries</h2>
+        {#each libraries.filter(library => library.id !== 'all') as library (library.id)}
+          <a href={libraryHref(library, location.sourceId)} aria-label={library.title}
+            aria-current={location.screen === 'browse' && location.library.id === library.id ? 'page' : undefined}>
+            {library.title}
+          </a>
+        {/each}
+      {/if}
+      {#if !maintenance}<button onclick={refresh}><Icon name="refresh" />Refresh</button>{/if}
+    </div>
+    <a class="maintenance" href="/maintenance" aria-label="Maintenance" aria-current={maintenance ? 'page' : undefined} title="Maintenance">
+      <Icon name="maintenance" /><span>Maintenance</span>
+    </a>
+  </nav>
 </aside>
 
+<JellyfinProfile open={!!profile} onChanged={refresh} {maintenance} onClose={() => history.back()} />
+
 <style>
-  aside { position: sticky; top: 0; align-self: flex-start; height: 100svh; overflow-y: auto; width: 64px; min-width: 64px; background: var(--surface); border-right: 1px solid var(--border); padding: 16px 10px; }
-  aside.expanded { width: 264px; min-width: 264px; }
-  .rail-top { height: 48px; }
-  .toggle { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 8px; background: transparent; border-color: transparent; }
-  svg { width: 24px; height: 24px; stroke: currentColor; stroke-width: 1.5; }
-  nav { display: grid; gap: 6px; margin-top: 16px; }
-  nav a { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 10px; text-decoration: none; color: var(--muted); border-radius: 8px; font-size: 14px; }
-  nav a:hover, nav a[aria-current] { background: #ffffff0c; color: var(--text); }
-  .icon { width: 20px; flex: 0 0 20px; text-align: center; font-size: 18px; }
-  .label { display: none; }
-  .expanded .label { display: inline; }
-   h2 { color: var(--muted); font-size: 12px; font-weight: 500; }
-  h2 { margin: 20px 10px 6px; }
-  .actions { display: grid; gap: 8px; margin-top: 20px; }
-  @media (max-width: 600px) {
-    aside, aside.expanded { position: static; align-self: stretch; height: auto; overflow: visible; width: 100%; min-width: 0; border-right: 0; border-bottom: 1px solid var(--border); padding: 12px 16px; }
-    aside:not(.expanded) { display: flex; align-items: start; gap: 12px; }
-    .rail-top { height: 40px; flex: 0 0 40px; }
-    aside:not(.expanded) nav { display: flex; gap: 2px; margin: 0; }
-    aside:not(.expanded) nav a { padding: 8px; }
-    aside.expanded #sidebar-content { max-width: 480px; }
+  aside {
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    width: 6rem;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding: 1.5rem .625rem 1rem;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+  }
+  aside.expanded { width: 16.5rem; padding-inline: 1rem; }
+  .brand { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: .75rem; }
+  .brand img { border-radius: .75rem; flex: none; }
+  .brand strong { display: none; font-size: 1.125rem; letter-spacing: -.035em; }
+  .expanded .brand { flex-direction: row; gap: .5rem; }
+  .expanded .brand strong { display: block; margin-right: auto; }
+  nav { display: flex; flex-direction: column; flex: 1; gap: 1.25rem; margin-top: 1.5rem; }
+  .destinations { display: grid; gap: .5rem; }
+  nav a, aside button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .375rem;
+    min-height: 44px;
+    border: 0;
+    padding: .625rem .25rem;
+    color: var(--muted);
+    background: transparent;
+    line-height: 1.3;
+    text-decoration: none;
+    border-radius: .75rem;
+    font-size: .8125rem;
+    font-weight: 500;
+  }
+  .destinations > *, .maintenance { flex-direction: column; text-align: center; }
+  .maintenance { margin-top: auto; }
+  .maintenance span { display: none; }
+  nav a:hover, aside button:hover:enabled { background: var(--raised); color: var(--text); }
+  nav a[aria-current] { color: var(--accent); font-weight: 700; background: #ff795b15; }
+  #sidebar-content { border-top: 1px solid var(--border); padding-top: 1rem; }
+  #sidebar-content h2 { margin: .5rem .75rem; color: var(--muted); font-size: .8125rem; letter-spacing: 0; }
+  #sidebar-content a { color: var(--text); }
+  #sidebar-content button { width: 100%; margin-top: .75rem; }
+  .expanded nav a, .expanded nav button {
+    text-align: left;
+    justify-content: flex-start;
+    flex-direction: row;
+    gap: .875rem;
+    padding: .75rem;
+    font-size: .9375rem;
+  }
+  .expanded .maintenance span { display: block; }
+  @media (max-width: 44rem) {
+    aside, aside.expanded {
+      position: relative;
+      width: 100%;
+      height: auto;
+      padding: .5rem var(--gutter) 0;
+      background: transparent;
+      border: 0;
+      overflow: visible;
+    }
+    .brand, .expanded .brand { flex-direction: row; justify-content: start; gap: .5rem; padding-right: 3.25rem; }
+    .brand img { width: 32px; height: 32px; border-radius: .625rem; }
+    .brand strong, .expanded .brand strong { display: block; font-size: 1rem; margin-right: auto; }
+    nav { margin: 0; }
+    .maintenance, .expanded nav .maintenance {
+      position: absolute;
+      top: .5rem;
+      right: var(--gutter);
+      padding: .5rem;
+      width: 44px;
+      justify-content: center;
+    }
+    .expanded .maintenance span { display: none; }
+    #sidebar-content { margin-top: .5rem; padding: .5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; }
+    .destinations {
+      position: fixed;
+      z-index: 3;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      min-height: var(--bar);
+      padding: .375rem .5rem calc(.375rem + env(safe-area-inset-bottom));
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: .25rem;
+    }
+    aside nav .destinations > :is(a, button), aside.expanded nav .destinations > :is(a, button) {
+      flex-direction: column;
+      justify-content: center;
+      padding: .375rem .125rem;
+      gap: .25rem;
+      font-size: .75rem;
+      text-align: center;
+    }
+    .destinations > :focus-visible { outline-offset: -2px; }
   }
 </style>
