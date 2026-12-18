@@ -196,6 +196,7 @@ fn artwork(item: &Item) -> gtk::Overlay {
 
 pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
     let overlay = artwork(item);
+    overlay.set_vexpand(false);
     let column = crate::home::column(4);
     column.set_width_request(158);
     column.set_height_request(126);
