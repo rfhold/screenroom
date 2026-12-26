@@ -1163,6 +1163,8 @@ pub struct Player {
     first_frame: Rc<Cell<bool>>,
     paused: Cell<bool>,
     seeking: Cell<bool>,
+    /// A jump asked for while another step was still under way.
+    jump: Cell<Option<f64>>,
     preroll: Cell<bool>,
     initial_seek: Cell<bool>,
     fallback_used: Cell<bool>,
@@ -1545,6 +1547,7 @@ impl Player {
             first_frame,
             paused: Cell::new(false),
             seeking: Cell::new(false),
+            jump: Cell::new(None),
             preroll: Cell::new(false),
             initial_seek: Cell::new(false),
             fallback_used: Cell::new(false),
@@ -2013,6 +2016,9 @@ impl Player {
             let Some(p) = weak.upgrade() else {
                 return gtk::glib::ControlFlow::Break;
             };
+            if let Some(target) = p.jump.get() {
+                p.seek_to(target);
+            }
             if p.closed.get() {
                 return gtk::glib::ControlFlow::Break;
             }
@@ -2214,7 +2220,12 @@ impl Player {
     }
 
     pub fn playing(&self) -> bool {
-        self.started.get() && !self.preroll.get() && !self.denied.get() && !self.buffering.get()
+        self.started.get()
+            && !self.preroll.get()
+            && !self.denied.get()
+            && !self.buffering.get()
+            && !self.seeking.get()
+            && self.jump.get().is_none()
     }
 
     /// The message on screen when playback cannot go on.
@@ -2225,13 +2236,15 @@ impl Player {
 
     fn seek_relative(&self, forward: bool) {
         let timeline = self.timeline.borrow();
+        let from = self
+            .jump
+            .get()
+            .map_or(timeline.position, |target| target as u64);
         let target = if forward {
-            timeline
-                .position
-                .saturating_add(30_000)
+            from.saturating_add(30_000)
                 .min(timeline.duration.unwrap_or(u64::MAX))
         } else {
-            timeline.position.saturating_sub(30_000)
+            from.saturating_sub(30_000)
         };
         drop(timeline);
         self.seek_to(target as f64);
@@ -2427,7 +2440,17 @@ impl Player {
             gst::MessageView::Error(error) => {
                 self.media_error_with(classify_media_error(&error.error()))
             }
-            gst::MessageView::Eos(_) => self.close("ended"),
+            gst::MessageView::Eos(_) => {
+                self.observe();
+                let timeline = self.timeline.borrow();
+                let early = crate::playback_state::ends_early(timeline.position, timeline.duration);
+                drop(timeline);
+                if early {
+                    self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                } else {
+                    self.close("ended");
+                }
+            }
             gst::MessageView::Buffering(progress) => {
                 let waiting = crate::media::waits(
                     self.buffering.get() || self.preroll.get() || self.seeking.get(),
@@ -2510,7 +2533,12 @@ impl Player {
                 .duration()
                 .and_then(|d| crate::playback_state::logical_position(d, timeline.offset))
         });
-        let elapsed = clock(timeline.position);
+        // A jump that has not started yet already shows where it leads.
+        let shown = self
+            .jump
+            .get()
+            .map_or(timeline.position, |target| target as u64);
+        let elapsed = clock(shown);
         self.elapsed.set_text(&elapsed);
         self.time.set_text(&duration.map(clock).unwrap_or_default());
         let spoken = match duration {
@@ -2525,10 +2553,9 @@ impl Player {
             0.0,
             duration.unwrap_or(timeline.position.max(timeline.offset + 1)) as f64,
         );
-        self.seek.set_value(timeline.position as f64);
-        self.seek.set_sensitive(
-            !self.denied.get() && !self.busy.get() && !self.preroll.get() && duration.is_some(),
-        );
+        self.seek.set_value(shown as f64);
+        self.seek
+            .set_sensitive(!self.denied.get() && !self.preroll.get() && duration.is_some());
         drop(timeline);
         self.refresh_numbers();
         if self.preroll.get() && !self.busy.get() && self.direct_play() {
@@ -2557,15 +2584,14 @@ impl Player {
     }
 
     pub fn seek_to(&self, value: f64) {
-        if self.denied.get()
-            || self.busy.get()
-            || self.preroll.get()
-            || self.seeking.get()
-            || !value.is_finite()
-            || value < 0.0
-        {
+        if self.denied.get() || !value.is_finite() || value < 0.0 {
             return;
         }
+        if self.busy.get() || self.preroll.get() || self.seeking.get() {
+            self.jump.set(Some(value));
+            return;
+        }
+        self.jump.set(None);
         let timeline = self.timeline.borrow();
         let logical = value.round() as u64;
         let action = timeline.seek(logical);

@@ -164,10 +164,7 @@ pub fn capabilities() -> core::PlaybackClientCapabilities {
             if has("matroskademux") {
                 containers.extend(["mkv".into(), "webm".into()]);
             }
-            let hls = (has("hlsdemux") || has("hlsdemux2"))
-                && has("tsdemux")
-                && has("h264parse")
-                && has("aacparse");
+            let hls = has("hlsdemux2") && has("tsdemux") && has("h264parse") && has("aacparse");
             core::PlaybackClientCapabilities {
                 mp4: has("qtdemux"),
                 h264: video.iter().any(|support| support.codec == "h264"),
@@ -191,6 +188,35 @@ struct Shared {
     decoder: Option<gst::Element>,
     /// Frames each element says it skipped to keep up.
     skipped: HashMap<String, u64>,
+    /// The kind and id of every stream in the media, its separate subtitles included.
+    streams: Vec<(gst::StreamType, String)>,
+    /// The streams last asked for.
+    asked: Vec<String>,
+    audio: usize,
+    subtitles: bool,
+}
+
+/// The first picture, one sound track, and only subtitles that were added to the media:
+/// left alone, GStreamer prefers the ones inside it.
+fn wanted(streams: &[(gst::StreamType, String)], audio: usize, subtitles: bool) -> Vec<String> {
+    let of = |kind| {
+        streams
+            .iter()
+            .filter(move |(found, _)| found.contains(kind))
+            .map(|(_, id)| id)
+    };
+    let source = |id: &str| id.split('/').next().unwrap_or_default().to_owned();
+    let own: Vec<_> = of(gst::StreamType::VIDEO)
+        .chain(of(gst::StreamType::AUDIO))
+        .map(|id| source(id))
+        .collect();
+    let text = of(gst::StreamType::TEXT).find(|id| subtitles && !own.contains(&source(id)));
+    of(gst::StreamType::VIDEO)
+        .take(1)
+        .chain(of(gst::StreamType::AUDIO).nth(audio))
+        .chain(text)
+        .cloned()
+        .collect()
 }
 
 /// Text and the stream time it ends at, in milliseconds.
@@ -258,8 +284,8 @@ impl Media {
         let make = |name: &'static str| gst::ElementFactory::make(name).build().map_err(|_| name);
         let sink = make("gtk4paintablesink")?;
         let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
-        let pipeline = make("playbin")?;
-        let bin = pipeline.downcast_ref::<gst::Bin>().ok_or("playbin")?;
+        let pipeline = make("playbin3")?;
+        let bin = pipeline.downcast_ref::<gst::Bin>().ok_or("playbin3")?;
         let shared = Arc::new(Mutex::new(Shared::default()));
         let elements = Arc::clone(&shared);
         bin.connect_deep_element_added(move |_, _, element| {
@@ -269,6 +295,8 @@ impl Media {
             if factory.name() == "souphttpsrc" {
                 element.set_property("automatic-redirect", false);
                 element.set_property("proxy", "");
+                // Longer than the gateway waits for a slow conversion.
+                element.set_property("timeout", 40_u32);
                 element.set_property("user-agent", "Screenroom Linux");
             }
             let klass = factory.metadata("klass").unwrap_or_default();
@@ -362,6 +390,10 @@ impl Media {
             let mut shared = self.shared.lock().unwrap();
             shared.decoder = None;
             shared.skipped.clear();
+            shared.streams.clear();
+            shared.asked.clear();
+            shared.audio = 0;
+            shared.subtitles = subtitles.is_some();
         }
         self.pipeline.set_property("uri", uri);
         // native-video keeps playbin from inserting converters that copy to system memory.
@@ -440,17 +472,47 @@ impl Media {
     }
 
     pub fn audio_streams(&self) -> usize {
-        self.pipeline.property::<i32>("n-audio").max(0) as usize
+        let shared = self.shared.lock().unwrap();
+        let streams = shared.streams.iter();
+        streams
+            .filter(|(kind, _)| kind.contains(gst::StreamType::AUDIO))
+            .count()
     }
 
     pub fn select_audio(&self, index: usize) {
-        if self.pipeline.property::<i32>("current-audio") != index as i32 {
-            self.pipeline.set_property("current-audio", index as i32);
-        }
+        self.shared.lock().unwrap().audio = index;
+        self.select();
     }
 
-    /// Remembers what elements report about frames skipped to keep up.
+    fn select(&self) {
+        let mut shared = self.shared.lock().unwrap();
+        let ids = wanted(&shared.streams, shared.audio, shared.subtitles);
+        if ids.is_empty() || ids == shared.asked {
+            return;
+        }
+        shared.asked = ids.clone();
+        drop(shared);
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        self.pipeline
+            .send_event(gst::event::SelectStreams::new(ids.iter().copied()));
+    }
+
+    /// Follows the streams on offer, and what elements report about frames skipped to keep up.
     pub fn note(&self, message: &gst::MessageRef) {
+        if let gst::MessageView::StreamCollection(found) = message.view()
+            && message
+                .src()
+                .and_then(|source| source.downcast_ref::<gst::Element>())
+                .and_then(|source| source.factory())
+                .is_some_and(|factory| factory.name() == "decodebin3")
+        {
+            self.shared.lock().unwrap().streams = found
+                .stream_collection()
+                .iter()
+                .filter_map(|stream| Some((stream.stream_type(), stream.stream_id()?.into())))
+                .collect();
+            self.select();
+        }
         if let gst::MessageView::Qos(qos) = message.view()
             && let (_, gst::GenericFormattedValue::Buffers(Some(dropped))) = qos.stats()
             && let Some(source) = message.src()
@@ -588,6 +650,21 @@ mod tests {
             numbers.line(),
             "HEVC 3840 × 2160 10-bit · vah265dec (hardware) · 3 dropped"
         );
+    }
+
+    #[test]
+    fn chosen_subtitles_win_over_those_inside_the_media() {
+        let streams = [
+            (gst::StreamType::VIDEO, "film/1".to_owned()),
+            (gst::StreamType::AUDIO, "film/2".into()),
+            (gst::StreamType::AUDIO, "film/3".into()),
+            (gst::StreamType::TEXT, "film/4".into()),
+            (gst::StreamType::TEXT, "added".into()),
+        ];
+        assert_eq!(wanted(&streams, 1, true), ["film/1", "film/3", "added"]);
+        assert_eq!(wanted(&streams, 0, false), ["film/1", "film/2"]);
+        assert_eq!(wanted(&streams[..4], 0, true), ["film/1", "film/2"]);
+        assert!(wanted(&[], 0, true).is_empty());
     }
 
     #[test]

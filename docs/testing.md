@@ -136,7 +136,7 @@ APK/instrumentation compilation does not execute device tests.
 Apple SDK builds do not execute simulator or device playback.
 
 Linux native checks require GTK4, libadwaita, Pango, GdkPixbuf, GStreamer development libraries, and runtime plugins.
-Required media components include `playbin`, `gtk4paintablesink`, HTTP, MP4 demux, H.264/AAC decoders, and applicable HLS/subtitle plugins.
+Required media components include `playbin3`, `gtk4paintablesink`, HTTP, MP4 demux, H.264/AAC decoders, and applicable HLS (`hlsdemux2`) and subtitle plugins.
 The [Linux playback guide](../apps/linux/README.md#native-playback) defines capability detection and runtime error behavior.
 The [Linux prerequisite guide](../apps/linux/README.md#native-run) names the Debian packages for these factories.
 The [compositor Dockerfile](../apps/linux/tests/e2e/Dockerfile) installs GTK4 sink, libav, bad, X/text-overlay, and inspection-tool packages.

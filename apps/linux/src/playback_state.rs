@@ -148,6 +148,11 @@ impl Timeline {
     }
 }
 
+/// Whether a stream stopped well before the end, as it does when the server falls behind.
+pub fn ends_early(position: u64, duration: Option<u64>) -> bool {
+    duration.is_some_and(|duration| position.saturating_add(30_000) < duration)
+}
+
 #[derive(Default)]
 pub struct Reports {
     started: bool,
@@ -177,6 +182,13 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_stream_that_stops_far_from_the_end_is_early() {
+        assert!(ends_early(3_600_000, Some(9_000_000)));
+        assert!(!ends_early(8_990_000, Some(9_000_000)));
+        assert!(!ends_early(5_000, None));
+    }
+
     #[test]
     fn pre_origin_seek_updates_gateway_at_exact_target_and_installs_new_timeline() {
         use screenroom_client_core::{PlaybackSession, PlaybackTransport};

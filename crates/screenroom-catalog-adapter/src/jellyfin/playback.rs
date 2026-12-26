@@ -287,7 +287,8 @@ impl Default for PlaybackTimeouts {
     fn default() -> Self {
         Self {
             control: Duration::from_secs(10),
-            headers: Duration::from_secs(10),
+            // A server that converts slowly answers only once the segment exists.
+            headers: Duration::from_secs(30),
             idle: Duration::from_secs(10),
         }
     }
@@ -311,15 +312,19 @@ impl std::fmt::Debug for PlaybackAdapter {
 }
 impl LiveJellyfin {
     /// No provider IO. Bound to one durable intent; no default bypass guard.
-    /// Each deadline is 1ms..=10s, independent of the unchanged metadata client's deadline.
+    /// Deadlines start at 1ms and end at 10s, or 30s for media headers, independent of the unchanged metadata client's deadline.
     pub fn playback_adapter_fenced(
         &self,
         intent: AuthorizationIntent,
         timeouts: PlaybackTimeouts,
         guard: Arc<dyn DispatchGuard>,
     ) -> Result<PlaybackAdapter> {
-        for timeout in [timeouts.control, timeouts.headers, timeouts.idle] {
-            if !(Duration::from_millis(1)..=Duration::from_secs(10)).contains(&timeout) {
+        for (timeout, limit) in [
+            (timeouts.control, 10),
+            (timeouts.headers, 30),
+            (timeouts.idle, 10),
+        ] {
+            if !(Duration::from_millis(1)..=Duration::from_secs(limit)).contains(&timeout) {
                 return Err(fail(Failure::InvalidInput));
             }
         }

@@ -331,7 +331,7 @@ async fn playback_deadlines_are_explicit_and_do_not_inherit_metadata_timeout() {
         .unwrap();
     assert_eq!(defaults.admin.config.timeout_ms, 3000);
     assert_eq!(defaults.control_timeout, Duration::from_secs(10));
-    assert_eq!(defaults.header_timeout, Duration::from_secs(10));
+    assert_eq!(defaults.header_timeout, Duration::from_secs(30));
     assert_eq!(defaults.idle_timeout, Duration::from_secs(10));
     let explicit = PlaybackTimeouts {
         control: Duration::from_millis(450),
