@@ -46,6 +46,15 @@ pub(crate) const ELIGIBLE: &str = "WITH eligible AS (
  AND (cardinality($4::text[])=0 OR i.kind=ANY($4))
 ) ";
 
+/// `ELIGIBLE` for lookups that know which rows they need, so one title or image does not
+/// cost a pass over the whole library. `only` must keep every source of an item, or
+/// `precedence` changes meaning.
+pub(crate) fn eligible_only(only: &str) -> String {
+    let state = " WHERE si.state='enabled' AND s.state='enabled'\n";
+    debug_assert!(ELIGIBLE.contains(state));
+    ELIGIBLE.replacen(state, &format!("{state} AND {only}\n"), 1)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct CatalogItem {
     pub source_item_id: Uuid,
@@ -334,7 +343,8 @@ impl CatalogRepository {
     pub async fn get(&self, scope: &Scope, public_id: &str) -> Result<Option<CatalogItem>> {
         scope.validate()?;
         let sql = format!(
-            "{ELIGIBLE} SELECT {ITEM_COLUMNS} FROM eligible WHERE precedence=1 AND public_id=$5"
+            "{} SELECT {ITEM_COLUMNS} FROM eligible WHERE precedence=1 AND public_id=$5",
+            eligible_only("i.public_id=$5")
         );
         Ok(sqlx::query_as(&sql)
             .bind(&scope.source_keys)

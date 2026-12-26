@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    catalog::{ELIGIBLE, Scope},
+    catalog::{ELIGIBLE, Scope, eligible_only},
     ingest::{Claim, Followup, JobKind, enqueue, finish, guard},
     storage::{ObjectLocation, VerifiedObject},
 };
@@ -421,7 +421,8 @@ impl MediaRepository {
             return Err(Error::Invalid("artwork variant"));
         }
         let sql = format!(
-            "{ELIGIBLE} SELECT o.bucket,o.object_key,o.sha256,o.mime,o.byte_length,o.width,o.height FROM media.artwork a JOIN catalog.sources s ON s.id=a.source_id JOIN media.variants v ON v.artwork_id=a.id JOIN media.artwork_generations g ON g.artwork_id=v.artwork_id AND g.revision=v.revision AND g.state='published' JOIN media.objects o ON o.id=v.object_id WHERE a.id=$5 AND v.revision=$6 AND v.variant=$7 AND a.state='enabled' AND s.state='enabled' AND o.state='ready' AND (cardinality($1::text[])=0 OR s.source_key=ANY($1)) AND (cardinality($3::text[])=0 OR s.provider=ANY($3)) AND {FULL_GENERATION_READY} AND {ARTWORK_AVAILABLE}"
+            "{} SELECT o.bucket,o.object_key,o.sha256,o.mime,o.byte_length,o.width,o.height FROM media.artwork a JOIN catalog.sources s ON s.id=a.source_id JOIN media.variants v ON v.artwork_id=a.id JOIN media.artwork_generations g ON g.artwork_id=v.artwork_id AND g.revision=v.revision AND g.state='published' JOIN media.objects o ON o.id=v.object_id WHERE a.id=$5 AND v.revision=$6 AND v.variant=$7 AND a.state='enabled' AND s.state='enabled' AND o.state='ready' AND (cardinality($1::text[])=0 OR s.source_key=ANY($1)) AND (cardinality($3::text[])=0 OR s.provider=ANY($3)) AND {FULL_GENERATION_READY} AND {ARTWORK_AVAILABLE}",
+            eligible_only(ARTWORK_TITLES)
         );
         let mut connection = self
             .pool
@@ -500,7 +501,8 @@ impl MediaRepository {
         }
         // Image kind takes precedence over legacy associations marked uniformly primary.
         let sql = format!(
-            "{ELIGIBLE} SELECT DISTINCT ON (ia.source_item_id) ia.source_item_id AS target_id,a.id,a.source_id,a.source_artwork_id,a.kind,a.rights,a.revision FROM eligible e JOIN media.item_artwork ia ON ia.source_item_id=e.id JOIN media.artwork a ON a.id=ia.artwork_id JOIN catalog.sources s ON s.id=a.source_id JOIN media.artwork_generations g ON g.artwork_id=a.id AND g.revision=a.revision AND g.state='published' WHERE ia.source_item_id=ANY($5) AND a.state='enabled' AND s.state='enabled' AND {FULL_GENERATION_READY} ORDER BY ia.source_item_id,CASE a.kind WHEN 'poster' THEN 0 WHEN 'thumbnail' THEN 1 WHEN 'backdrop' THEN 2 WHEN 'logo' THEN 4 ELSE 3 END,CASE ia.role WHEN 'primary' THEN 0 WHEN 'poster' THEN 1 WHEN 'thumbnail' THEN 2 ELSE 3 END,ia.ordinal,ia.role,a.source_artwork_id,a.id"
+            "{} SELECT DISTINCT ON (ia.source_item_id) ia.source_item_id AS target_id,a.id,a.source_id,a.source_artwork_id,a.kind,a.rights,a.revision FROM eligible e JOIN media.item_artwork ia ON ia.source_item_id=e.id JOIN media.artwork a ON a.id=ia.artwork_id JOIN catalog.sources s ON s.id=a.source_id JOIN media.artwork_generations g ON g.artwork_id=a.id AND g.revision=a.revision AND g.state='published' WHERE ia.source_item_id=ANY($5) AND a.state='enabled' AND s.state='enabled' AND {FULL_GENERATION_READY} ORDER BY ia.source_item_id,CASE a.kind WHEN 'poster' THEN 0 WHEN 'thumbnail' THEN 1 WHEN 'backdrop' THEN 2 WHEN 'logo' THEN 4 ELSE 3 END,CASE ia.role WHEN 'primary' THEN 0 WHEN 'poster' THEN 1 WHEN 'thumbnail' THEN 2 ELSE 3 END,ia.ordinal,ia.role,a.source_artwork_id,a.id",
+            eligible_only("si.id=ANY($5)")
         );
         let rows: Vec<TargetedArtwork> = sqlx::query_as(&sql)
             .bind(&scope.source_keys)
@@ -624,6 +626,8 @@ impl MediaRepository {
     }
 }
 
+/// Titles that use artwork `$5`, directly or through a credited person.
+const ARTWORK_TITLES: &str = "si.id IN (SELECT ia.source_item_id FROM media.item_artwork ia WHERE ia.artwork_id=$5 UNION ALL SELECT c.source_item_id FROM media.person_artwork pa JOIN catalog.credits c ON c.person_id=pa.person_id WHERE pa.artwork_id=$5)";
 // Unattached source branding is distinct from artwork with item/person associations.
 const ARTWORK_AVAILABLE: &str = "((NOT EXISTS(SELECT FROM media.item_artwork ia WHERE ia.artwork_id=a.id) AND NOT EXISTS(SELECT FROM media.person_artwork pa WHERE pa.artwork_id=a.id)) OR EXISTS(SELECT FROM media.item_artwork ia JOIN eligible e ON e.id=ia.source_item_id WHERE ia.artwork_id=a.id) OR EXISTS(SELECT FROM media.person_artwork pa JOIN catalog.credits c ON c.person_id=pa.person_id JOIN eligible e ON e.id=c.source_item_id WHERE pa.artwork_id=a.id))";
 pub(crate) const FULL_GENERATION_READY: &str = r#"
