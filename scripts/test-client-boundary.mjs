@@ -143,7 +143,7 @@ test('separate operator capability has typed native/WASM parity without private 
   assert.match(native, /OperatorServiceClient::new\(transport\)/);
   assert.match(native, /\.redirect\(Redirect::Error\)/);
   assert.doesNotMatch(wasm, /\bfetch\b/);
-  for (const source of [models, ts]) assert.doesNotMatch(source, /\bOperator(?:Selection|WorkBudget|Configuration|ConfigureRequest|PreviewRequest|Preview|Status|Policy|PolicyPage)\b|\btrigger\s*:/);
+  for (const source of [models, ts]) assert.doesNotMatch(source, /\bOperator(?:Selection|WorkBudget|Configuration|ConfigureRequest|PreviewRequest|Preview|Status|Policy|PolicyPage)\b/);
   for (const name of ['OperatorDiscoverConnectionRequest', 'OperatorSaveConnectionRequest']) {
     const prefix = models.slice(0, models.indexOf(`pub struct ${name} `));
     assert.equal([...prefix.matchAll(/#\[derive\(([^)]*)\)\]/g)].at(-1)?.[1], 'Clone, Deserialize');

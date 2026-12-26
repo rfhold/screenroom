@@ -201,7 +201,7 @@ The acceptance boundary includes:
 - A healthy zero-source catalog before connection setup.
 - Authenticated discovery without persistence or queue work.
 - Fresh save-time server/profile/library checks with the exact key.
-- Save alone without jobs; explicit Save and Refresh with atomic initial run admission.
+- Save with atomic admission of the first sync.
 - Dynamic user/worker access without manual provider JSON or restart.
 - Complete metadata/artwork outcomes through the shared queue, including safe partial failures and terminal redrive.
 - Ordinary client reads and private artwork transport without key/locator disclosure.
