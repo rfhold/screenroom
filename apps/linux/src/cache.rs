@@ -3,7 +3,7 @@ use std::{borrow::Borrow, collections::HashMap, hash::Hash};
 pub const PIXEL_ENTRIES: usize = 256;
 pub const PIXEL_BYTES: usize = 96 * 1024 * 1024;
 pub const TEXTURE_ENTRIES: usize = 512;
-pub const TEXTURE_BYTES: usize = 32 * 1024 * 1024;
+pub const TEXTURE_BYTES: usize = 96 * 1024 * 1024;
 
 pub struct LiveIndex<K, W>(HashMap<K, W>);
 impl<K, W> Default for LiveIndex<K, W> {

@@ -91,6 +91,7 @@ pub fn transport_update(
     position: u64,
     choices: Option<screenroom_client_core::PlaybackTrackChoices>,
     fallback: bool,
+    quality: Option<screenroom_client_core::PlaybackQuality>,
 ) -> screenroom_client_core::UpdatePlaybackSessionRequest {
     screenroom_client_core::UpdatePlaybackSessionRequest {
         session_id: session.session_id.clone(),
@@ -100,6 +101,7 @@ pub fn transport_update(
         position_ms: position.to_string(),
         track_choices: choices,
         compatible_transcode_fallback: fallback.then_some(true),
+        quality,
     }
 }
 
@@ -186,7 +188,14 @@ mod tests {
             transport_revision: 3,
             ..Default::default()
         };
-        let request = transport_update(&current, "exact-seek-request".into(), target, None, false);
+        let request = transport_update(
+            &current,
+            "exact-seek-request".into(),
+            target,
+            None,
+            false,
+            None,
+        );
         assert_eq!(request.position_ms, "30000");
         assert_eq!(request.expected_transport_revision, 3);
         assert_eq!(request.track_choices, None);

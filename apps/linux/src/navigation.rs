@@ -80,6 +80,73 @@ fn reveal(widget: &Widget) {
     }
 }
 
+thread_local! {
+    static GLIDES: std::cell::RefCell<Vec<(gtk::glib::WeakRef<gtk::Adjustment>, adw::TimedAnimation)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Where a running glide ends, or the current offset.
+fn destination(adjustment: &gtk::Adjustment) -> f64 {
+    GLIDES.with_borrow(|glides| {
+        glides
+            .iter()
+            .find(|(held, animation)| {
+                held.upgrade().as_ref() == Some(adjustment)
+                    && animation.state() == adw::AnimationState::Playing
+            })
+            .map_or(adjustment.value(), |(_, animation)| animation.value_to())
+    })
+}
+
+pub(super) fn stop_glides() {
+    let glides = GLIDES.take();
+    for (_, animation) in glides {
+        animation.pause();
+    }
+}
+
+/// Scrolls in a short glide; the toolkit's reduced-motion setting makes it a jump.
+fn glide(adjustment: &gtk::Adjustment, offset: f64) {
+    let last = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+    let offset = offset.clamp(adjustment.lower(), last);
+    if (destination(adjustment) - offset).abs() < 1. {
+        return;
+    }
+    let previous = GLIDES.with_borrow_mut(|glides| {
+        let mut previous = None;
+        glides.retain(|(held, animation)| {
+            let same = held.upgrade().as_ref() == Some(adjustment);
+            if same {
+                previous = Some(animation.clone());
+            }
+            !same && animation.state() == adw::AnimationState::Playing
+        });
+        previous
+    });
+    if let Some(previous) = previous {
+        previous.pause();
+    }
+    let Some(widget) = GLIDE_CLOCK.with_borrow(gtk::glib::WeakRef::upgrade) else {
+        adjustment.set_value(offset);
+        return;
+    };
+    let held = adjustment.downgrade();
+    let target = adw::CallbackAnimationTarget::new(move |value| {
+        if let Some(adjustment) = held.upgrade() {
+            adjustment.set_value(value);
+        }
+    });
+    let animation = adw::TimedAnimation::new(&widget, adjustment.value(), offset, 180, target);
+    animation.set_easing(adw::Easing::EaseOutCubic);
+    GLIDES.with_borrow_mut(|glides| glides.push((adjustment.downgrade(), animation.clone())));
+    animation.play();
+}
+
+thread_local! {
+    /// The page whose frame clock drives glides.
+    static GLIDE_CLOCK: std::cell::RefCell<gtk::glib::WeakRef<Widget>> = std::cell::RefCell::default();
+}
+
 fn scroll_to(widget: &Widget, viewports: Vec<gtk::Viewport>) {
     for viewport in viewports {
         if let Some(child) = viewport.child()
@@ -98,14 +165,21 @@ fn scroll_to(widget: &Widget, viewports: Vec<gtk::Viewport>) {
                 ),
             ] {
                 if let Some(adj) = adjustment {
+                    let vertical = Some(&adj) == viewport.vadjustment().as_ref();
+                    // Room for the row title above and the edge of the next card.
+                    let (before, after) = if vertical { (64., 24.) } else { (56., 56.) };
+                    let shown = destination(&adj);
                     let start = f64::from(start);
                     let end = start + f64::from(size);
-                    let offset = if start < adj.value() + 8. {
-                        start - 8.
+                    let mut offset = if start < shown + before {
+                        start - before
                     } else {
-                        (end + 8. - adj.page_size()).max(adj.value())
+                        (end + after - adj.page_size()).max(shown)
                     };
-                    adj.set_value(offset);
+                    if vertical && offset < 72. && end + after < adj.page_size() {
+                        offset = 0.;
+                    }
+                    glide(&adj, offset);
                 }
             }
         }
@@ -243,6 +317,15 @@ impl App {
     }
 
     pub(super) fn bind_navigation(self: &Rc<Self>, root: &gtk::Box) {
+        GLIDE_CLOCK.set(root.upcast_ref::<Widget>().downgrade());
+        // A wheel or touchpad always wins over a glide still under way.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        wheel.connect_scroll(|_, _, _| {
+            stop_glides();
+            Propagation::Proceed
+        });
+        root.add_controller(wheel);
         for adjustment in [self.page.hadjustment(), self.page.vadjustment()] {
             let weak = root.downgrade();
             adjustment.connect_page_size_notify(move |_| {
@@ -352,19 +435,27 @@ impl App {
                     menu.popup();
                 } else if let Some(button) = widget.downcast_ref::<gtk::Button>() {
                     button.emit_clicked();
+                    // Choosing a page by key gives it the whole screen again.
+                    if rail
+                        && widget.widget_name().starts_with("destination-")
+                        && app.state.borrow().expanded
+                        && !app.profile.borrow().changing()
+                    {
+                        app.state.borrow_mut().expanded = false;
+                        app.render_sidebar();
+                    }
                 } else if !widget.activate() {
                     return Propagation::Proceed;
                 }
                 return Propagation::Stop;
             }
-            if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
-                if matches!(key, Key::Left | Key::Right)
-                    && (entry.selection_bounds().is_some()
-                        || (key == Key::Left && entry.position() > 0)
-                        || (key == Key::Right && entry.position() < i32::from(entry.text_length())))
-                {
-                    return Propagation::Proceed;
-                }
+            if let Some(entry) = widget.downcast_ref::<gtk::Entry>()
+                && matches!(key, Key::Left | Key::Right)
+                && (entry.selection_bounds().is_some()
+                    || (key == Key::Left && entry.position() > 0)
+                    || (key == Key::Right && entry.position() < i32::from(entry.text_length())))
+            {
+                return Propagation::Proceed;
             }
             if rail && key == Key::Right {
                 if let Some(target) = return_target
@@ -387,7 +478,7 @@ impl App {
                 } else if matches!(key, Key::Up | Key::Down) {
                     let adj = region.vadjustment();
                     let sign = if key == Key::Up { -1. } else { 1. };
-                    adj.set_value(adj.value() + sign * adj.page_size() * 0.7);
+                    glide(&adj, destination(&adj) + sign * adj.page_size() * 0.7);
                 }
             }
             Propagation::Stop

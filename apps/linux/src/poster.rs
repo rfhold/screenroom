@@ -71,6 +71,74 @@ pub fn nearby(page: &gtk::ScrolledWindow) -> Vec<String> {
     visible
 }
 
+/// Pixels per logical unit on the sharpest connected screen.
+fn density() -> f64 {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return 1.;
+    };
+    display
+        .monitors()
+        .iter::<gtk::gdk::Monitor>()
+        .flatten()
+        .map(|monitor| monitor.scale())
+        .fold(1., f64::max)
+}
+/// The GPU samples cleanly down to about half size; only smaller pictures are resized here.
+fn texture(
+    pixels: crate::assets::Pixels,
+    scale: f64,
+    shape: Option<(i32, i32)>,
+) -> gtk::gdk::Texture {
+    let (width, height) = (pixels.width, pixels.height);
+    if scale < 0.55 {
+        let source = gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
+            pixels.data,
+            gtk::gdk_pixbuf::Colorspace::Rgb,
+            true,
+            8,
+            width,
+            height,
+            width * 4,
+        );
+        let size = |length: i32| ((f64::from(length) * scale).ceil() as i32).max(1);
+        let scaled = source
+            .scale_simple(
+                size(width),
+                size(height),
+                gtk::gdk_pixbuf::InterpType::Bilinear,
+            )
+            .expect("scaled artwork");
+        let (wide, tall) = shape.map_or((scaled.width(), scaled.height()), |(across, down)| {
+            (across.min(scaled.width()), down.min(scaled.height()))
+        });
+        let cropped = scaled.new_subpixbuf(
+            (scaled.width() - wide) / 2,
+            (scaled.height() - tall) / 2,
+            wide,
+            tall,
+        );
+        return gtk::gdk::Texture::for_pixbuf(&cropped);
+    }
+    // Every picture gets its frame's shape by leaving out rows and column ends.
+    let (wide, tall) = shape.map_or((width, height), |(across, down)| {
+        let size =
+            |length: i32, whole: i32| ((f64::from(length) / scale).round() as i32).clamp(1, whole);
+        (size(across, width), size(down, height))
+    });
+    let stride = width as usize * 4;
+    let start = (height - tall) as usize / 2 * stride + (width - wide) as usize / 2 * 4;
+    let end = start + (tall as usize - 1) * stride + wide as usize * 4;
+    let bytes = gtk::glib::Bytes::from_owned(pixels.data);
+    gtk::gdk::MemoryTexture::new(
+        wide,
+        tall,
+        gtk::gdk::MemoryFormat::R8g8b8a8,
+        &gtk::glib::Bytes::from_bytes(&bytes, start..end),
+        stride,
+    )
+    .upcast()
+}
+
 pub fn picture(file: &str, title: &str, width: i32, height: i32) -> gtk::Picture {
     fitted_picture(file, title, width, height, false)
 }
@@ -81,7 +149,13 @@ pub fn fitted_picture(
     height: i32,
     contain: bool,
 ) -> gtk::Picture {
-    let key = (file.to_owned(), width, height, contain);
+    // Logical sizes are up to three times smaller than what the screen shows.
+    let density = density();
+    let (across, down) = (
+        (f64::from(width) * density).ceil() as i32,
+        (f64::from(height) * density).ceil() as i32,
+    );
+    let key = (file.to_owned(), across, down, contain);
     if let Some(texture) = TEXTURES.with(|c| c.borrow_mut().get(&key).cloned()) {
         return picture_for_texture(&texture, title, width, height, contain);
     }
@@ -91,15 +165,7 @@ pub fn fitted_picture(
         return picture_for_texture(&texture, title, width, height, contain);
     }
     let source = if let Some(pixels) = crate::assets::pixels(file) {
-        gtk::gdk_pixbuf::Pixbuf::from_mut_slice(
-            pixels.data,
-            gtk::gdk_pixbuf::Colorspace::Rgb,
-            true,
-            8,
-            pixels.width,
-            pixels.height,
-            pixels.width * 4,
-        )
+        pixels
     } else {
         let picture = gtk::Picture::new();
         picture.set_size_request(width, height);
@@ -117,32 +183,17 @@ pub fn fitted_picture(
         });
         return picture;
     };
+    let ratios = (
+        f64::from(across) / f64::from(source.width),
+        f64::from(down) / f64::from(source.height),
+    );
     let scale = if contain {
-        (width as f64 / source.width() as f64).min(height as f64 / source.height() as f64)
+        ratios.0.min(ratios.1)
     } else {
-        (width as f64 / source.width() as f64).max(height as f64 / source.height() as f64)
+        ratios.0.max(ratios.1)
     };
-    let scaled = source
-        .scale_simple(
-            (source.width() as f64 * scale).ceil() as i32,
-            (source.height() as f64 * scale).ceil() as i32,
-            gtk::gdk_pixbuf::InterpType::Bilinear,
-        )
-        .expect("scaled artwork");
-    let pixels = if contain {
-        scaled
-    } else {
-        scaled
-            .new_subpixbuf(
-                (scaled.width() - width) / 2,
-                (scaled.height() - height) / 2,
-                width,
-                height,
-            )
-            .copy()
-            .expect("cropped artwork")
-    };
-    let texture = gtk::gdk::Texture::for_pixbuf(&pixels);
+    let shape = (!contain).then_some((across, down));
+    let texture = texture(source, scale, shape);
     LIVE_TEXTURES.with(|textures| {
         textures
             .borrow_mut()
@@ -180,22 +231,17 @@ pub fn view(item: &Item, width: i32, progress: Option<u8>, announce: bool) -> gt
     view_context(item, width, width * 3 / 2, progress, announce, None)
 }
 
-fn artwork(item: &Item) -> gtk::Overlay {
-    let overlay = gtk::Overlay::builder()
+fn artwork() -> gtk::Overlay {
+    gtk::Overlay::builder()
         .halign(gtk::Align::Start)
         .valign(gtk::Align::Start)
         .overflow(gtk::Overflow::Hidden)
         .css_classes(["artwork"])
-        .build();
-    let hash = item.id.encode_utf16().fold(0u32, |hash, c| {
-        hash.wrapping_mul(31).wrapping_add(u32::from(c))
-    });
-    overlay.add_css_class(&format!("tint-{}", hash % 7));
-    overlay
+        .build()
 }
 
 pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
-    let overlay = artwork(item);
+    let overlay = artwork();
     overlay.set_vexpand(false);
     let column = crate::home::column(4);
     column.set_width_request(158);
@@ -227,23 +273,8 @@ pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
         text.set_valign(gtk::Align::End);
         text.set_vexpand(true);
         column.append(&text);
-        let bar = gtk::DrawingArea::builder()
-            .content_height(5)
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .margin_top(2)
-            .build();
-        bar.set_draw_func(move |_, cr, width, height| {
-            cr.set_source_rgba(0., 0., 0., 0.56);
-            let _ = cr.paint();
-            cr.set_source_rgb(1., 121. / 255., 91. / 255.);
-            cr.rectangle(
-                0.,
-                0.,
-                f64::from(width) * f64::from(value) / 100.,
-                f64::from(height),
-            );
-            let _ = cr.fill();
-        });
+        let bar = crate::dots::Level::new(f64::from(value) / 100.);
+        bar.set_margin_top(4);
         column.append(&bar);
     }
     overlay.set_child(Some(&column));
@@ -266,7 +297,7 @@ pub fn view_context(
     announce: bool,
     heading: Option<String>,
 ) -> gtk::Widget {
-    let overlay = artwork(item);
+    let overlay = artwork();
     let poster_title = if item.kind == Kind::Episode {
         format!("{}, {}", heading.clone().unwrap_or_else(|| crate::presentation::episode_labels(&item.meta, false).heading()), item.title)
     } else {
@@ -364,10 +395,10 @@ fn watched(overlay: &gtk::Overlay, item: &Item) {
             .can_target(false)
             .build();
         badge.set_draw_func(|_, cr, _, _| {
-            cr.set_source_rgba(22. / 255., 37. / 255., 31. / 255., 0.93);
+            cr.set_source_rgba(9. / 255., 9. / 255., 11. / 255., 0.93);
             cr.arc(13., 13., 13., 0., std::f64::consts::TAU);
             let _ = cr.fill();
-            cr.set_source_rgb(227. / 255., 244. / 255., 233. / 255.);
+            cr.set_source_rgb(179. / 255., 199. / 255., 230. / 255.);
             cr.set_line_width(2.);
             cr.set_line_cap(cairo::LineCap::Round);
             cr.set_line_join(cairo::LineJoin::Round);

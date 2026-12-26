@@ -56,16 +56,10 @@ mod tests {
     use std::{
         cell::Cell,
         future::{Future, ready},
-        sync::Arc,
-        task::{Context, Wake, Waker},
+        task::{Context, Waker},
     };
-    struct Noop;
-    impl Wake for Noop {
-        fn wake(self: Arc<Self>) {}
-    }
     fn run<T>(future: impl Future<Output = T>) -> T {
-        let waker = Waker::from(Arc::new(Noop));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         match std::pin::pin!(future).poll(&mut context) {
             std::task::Poll::Ready(value) => value,
             std::task::Poll::Pending => panic!("test futures are immediately ready"),
@@ -124,11 +118,10 @@ mod tests {
             },
             |current| *current,
         ));
-        let waker = Waker::from(Arc::new(Noop));
         assert!(
             attempt
                 .as_mut()
-                .poll(&mut Context::from_waker(&waker))
+                .poll(&mut Context::from_waker(Waker::noop()))
                 .is_pending()
         );
         drop(attempt);

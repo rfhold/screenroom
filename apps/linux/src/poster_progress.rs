@@ -35,8 +35,10 @@ mod tests {
         (0..height as usize)
             .flat_map(|y| {
                 let row = &data[y * stride..y * stride + width as usize * 4];
-                row.chunks_exact(4)
-                    .map(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()))
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|pixel| u32::from_ne_bytes(*pixel))
                     .collect::<Vec<_>>()
             })
             .collect()

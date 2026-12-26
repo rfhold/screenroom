@@ -89,26 +89,25 @@ impl State {
                 .iter()
                 .any(|value| value.eq_ignore_ascii_case(kind));
         }
-        if !self.types.iter().any(|value| *value) {
-            if let Some(index) = ["movie", "series", "episode"].iter().position(|kind| {
+        if !self.types.iter().any(|value| *value)
+            && let Some(index) = ["movie", "series", "episode"].iter().position(|kind| {
                 capabilities
                     .types
                     .iter()
                     .any(|value| value.eq_ignore_ascii_case(kind))
-            }) {
-                self.types[index] = true;
-            }
+            })
+        {
+            self.types[index] = true;
         }
         for (index, method) in ["text", "fuzzy", "semantic"].iter().enumerate() {
             self.methods[index] &= capabilities.methods.iter().any(|value| value == method);
         }
-        if !self.methods.iter().any(|value| *value) {
-            if let Some(index) = ["text", "fuzzy", "semantic"]
+        if !self.methods.iter().any(|value| *value)
+            && let Some(index) = ["text", "fuzzy", "semantic"]
                 .iter()
                 .position(|method| capabilities.methods.iter().any(|value| value == method))
-            {
-                self.methods[index] = true;
-            }
+        {
+            self.methods[index] = true;
         }
         self.title_only &= capabilities
             .methods

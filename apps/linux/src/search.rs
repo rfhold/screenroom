@@ -1,7 +1,14 @@
-use crate::home::{App, accessible_label, clear, column, flow, label};
+use crate::home::{App, accessible_label, clear, column, empty, flow, label};
 use crate::state::Screen;
 use adw::prelude::*;
 use std::{rc::Rc, time::Duration};
+
+fn searching() -> gtk::Box {
+    let waiting = column(12);
+    waiting.append(&label("Searching titles…", "status"));
+    waiting.append(&crate::dots::Loading::new(crate::dots::Shape::Grid));
+    waiting
+}
 
 impl App {
     pub fn search(self: &Rc<Self>) -> gtk::Box {
@@ -10,9 +17,6 @@ impl App {
         let title = label("Search", "heading");
         title.set_hexpand(true);
         heading.append(&title);
-        let refresh = self.button("Refresh search", |app| app.reload());
-        refresh.add_css_class("link");
-        heading.append(&refresh);
         content.append(&heading);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let state = self.state.borrow();
@@ -186,16 +190,16 @@ impl App {
             let source = source.clone();
             let weak = Rc::downgrade(self);
             button.connect_toggled(move |button| {
-                if button.is_active() {
-                    if let Some(app) = weak.upgrade() {
-                        app.state.borrow_mut().source = source.clone();
-                        app.save_preferences();
-                        // Source changes share the query revision and pending path.
-                        let query = app.state.borrow().query.clone();
-                        app.cancel_search();
-                        let revision = app.state.borrow_mut().edit_query(query);
-                        app.queue_results(revision);
-                    }
+                if button.is_active()
+                    && let Some(app) = weak.upgrade()
+                {
+                    app.state.borrow_mut().source = source.clone();
+                    app.save_preferences();
+                    // Source changes share the query revision and pending path.
+                    let query = app.state.borrow().query.clone();
+                    app.cancel_search();
+                    let revision = app.state.borrow_mut().edit_query(query);
+                    app.queue_results(revision);
                 }
             });
         }
@@ -312,7 +316,7 @@ impl App {
                     app.update_results(&output);
                     return;
                 }
-                output.append(&label("Searching titles…", "muted"));
+                output.append(&searching());
                 app.queue_results(revision);
             }
         });
@@ -341,7 +345,7 @@ impl App {
         clear(output);
         let state = self.state.borrow();
         if state.search_pending {
-            output.append(&label("Searching titles…", "muted"));
+            output.append(&searching());
             return;
         }
         if let Some(error) = &state.search_error {
@@ -353,9 +357,15 @@ impl App {
         }
         let results = state.results(&crate::catalog::catalog());
         if state.query.trim().is_empty() {
-            output.append(&label("Enter words to find a title.", "muted"));
+            output.append(&empty(
+                "system-search-symbolic",
+                "Enter words to find a title.",
+            ));
         } else if results.is_empty() {
-            output.append(&label("No matches. Try another search.", "muted"));
+            output.append(&empty(
+                "system-search-symbolic",
+                "No matches. Try another search.",
+            ));
         }
         if !state.query.trim().is_empty() {
             let notice = label(&result_summary(&state), "muted");
@@ -414,7 +424,7 @@ impl App {
             (
                 SearchRequest {
                     query: state.query.clone(),
-                    library_id: state.library.id().into(),
+                    library_id: state.library.id(),
                     types: Some(SearchTypes {
                         movie: state.types[0],
                         series: state.types[1],

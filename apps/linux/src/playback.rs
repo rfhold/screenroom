@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::dots;
+use crate::media::Media;
 use crate::playback_state::{Timeline, clock, media_position, session_blocked as blocked};
 
 const DIAGNOSTIC_MARKERS: &[&str] = &[
@@ -82,17 +84,13 @@ fn diagnostics() -> Option<&'static Diagnostics> {
 
 fn diagnostic_event(marker: &'static str) {
     use std::sync::atomic::Ordering::Relaxed;
-    if let Some(state) = diagnostics() {
-        if let Ok(previous) = state
+    if let Some(state) = diagnostics()
+        && let Ok(previous) = state
             .sequence
             .fetch_update(Relaxed, Relaxed, |value| (value < 256).then(|| value + 1))
-        {
-            if let Some(line) =
-                diagnostic_line(previous + 1, state.start.elapsed().as_millis(), marker)
-            {
-                eprintln!("{line}");
-            }
-        }
+        && let Some(line) = diagnostic_line(previous + 1, state.start.elapsed().as_millis(), marker)
+    {
+        eprintln!("{line}");
     }
 }
 
@@ -682,10 +680,19 @@ struct Observation {
     volume: f64,
 }
 
+/// One change to what is playing.
+#[derive(Default)]
+struct Change {
+    choices: Option<core::PlaybackTrackChoices>,
+    /// Ask for the widely playable conversion after the original failed.
+    fallback: bool,
+    quality: Option<core::PlaybackQuality>,
+}
+
 enum Command {
     Create,
     Check,
-    Update(Option<core::PlaybackTrackChoices>, bool, Observation),
+    Update(Change, Observation),
     RetryUpdate,
     Report(Event, Observation),
     Stop(Observation, String),
@@ -884,21 +891,22 @@ async fn control(
                     && !reports.uncertain()
                     && session.as_ref().is_some_and(|s| !blocked(s));
             }
-            Command::Update(choices, fallback, observation)
+            Command::Update(change, observation)
                 if !stopped
                     && !reports.uncertain()
                     && session.as_ref().is_some_and(|s| !blocked(s))
                     && update.is_none()
-                    && (!fallback || !fallback_used) =>
+                    && (!change.fallback || !fallback_used) =>
             {
                 let current = session.as_ref().unwrap();
-                fallback_used |= fallback;
+                fallback_used |= change.fallback;
                 update = Some(crate::playback_state::transport_update(
                     current,
                     uuid::Uuid::new_v4().to_string(),
                     observation.position,
-                    choices,
-                    fallback,
+                    change.choices,
+                    change.fallback,
+                    change.quality,
                 ));
                 match client
                     .clone()
@@ -997,12 +1005,11 @@ async fn control(
                 }
             }
             Command::Stop(observation, reason) => {
-                if update.is_some() || reports.uncertain() {
-                    if let Some(current) = &session {
-                        if let Ok(Some(value)) = read(&client, current).await {
-                            session = Some(value);
-                        }
-                    }
+                if (update.is_some() || reports.uncertain())
+                    && let Some(current) = &session
+                    && let Ok(Some(value)) = read(&client, current).await
+                {
+                    session = Some(value);
                 }
                 let mut message = "Playback stopped. Your progress may not have been saved.";
                 if let Some(current) = &session {
@@ -1059,10 +1066,11 @@ async fn control(
         if update.is_some() && retry_update {
             message = "Playback is stopped. Retry the change in settings or close the player.";
         }
-        if denied && !failed {
-            if let Some(code) = session.as_ref().and_then(|s| s.failure_code.as_ref()) {
-                message = crate::playback_state::failure_message(code);
-            }
+        if denied
+            && !failed
+            && let Some(code) = session.as_ref().and_then(|s| s.failure_code.as_ref())
+        {
+            message = crate::playback_state::failure_message(code);
         }
         let _diagnostic = diagnostic_span("reply.send.begin", "reply.send.end");
         let _ = replies
@@ -1113,9 +1121,14 @@ pub struct Player {
     previous_focus: Option<gtk::glib::WeakRef<gtk::Widget>>,
     was_fullscreen: bool,
     previous_title: Option<gtk::glib::GString>,
-    pipeline: gst::Element,
+    media: Media,
     status: gtk::Label,
+    elapsed: dots::Digits,
     time: gtk::Label,
+    notes: gtk::Box,
+    notice: gtk::Label,
+    notice_end: Cell<Option<Instant>>,
+    numbers: gtk::Label,
     seek: gtk::Scale,
     tracks: gtk::Box,
     retry_create: gtk::Button,
@@ -1126,8 +1139,9 @@ pub struct Player {
     header: gtk::Revealer,
     footer: gtk::Revealer,
     menu: gtk::Popover,
-    spinner: gtk::Spinner,
+    activity: dots::Activity,
     feedback: gtk::Box,
+    check: gtk::Button,
     fullscreen: gtk::Button,
     last_activity: Cell<Instant>,
     motion_activity: MotionActivity,
@@ -1152,14 +1166,19 @@ pub struct Player {
     preroll: Cell<bool>,
     initial_seek: Cell<bool>,
     fallback_used: Cell<bool>,
+    /// The original failed and the server's conversion has not been asked for yet.
+    recovering: Cell<bool>,
+    /// Waiting for the network with playback held.
+    buffering: Cell<bool>,
+    preroll_ticks: Cell<u32>,
+    quality: RefCell<core::PlaybackQuality>,
+    /// Audio switched inside the original file, unknown to the server until the next change.
+    local_audio: RefCell<Option<String>>,
+    entered_fullscreen: Cell<bool>,
     was_active: Cell<bool>,
     ticks: Cell<u64>,
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     on_close: Box<dyn Fn(&str)>,
-}
-
-fn has(name: &str) -> bool {
-    gst::ElementFactory::find(name).is_some()
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -1197,23 +1216,89 @@ fn chrome(child: &impl IsA<gtk::Widget>, align: gtk::Align) -> gtk::Revealer {
         .build()
 }
 
-fn capabilities() -> core::PlaybackClientCapabilities {
-    core::PlaybackClientCapabilities {
-        mp4: has("qtdemux"),
-        h264: ["avdec_h264", "openh264dec"].iter().any(|name| has(name)),
-        aac: ["avdec_aac", "faad", "fdkaacdec"]
-            .iter()
-            .any(|name| has(name)),
-        native_hls: (has("hlsdemux") || has("hlsdemux2"))
-            && has("tsdemux")
-            && has("h264parse")
-            && has("aacparse"),
-        mse_hls: false,
-        webvtt: has("subparse") && has("subtitleoverlay") && has("textoverlay"),
+thread_local! {
+    /// The person's choice lasts until the app closes.
+    static QUALITY: RefCell<core::PlaybackQuality> =
+        const { RefCell::new(core::PlaybackQuality::Auto) };
+}
+
+pub fn set_quality(quality: core::PlaybackQuality) {
+    QUALITY.set(quality);
+}
+
+fn quality_name(quality: &core::PlaybackQuality) -> &'static str {
+    use core::PlaybackQuality as Quality;
+    match quality {
+        Quality::Original => "Original",
+        Quality::UltraHd => "4K",
+        Quality::FullHd => "1080p",
+        Quality::Hd => "720p",
+        Quality::Auto | Quality::Unspecified => "Auto",
     }
 }
 
+fn method_name(method: &core::PlaybackMethod) -> &'static str {
+    use core::PlaybackMethod as Method;
+    match method {
+        Method::DirectPlay => "Direct play",
+        Method::DirectStream => "Direct stream",
+        Method::Transcode => "Converted",
+        Method::Unspecified => "Unknown",
+    }
+}
+
+/// After the original failed, later changes must not ask for it again.
+fn converted_quality(quality: &core::PlaybackQuality) -> core::PlaybackQuality {
+    use core::PlaybackQuality as Quality;
+    match quality {
+        Quality::Original => Quality::UltraHd,
+        Quality::Auto | Quality::Unspecified => Quality::FullHd,
+        fixed => fixed.clone(),
+    }
+}
+
+#[test]
+fn a_failed_original_is_never_asked_for_again() {
+    use core::PlaybackQuality as Quality;
+    assert_eq!(converted_quality(&Quality::Auto), Quality::FullHd);
+    assert_eq!(converted_quality(&Quality::Original), Quality::UltraHd);
+    assert_eq!(converted_quality(&Quality::Hd), Quality::Hd);
+}
+
+/// Position of the chosen audio among the file's own audio tracks.
+fn audio_ordinal(tracks: &[core::PlaybackTrack], id: Option<&str>) -> Option<usize> {
+    tracks
+        .iter()
+        .filter(|track| track.kind == core::PlaybackTrackKind::Audio)
+        .position(|track| match id {
+            Some(id) => track.id == id,
+            None => track.selected,
+        })
+}
+
+#[test]
+fn embedded_audio_is_found_by_its_place_among_audio_tracks() {
+    let track = |id: &str, kind, selected| core::PlaybackTrack {
+        id: id.into(),
+        kind,
+        selected,
+        ..Default::default()
+    };
+    let tracks = [
+        track("text", core::PlaybackTrackKind::Subtitle, true),
+        track("one", core::PlaybackTrackKind::Audio, false),
+        track("two", core::PlaybackTrackKind::Audio, true),
+    ];
+    assert_eq!(audio_ordinal(&tracks, None), Some(1));
+    assert_eq!(audio_ordinal(&tracks, Some("one")), Some(0));
+    assert_eq!(audio_ordinal(&tracks, Some("text")), None);
+}
+
+/// Seconds an original file may take to show its first frame.
+const ORIGINAL_START_LIMIT: u32 = 20;
+
 impl Player {
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         parent: &gtk::Window,
         pages: &gtk::Stack,
@@ -1233,51 +1318,25 @@ impl Player {
         let record_open = |failure| {
             core::record_native_playback_failure(core::NativePlaybackStage::OpenPlayer, failure);
         };
-        gst::init().map_err(|_| {
+        crate::media::init().map_err(|_| {
             record_open(core::NativePlaybackFailure::Initialization);
             eprintln!("GStreamer initialization failed");
             PLAYER_UNAVAILABLE
         })?;
-        // Disable native diagnostic output: media URIs carry bearer capabilities.
-        gst::log::set_active(false);
-        let sink = gst::ElementFactory::make("gtk4paintablesink")
-            .build()
-            .map_err(|_| {
-                record_open(core::NativePlaybackFailure::MissingComponent);
-                eprintln!("Required GStreamer element unavailable: gtk4paintablesink");
-                MISSING_COMPONENTS
-            })?;
-        let paintable = sink.property::<gtk::gdk::Paintable>("paintable");
+        let media = Media::new().map_err(|element| {
+            record_open(core::NativePlaybackFailure::MissingComponent);
+            eprintln!("Required GStreamer element unavailable: {element}");
+            MISSING_COMPONENTS
+        })?;
         let first_frame = Rc::new(Cell::new(false));
         let frame_seen = Rc::clone(&first_frame);
-        paintable.connect_invalidate_contents(move |frame| {
+        media.paintable.connect_invalidate_contents(move |frame| {
             if frame.intrinsic_width() > 0 && !frame_seen.replace(true) {
                 core::record_playback_first_frame(startup.elapsed().as_millis() as u64);
             }
         });
-        let pipeline = gst::ElementFactory::make("playbin").build().map_err(|_| {
-            record_open(core::NativePlaybackFailure::MissingComponent);
-            eprintln!("Required GStreamer element unavailable: playbin");
-            MISSING_COMPONENTS
-        })?;
-        let bin = pipeline.clone().downcast::<gst::Bin>().map_err(|_| {
-            record_open(core::NativePlaybackFailure::Initialization);
-            eprintln!("GStreamer playbin is not a bin");
-            PLAYER_UNAVAILABLE
-        })?;
-        bin.connect_deep_element_added(|_, _, element| {
-            if element
-                .factory()
-                .is_some_and(|factory| factory.name() == "souphttpsrc")
-            {
-                element.set_property("automatic-redirect", false);
-                element.set_property("proxy", "");
-                element.set_property("user-agent", "Screenroom Linux");
-            }
-        });
-        pipeline.set_property("video-sink", &sink);
-        let caps = capabilities();
-        if !caps.mp4 || !caps.h264 || !caps.aac || !has("souphttpsrc") {
+        let caps = crate::media::capabilities();
+        if !caps.mp4 || !caps.h264 || !caps.aac || !crate::media::has("souphttpsrc") {
             record_open(core::NativePlaybackFailure::MissingComponent);
             eprintln!("Required GStreamer support: HTTP, MP4, H.264 and AAC");
             return Err(MISSING_COMPONENTS);
@@ -1297,22 +1356,10 @@ impl Player {
         top.append(&close);
         top.append(&heading);
         top.append(&fullscreen);
-        let picture = gtk::Picture::for_paintable(&paintable);
-        picture.set_hexpand(true);
-        picture.set_vexpand(true);
-        picture.set_can_shrink(true);
-        picture.set_content_fit(gtk::ContentFit::Contain);
+        let picture = media.video.clone();
         stage.set_child(Some(&picture));
-        // Captions keep a fixed safe area; chrome visibility never moves the media surface.
-        bin.connect_deep_element_added(|_, _, element| {
-            if element
-                .factory()
-                .is_some_and(|factory| factory.name() == "textoverlay")
-                && element.find_property("ypad").is_some()
-            {
-                element.set_property("ypad", 156_i32);
-            }
-        });
+        stage.add_overlay(&media.captions);
+        stage.set_measure_overlay(&media.captions, false);
         let header = chrome(&top, gtk::Align::Start);
         stage.add_overlay(&header);
         stage.set_measure_overlay(&header, false);
@@ -1327,15 +1374,20 @@ impl Player {
         feedback.set_halign(gtk::Align::Center);
         feedback.set_valign(gtk::Align::Center);
         feedback.set_can_target(false);
-        let spinner = gtk::Spinner::new();
-        spinner.set_spinning(true);
-        feedback.append(&spinner);
+        let activity = dots::Activity::new();
+        feedback.append(&activity);
         feedback.append(&status);
         stage.add_overlay(&feedback);
         stage.set_measure_overlay(&feedback, false);
+        let times = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        times.add_css_class("player-times");
+        let elapsed = dots::Digits::new("0:00", 28.0);
+        elapsed.set_hexpand(true);
         let time = crate::home::label("0:00", "muted");
-        time.set_halign(gtk::Align::End);
-        bottom.append(&time);
+        time.set_valign(gtk::Align::End);
+        times.append(&elapsed);
+        times.append(&time);
+        bottom.append(&times);
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
         seek.set_increments(5_000., 30_000.);
         seek.set_draw_value(false);
@@ -1372,19 +1424,35 @@ impl Player {
         let footer = chrome(&bottom, gtk::Align::End);
         stage.add_overlay(&footer);
         stage.set_measure_overlay(&footer, false);
+        let notes = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        notes.add_css_class("player-notes");
+        notes.set_halign(gtk::Align::Start);
+        notes.set_valign(gtk::Align::Start);
+        notes.set_can_target(false);
+        notes.set_margin_start(16);
+        let notice = crate::home::label("", "player-notice");
+        notice.set_accessible_role(gtk::AccessibleRole::Status);
+        notice.set_visible(false);
+        let numbers = crate::home::label("", "player-numbers");
+        numbers.set_visible(false);
+        notes.append(&notice);
+        notes.append(&numbers);
+        stage.add_overlay(&notes);
+        stage.set_measure_overlay(&notes, false);
         let menu = gtk::Popover::new();
         menu.add_css_class("player-menu");
+        menu.set_has_arrow(false);
         menu.set_position(gtk::PositionType::Top);
         settings.set_popover(Some(&menu));
-        let options = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let options = gtk::Box::new(gtk::Orientation::Vertical, 4);
         options.set_margin_top(6);
         options.set_margin_bottom(6);
         options.set_margin_start(6);
         options.set_margin_end(6);
+        let tracks = crate::home::column(4);
+        options.append(&tracks);
         options.append(&crate::home::label("Volume", "muted"));
         options.append(&volume);
-        let tracks = crate::home::column(8);
-        options.append(&tracks);
         let check = menu_button("Check playback");
         let retry_create = menu_button("Retry playback");
         let retry_update = menu_button("Retry playback change");
@@ -1400,13 +1468,14 @@ impl Player {
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .max_content_height(360)
-            .max_content_width(300)
+            .max_content_height(440)
+            .max_content_width(360)
             .propagate_natural_height(true)
             .propagate_natural_width(true)
             .child(&options)
             .build();
         menu.set_child(Some(&scroll));
+        let quality = QUALITY.with_borrow(Clone::clone);
         let (commands, receiver) = tokio::sync::mpsc::channel(16);
         let (sender, mut replies) = tokio::sync::mpsc::channel(16);
         crate::backend::runtime().spawn(control(
@@ -1422,6 +1491,7 @@ impl Player {
                     core::PlaybackStartPolicy::Resume
                 },
                 position_ms: None,
+                quality: Some(quality.clone()),
             },
             receiver,
             sender,
@@ -1433,9 +1503,14 @@ impl Player {
                 .map(|focus| focus.downgrade()),
             was_fullscreen: parent.is_fullscreen(),
             previous_title: parent.title(),
-            pipeline,
+            media,
             status,
+            elapsed,
             time,
+            notes,
+            notice,
+            notice_end: Cell::new(None),
+            numbers,
             seek,
             tracks,
             retry_create,
@@ -1446,8 +1521,9 @@ impl Player {
             header,
             footer,
             menu,
-            spinner,
+            activity,
             feedback,
+            check: check.clone(),
             fullscreen: fullscreen.clone(),
             last_activity: Cell::new(Instant::now()),
             motion_activity: MotionActivity::default(),
@@ -1472,6 +1548,12 @@ impl Player {
             preroll: Cell::new(false),
             initial_seek: Cell::new(false),
             fallback_used: Cell::new(false),
+            recovering: Cell::new(false),
+            buffering: Cell::new(false),
+            preroll_ticks: Cell::new(0),
+            quality: RefCell::new(quality),
+            local_audio: RefCell::default(),
+            entered_fullscreen: Cell::new(!parent.is_fullscreen()),
             was_active: Cell::new(false),
             ticks: Cell::new(0),
             watch: RefCell::default(),
@@ -1536,12 +1618,11 @@ impl Player {
                     // Let popup focus settle, but never exempt an open menu from background stop.
                     let weak = Rc::downgrade(&p);
                     gtk::glib::idle_add_local_once(move || {
-                        if let Some(p) = weak.upgrade() {
-                            if p.window.upgrade().is_some_and(|window| !window.is_active())
-                                && !p.closed.get()
-                            {
-                                p.close("background");
-                            }
+                        if let Some(p) = weak.upgrade()
+                            && p.window.upgrade().is_some_and(|window| !window.is_active())
+                            && !p.closed.get()
+                        {
+                            p.close("background");
                         }
                     });
                 }
@@ -1569,7 +1650,9 @@ impl Player {
             p.reveal();
             if navigation::back(key, modifiers) {
                 use screenroom_linux::player_presentation::{Escape, escape};
-                match escape(p.menu.is_visible(), window.is_fullscreen()) {
+                // Fullscreen the player entered by itself ends with the player, in one step.
+                let chosen = window.is_fullscreen() && !p.entered_fullscreen.get();
+                match escape(p.menu.is_visible(), chosen && !p.was_fullscreen) {
                     Escape::Menu => p.menu.popdown(),
                     Escape::Fullscreen => window.unfullscreen(),
                     Escape::Exit => p.close("player_exit"),
@@ -1617,6 +1700,11 @@ impl Player {
                         p.fullscreen.emit_clicked();
                         return Propagation::Stop;
                     }
+                    if matches!(key, Key::i | Key::I | Key::Info) {
+                        p.numbers.set_visible(!p.numbers.is_visible());
+                        p.refresh_numbers();
+                        return Propagation::Stop;
+                    }
                     if focus
                         .as_ref()
                         .is_none_or(|w| w == p.stage.upcast_ref::<gtk::Widget>())
@@ -1630,10 +1718,10 @@ impl Player {
                             Key::Left => p.seek_relative(false),
                             Key::Right => p.seek_relative(true),
                             Key::Down => {
-                                if !p.play.grab_focus() {
-                                    if let Some(settings) = menu_button.upgrade() {
-                                        settings.grab_focus();
-                                    }
+                                if !p.play.grab_focus()
+                                    && let Some(settings) = menu_button.upgrade()
+                                {
+                                    settings.grab_focus();
                                 }
                             }
                             Key::Up => {
@@ -1647,7 +1735,7 @@ impl Player {
                     }
                     if navigation::select(key) {
                         if focus.as_ref().is_some_and(|w| w.is::<gtk::Scale>()) {
-                            p.stage.grab_focus();
+                            p.play.grab_focus();
                         } else if let Some(menu) = menu_button
                             .upgrade()
                             .filter(|menu| focus.as_ref().is_some_and(|w| w.is_ancestor(menu)))
@@ -1664,11 +1752,8 @@ impl Player {
                         return Propagation::Proceed;
                     }
                     if matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) {
-                        if !navigation::move_focus(&p.stage, key)
-                            && matches!(key, Key::Down | Key::Up)
-                        {
-                            p.stage.grab_focus();
-                        }
+                        // At an edge focus stays put: the bare picture shows none.
+                        navigation::move_focus(&p.stage, key);
                         return Propagation::Stop;
                     }
                     return Propagation::Proceed;
@@ -1683,6 +1768,9 @@ impl Player {
                 if window.is_fullscreen() {
                     window.unfullscreen();
                 } else {
+                    if let Some(p) = weak.upgrade() {
+                        p.entered_fullscreen.set(false);
+                    }
                     window.fullscreen();
                 }
             }
@@ -1808,8 +1896,9 @@ impl Player {
             }
             p.observe();
             let paused = !p.paused.get();
-            if p.pipeline
-                .set_state(if paused {
+            if p.media
+                .pipeline
+                .set_state(if paused || p.buffering.get() {
                     gst::State::Paused
                 } else {
                     gst::State::Playing
@@ -1833,7 +1922,7 @@ impl Player {
         let weak = Rc::downgrade(&player);
         mute.connect_toggled(move |button| {
             if let Some(p) = weak.upgrade() {
-                p.pipeline.set_property("mute", button.is_active());
+                p.media.pipeline.set_property("mute", button.is_active());
                 button.set_icon_name(if button.is_active() {
                     "audio-volume-muted-symbolic"
                 } else {
@@ -1845,7 +1934,7 @@ impl Player {
         let weak = Rc::downgrade(&player);
         volume.connect_value_changed(move |scale| {
             if let Some(p) = weak.upgrade() {
-                p.pipeline.set_property("volume", scale.value());
+                p.media.pipeline.set_property("volume", scale.value());
             }
         });
         let weak = Rc::downgrade(&player);
@@ -1876,11 +1965,13 @@ impl Player {
         let weak = Rc::downgrade(&player);
         player.fallback.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.update(core::PlaybackTrackChoices::default(), true);
+                p.recovering.set(true);
+                p.recover();
             }
         });
         let weak = Rc::downgrade(&player);
         let guard = player
+            .media
             .pipeline
             .bus()
             .ok_or_else(|| {
@@ -1930,13 +2021,13 @@ impl Player {
                 if let Ok(previous) = state
                     .heartbeats
                     .fetch_update(Relaxed, Relaxed, |value| (value < 300).then(|| value + 1))
+                    && previous % 5 == 0
                 {
-                    if previous % 5 == 0 {
-                        diagnostic_event("gtk.heartbeat");
-                    }
+                    diagnostic_event("gtk.heartbeat");
                 }
             }
             p.refresh_presentation();
+            p.refresh_overlays();
             gtk::glib::ControlFlow::Continue
         });
         player.presentation_timer.replace(Some(timer));
@@ -1961,10 +2052,10 @@ impl Player {
             self.footer.reveals_child(),
             self.footer.is_child_revealed(),
         ]);
-        if self.accessible_chrome.replace(Some(description)) != Some(description) {
-            if let Some(window) = self.window.upgrade() {
-                window.update_property(&[gtk::accessible::Property::Description(description)]);
-            }
+        if self.accessible_chrome.replace(Some(description)) != Some(description)
+            && let Some(window) = self.window.upgrade()
+        {
+            window.update_property(&[gtk::accessible::Property::Description(description)]);
         }
     }
 
@@ -2030,13 +2121,14 @@ impl Player {
         if !visible && focus_in_controls {
             self.stage.grab_focus();
         }
-        let preparing = !self.denied.get() && (self.preroll.get() || !self.started.get());
-        self.spinner.set_spinning(preparing);
-        self.spinner.set_visible(preparing);
-        self.status
-            .set_visible(preparing || self.denied.get() || !self.attached.get());
-        self.feedback
-            .set_visible(preparing || self.denied.get() || !self.attached.get());
+        let preparing = self.recovering.get()
+            || !self.denied.get() && (self.preroll.get() || !self.started.get());
+        let waiting = preparing || self.buffering.get() && !self.paused.get();
+        self.activity.set_visible(waiting);
+        let explain = preparing || self.denied.get() || !self.attached.get();
+        self.status.set_visible(explain);
+        self.feedback.set_visible(explain || waiting);
+        self.check.set_visible(self.denied.get());
         self.play.set_icon_name(if self.paused.get() {
             "media-playback-start-symbolic"
         } else {
@@ -2062,6 +2154,75 @@ impl Player {
         );
     }
 
+    fn refresh_overlays(&self) {
+        self.media.refresh_captions();
+        let lowered = if self.header.reveals_child() {
+            self.header.height() + 8
+        } else {
+            16
+        };
+        if self.notes.margin_top() != lowered {
+            self.notes.set_margin_top(lowered);
+        }
+        let raised = if self.footer.reveals_child() {
+            self.footer.height() + 12
+        } else {
+            40
+        };
+        if self.media.captions.margin_bottom() != raised {
+            self.media.captions.set_margin_bottom(raised);
+        }
+        if self
+            .notice_end
+            .get()
+            .is_some_and(|end| Instant::now() >= end)
+        {
+            self.notice_end.set(None);
+            self.notice.set_visible(false);
+        }
+    }
+
+    fn tell(&self, text: &str) {
+        self.notice.set_text(text);
+        self.notice.set_visible(true);
+        self.notice_end
+            .set(Some(Instant::now() + Duration::from_secs(8)));
+    }
+
+    fn refresh_numbers(&self) {
+        if self.numbers.is_visible() {
+            let text = format!("{} · {}", self.mode(), self.media.numbers().line());
+            self.numbers.set_text(&text);
+        }
+    }
+
+    /// How the title plays and the quality it was asked for.
+    pub fn mode(&self) -> String {
+        let session = self.session.borrow();
+        let Some(transport) = session.as_ref().and_then(|s| s.transport.as_ref()) else {
+            return "Not playing".into();
+        };
+        let quality = transport
+            .quality
+            .as_ref()
+            .map_or("no quality choice", quality_name);
+        format!("{} · {quality}", method_name(&transport.method))
+    }
+
+    pub fn media(&self) -> &Media {
+        &self.media
+    }
+
+    pub fn playing(&self) -> bool {
+        self.started.get() && !self.preroll.get() && !self.denied.get() && !self.buffering.get()
+    }
+
+    /// The message on screen when playback cannot go on.
+    pub fn failure(&self) -> Option<String> {
+        (self.denied.get() && !self.busy.get() && !self.recovering.get())
+            .then(|| self.status.text().into())
+    }
+
     fn seek_relative(&self, forward: bool) {
         let timeline = self.timeline.borrow();
         let target = if forward {
@@ -2080,8 +2241,12 @@ impl Player {
         Observation {
             position: self.timeline.borrow().position,
             paused: self.paused.get(),
-            muted: self.pipeline.property("mute"),
-            volume: self.pipeline.property::<f64>("volume").clamp(0.0, 1.0),
+            muted: self.media.pipeline.property("mute"),
+            volume: self
+                .media
+                .pipeline
+                .property::<f64>("volume")
+                .clamp(0.0, 1.0),
         }
     }
 
@@ -2104,20 +2269,16 @@ impl Player {
         }
         let position = {
             let _diagnostic = diagnostic_span("query.position.begin", "query.position.end");
-            self.pipeline.query_position::<gst::ClockTime>()
+            self.media.position()
         };
-        if let Some(position) = position {
-            if self
-                .timeline
-                .borrow_mut()
-                .observe(position.mseconds())
-                .is_none()
-            {
-                self.denied.set(true);
-                self.detach();
-                self.status
-                    .set_text("Playback can’t continue from this point. Close the player and reopen the title.");
-            }
+        if let Some(position) = position
+            && self.timeline.borrow_mut().observe(position).is_none()
+        {
+            self.denied.set(true);
+            self.detach();
+            self.status.set_text(
+                "Playback can’t continue from this point. Close the player and reopen the title.",
+            );
         }
     }
 
@@ -2125,10 +2286,9 @@ impl Player {
         let _diagnostic = diagnostic_span("detach.begin", "detach.end");
         {
             let _diagnostic = diagnostic_span("detach.null.begin", "detach.null.end");
-            let _ = self.pipeline.set_state(gst::State::Null);
+            self.media.unload();
         }
-        self.pipeline.set_property("uri", Option::<&str>::None);
-        self.pipeline.set_property("suburi", Option::<&str>::None);
+        self.buffering.set(false);
         self.preroll.set(false);
         self.attached.set(false);
     }
@@ -2148,12 +2308,20 @@ impl Player {
         if reply.blocked {
             self.detach();
         }
+        if reply.blocked || !reply.can_update {
+            self.recovering.set(false);
+        }
         let Some(session) = reply.session else { return };
         if self.session.borrow().as_ref().is_some_and(|current| {
             current.session_id != session.session_id
                 || current.transport_revision > session.transport_revision
         }) {
             self.media_error();
+            return;
+        }
+        if self.recovering.get() {
+            self.session.replace(Some(session));
+            self.recover();
             return;
         }
         let changed = session
@@ -2171,6 +2339,7 @@ impl Player {
         }
         self.render_tracks(&session);
         self.session.replace(Some(session));
+        self.refresh_numbers();
     }
 
     fn attach(&self, session: &core::PlaybackSession) -> Result<(), ()> {
@@ -2184,47 +2353,63 @@ impl Player {
         {
             return Err(());
         }
-        let caps = capabilities();
-        if transport.mime_type != "video/mp4" && !caps.native_hls {
+        let caps = crate::media::capabilities();
+        if transport.method != core::PlaybackMethod::DirectPlay && !caps.native_hls {
             return Err(());
         }
         self.timeline.replace(timeline);
-        self.revision.set(transport.revision);
+        if self.revision.replace(transport.revision) != transport.revision {
+            self.local_audio.replace(None);
+        }
         self.attached.set(true);
         self.initial_seek.set(false);
         self.preroll.set(true);
-        {
-            let _diagnostic = diagnostic_span("attach.uri.begin", "attach.uri.end");
-            self.pipeline.set_property("uri", &transport.media_url);
-        }
+        self.preroll_ticks.set(0);
         let subtitle = session
             .tracks
             .iter()
-            .find(|t| t.selected && t.available && t.kind == core::PlaybackTrackKind::Subtitle);
-        self.pipeline
-            .set_property_from_str("flags", "video+audio+soft-colorbalance");
-        if let Some(track) = subtitle {
-            if track.subtitle_mode == Some(core::PlaybackSubtitleMode::Webvtt) {
-                if !caps.webvtt {
-                    return Err(());
-                }
-                self.pipeline
-                    .set_property_from_str("flags", "video+audio+text+soft-colorbalance");
-                self.pipeline
-                    .set_property("suburi", track.media_url.as_deref());
-            }
+            .find(|t| t.selected && t.available && t.kind == core::PlaybackTrackKind::Subtitle)
+            .filter(|t| t.subtitle_mode == Some(core::PlaybackSubtitleMode::Webvtt));
+        if subtitle.is_some() && !caps.webvtt {
+            return Err(());
         }
         let _diagnostic = diagnostic_span("attach.paused.begin", "attach.paused.end");
-        self.pipeline
-            .set_state(gst::State::Paused)
-            .map_err(|_| ())?;
-        Ok(())
+        self.media
+            .load(
+                &transport.media_url,
+                subtitle.and_then(|track| track.media_url.as_deref()),
+            )
+            .map_err(|_| ())
+    }
+
+    fn direct_play(&self) -> bool {
+        self.session
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.transport.as_ref())
+            .is_some_and(|transport| transport.method == core::PlaybackMethod::DirectPlay)
+    }
+
+    /// Plays the chosen track of an original file, which carries all of them.
+    fn select_embedded_audio(&self) {
+        if !self.direct_play() {
+            return;
+        }
+        let session = self.session.borrow();
+        let Some(session) = session.as_ref() else {
+            return;
+        };
+        let chosen = audio_ordinal(&session.tracks, self.local_audio.borrow().as_deref());
+        if let Some(index) = chosen.filter(|index| *index < self.media.audio_streams()) {
+            self.media.select_audio(index);
+        }
     }
 
     fn bus(&self, message: &gst::MessageRef) {
-        if self.closed.get() || self.denied.get() {
+        if self.closed.get() || self.denied.get() || self.recovering.get() {
             return;
         }
+        self.media.note(message);
         match message.view() {
             gst::MessageView::Error(_) => diagnostic_event("bus.error"),
             gst::MessageView::Eos(_) => diagnostic_event("bus.eos"),
@@ -2232,7 +2417,7 @@ impl Player {
             gst::MessageView::StateChanged(_)
                 if message
                     .src()
-                    .is_some_and(|src| src == self.pipeline.upcast_ref::<gst::Object>()) =>
+                    .is_some_and(|src| src == self.media.pipeline.upcast_ref::<gst::Object>()) =>
             {
                 diagnostic_event("bus.state-changed")
             }
@@ -2243,8 +2428,25 @@ impl Player {
                 self.media_error_with(classify_media_error(&error.error()))
             }
             gst::MessageView::Eos(_) => self.close("ended"),
+            gst::MessageView::Buffering(progress) => {
+                let waiting = crate::media::waits(
+                    self.buffering.get() || self.preroll.get() || self.seeking.get(),
+                    progress.percent(),
+                );
+                if self.buffering.replace(waiting) != waiting
+                    && !self.preroll.get()
+                    && !self.paused.get()
+                {
+                    let _ = self.media.pipeline.set_state(if waiting {
+                        gst::State::Paused
+                    } else {
+                        gst::State::Playing
+                    });
+                }
+            }
             gst::MessageView::AsyncDone(_) if self.preroll.get() => {
                 if !self.initial_seek.replace(true) {
+                    self.select_embedded_audio();
                     let timeline = self.timeline.borrow();
                     let position = media_position(timeline.position, timeline.offset);
                     drop(timeline);
@@ -2253,30 +2455,25 @@ impl Player {
                         return;
                     };
                     if position > 0 {
-                        if self
-                            .pipeline
-                            .seek_simple(
-                                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                                gst::ClockTime::from_mseconds(position),
-                            )
-                            .is_err()
-                        {
+                        if self.media.seek(position).is_err() {
                             self.media_error();
                         }
                         return;
                     }
                 }
                 self.preroll.set(false);
-                if {
+                let res = {
                     let _diagnostic = diagnostic_span("bus.playing.begin", "bus.playing.end");
-                    self.pipeline
-                        .set_state(if self.paused.get() {
+                    self.media
+                        .pipeline
+                        .set_state(if self.paused.get() || self.buffering.get() {
                             gst::State::Paused
                         } else {
                             gst::State::Playing
                         })
                         .is_err()
-                } {
+                };
+                if res {
                     self.media_error();
                     return;
                 }
@@ -2291,7 +2488,7 @@ impl Player {
             gst::MessageView::StateChanged(state)
                 if message
                     .src()
-                    .is_some_and(|src| src == self.pipeline.upcast_ref::<gst::Object>())
+                    .is_some_and(|src| src == self.media.pipeline.upcast_ref::<gst::Object>())
                     && state.current() == gst::State::Playing
                     && !self.preroll.get()
                     && !self.started.replace(true) =>
@@ -2309,19 +2506,21 @@ impl Player {
         let timeline = self.timeline.borrow();
         let duration = timeline.duration.or_else(|| {
             let _diagnostic = diagnostic_span("query.duration.begin", "query.duration.end");
-            self.pipeline
-                .query_duration::<gst::ClockTime>()
-                .and_then(|d| {
-                    crate::playback_state::logical_position(d.mseconds(), timeline.offset)
-                })
+            self.media
+                .duration()
+                .and_then(|d| crate::playback_state::logical_position(d, timeline.offset))
         });
         let elapsed = clock(timeline.position);
-        self.time.set_text(&match duration {
+        self.elapsed.set_text(&elapsed);
+        self.time.set_text(&duration.map(clock).unwrap_or_default());
+        let spoken = match duration {
             Some(duration) => format!("{elapsed} / {}", clock(duration)),
             None => elapsed,
-        });
+        };
+        self.time
+            .update_property(&[gtk::accessible::Property::Label(&spoken)]);
         self.seek
-            .update_property(&[gtk::accessible::Property::ValueText(&self.time.text())]);
+            .update_property(&[gtk::accessible::Property::ValueText(&spoken)]);
         self.seek.set_range(
             0.0,
             duration.unwrap_or(timeline.position.max(timeline.offset + 1)) as f64,
@@ -2331,6 +2530,14 @@ impl Player {
             !self.denied.get() && !self.busy.get() && !self.preroll.get() && duration.is_some(),
         );
         drop(timeline);
+        self.refresh_numbers();
+        if self.preroll.get() && !self.busy.get() && self.direct_play() {
+            self.preroll_ticks.set(self.preroll_ticks.get() + 1);
+            if self.preroll_ticks.get() > ORIGINAL_START_LIMIT {
+                self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                return;
+            }
+        }
         self.play
             .set_sensitive(!self.denied.get() && !self.busy.get() && !self.preroll.get());
         self.fallback.set_sensitive(
@@ -2341,15 +2548,15 @@ impl Player {
                 && self.session.borrow().as_ref().is_some_and(|s| !blocked(s)),
         );
         if !self.busy.get() && !self.denied.get() && self.started.get() && !self.preroll.get() {
-            if ticks % 15 == 0 {
+            if ticks.is_multiple_of(15) {
                 self.send(Command::Report(Event::Heartbeat, self.observation()));
-            } else if ticks % 10 == 0 && !self.paused.get() {
+            } else if ticks.is_multiple_of(10) && !self.paused.get() {
                 self.send(Command::Report(Event::Progress, self.observation()));
             }
         }
     }
 
-    fn seek_to(&self, value: f64) {
+    pub fn seek_to(&self, value: f64) {
         if self.denied.get()
             || self.busy.get()
             || self.preroll.get()
@@ -2378,7 +2585,7 @@ impl Player {
                 self.timeline.borrow_mut().position = target;
                 self.seeking.set(true);
                 self.allow_update.set(false);
-                self.send(Command::Update(None, false, observation));
+                self.send(Command::Update(self.change(None), observation));
                 return;
             }
         };
@@ -2386,14 +2593,7 @@ impl Player {
             return;
         }
         self.seeking.set(true);
-        if self
-            .pipeline
-            .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                gst::ClockTime::from_mseconds(media),
-            )
-            .is_err()
-        {
+        if self.media.seek(media).is_err() {
             self.media_error();
         }
     }
@@ -2412,6 +2612,8 @@ impl Player {
             .and_downcast::<gtk::Expander>()
             .is_some_and(|info| info.is_expanded());
         crate::home::clear(&self.tracks);
+        self.render_quality(session);
+        let local = self.local_audio.borrow().clone();
         for (kind, title) in [
             (core::PlaybackTrackKind::Audio, "Audio"),
             (core::PlaybackTrackKind::Subtitle, "Subtitles"),
@@ -2430,18 +2632,20 @@ impl Player {
                 let weak = Rc::downgrade(self);
                 off.connect_clicked(move |_| {
                     if let Some(p) = weak.upgrade() {
-                        p.update(
-                            core::PlaybackTrackChoices {
-                                subtitles_off: true,
-                                ..Default::default()
-                            },
-                            false,
-                        );
+                        p.update(core::PlaybackTrackChoices {
+                            subtitles_off: true,
+                            ..Default::default()
+                        });
                     }
                 });
                 self.tracks.append(&off);
             }
             for track in session.tracks.iter().filter(|t| t.kind == kind) {
+                let audio = kind == core::PlaybackTrackKind::Audio;
+                let selected = match &local {
+                    Some(id) if audio => *id == track.id,
+                    _ => track.selected,
+                };
                 let mode = match track.subtitle_mode {
                     Some(core::PlaybackSubtitleMode::BurnIn) => " · shown in video",
                     Some(core::PlaybackSubtitleMode::Webvtt) => " · separate subtitles",
@@ -2451,27 +2655,26 @@ impl Player {
                     "{}{}{}",
                     track.display_name,
                     mode,
-                    if track.selected { " · selected" } else { "" }
+                    if selected { " · selected" } else { "" }
                 ));
-                if track.selected {
+                if selected {
                     button.add_css_class("track-selected");
                 }
                 button.set_sensitive(
-                    track.available && !track.selected && !blocked(session) && !self.denied.get(),
+                    track.available && !selected && !blocked(session) && !self.denied.get(),
                 );
                 let id = track.id.clone();
-                let audio = kind == core::PlaybackTrackKind::Audio;
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {
                     if let Some(p) = weak.upgrade() {
-                        p.update(
-                            core::PlaybackTrackChoices {
-                                audio_track_id: audio.then(|| id.clone()),
-                                subtitle_track_id: (!audio).then(|| id.clone()),
-                                subtitles_off: false,
-                            },
-                            false,
-                        );
+                        if audio && p.switch_embedded_audio(&id) {
+                            return;
+                        }
+                        p.update(core::PlaybackTrackChoices {
+                            audio_track_id: audio.then(|| id.clone()),
+                            subtitle_track_id: (!audio).then(|| id.clone()),
+                            subtitles_off: false,
+                        });
                     }
                 });
                 self.tracks.append(&button);
@@ -2490,10 +2693,11 @@ impl Player {
         if focused.is_some() {
             let mut child = self.tracks.first_child();
             while let Some(widget) = child {
-                if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                    if button.label() == selected_label && button.grab_focus() {
-                        return;
-                    }
+                if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                    && button.label() == selected_label
+                    && button.grab_focus()
+                {
+                    return;
                 }
                 child = widget.next_sibling();
             }
@@ -2501,27 +2705,145 @@ impl Player {
         }
     }
 
-    fn update(&self, choices: core::PlaybackTrackChoices, fallback: bool) {
+    fn render_quality(self: &Rc<Self>, session: &core::PlaybackSession) {
+        use core::PlaybackQuality as Quality;
+        self.tracks.append(&crate::home::label("Quality", "muted"));
+        let offered = session
+            .transport
+            .as_ref()
+            .is_some_and(|transport| transport.quality.is_some());
+        if !offered {
+            let text = "This server doesn’t offer a choice yet.";
+            self.tracks.append(&crate::home::label(text, "note"));
+            return;
+        }
+        let height = session.transport.as_ref().and_then(|t| t.source_height);
+        for quality in [
+            Quality::Auto,
+            Quality::Original,
+            Quality::UltraHd,
+            Quality::FullHd,
+            Quality::Hd,
+        ] {
+            let selected = *self.quality.borrow() == quality;
+            let size = match quality {
+                Quality::UltraHd => 1440,
+                Quality::FullHd => 720,
+                _ => 0,
+            };
+            // A larger picture than the original only costs the server work.
+            if !selected && height.is_some_and(|height| height <= size) {
+                continue;
+            }
+            let button = menu_button(&format!(
+                "{}{}",
+                quality_name(&quality),
+                if selected { " · selected" } else { "" }
+            ));
+            if selected {
+                button.add_css_class("track-selected");
+            }
+            button.set_sensitive(!selected && !blocked(session) && !self.denied.get());
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.change_quality(quality.clone());
+                }
+            });
+            self.tracks.append(&button);
+        }
+    }
+
+    fn change_quality(&self, quality: core::PlaybackQuality) {
+        if self.busy.get() || !self.allow_update.get() {
+            return;
+        }
+        QUALITY.set(quality.clone());
+        self.quality.replace(quality);
+        self.update(core::PlaybackTrackChoices::default());
+    }
+
+    /// Switches audio without the server when the original file carries the track.
+    fn switch_embedded_audio(self: &Rc<Self>, id: &str) -> bool {
+        if !self.direct_play() || self.preroll.get() || self.seeking.get() || self.denied.get() {
+            return false;
+        }
+        let session = self.session.borrow().clone();
+        let Some(session) = session else { return false };
+        let count = session
+            .tracks
+            .iter()
+            .filter(|track| track.kind == core::PlaybackTrackKind::Audio)
+            .count();
+        let Some(index) = audio_ordinal(&session.tracks, Some(id))
+            .filter(|_| count == self.media.audio_streams())
+        else {
+            return false;
+        };
+        self.local_audio.replace(Some(id.into()));
+        self.media.select_audio(index);
+        // Queued sound of the old track would play for seconds without a flush.
+        let position = self.media.position().unwrap_or(0);
+        self.seeking.set(true);
+        if self.media.seek(position).is_err() {
+            self.media_error();
+            return true;
+        }
+        self.render_tracks(&session);
+        true
+    }
+
+    /// A change that keeps the asked quality and any locally chosen audio.
+    fn change(&self, choices: Option<core::PlaybackTrackChoices>) -> Change {
+        let mut choices = choices;
+        if let Some(id) = self.local_audio.borrow().clone() {
+            choices
+                .get_or_insert_default()
+                .audio_track_id
+                .get_or_insert(id);
+        }
+        Change {
+            choices,
+            fallback: false,
+            quality: Some(self.quality.borrow().clone()),
+        }
+    }
+
+    fn update(&self, choices: core::PlaybackTrackChoices) {
+        self.request(self.change(Some(choices)));
+    }
+
+    /// Asks once for the server's widely playable conversion, from the same position.
+    fn recover(&self) {
+        if self.busy.get() {
+            return;
+        }
+        self.recovering.set(false);
+        let quality = converted_quality(&self.quality.borrow());
+        self.quality.replace(quality);
+        self.request(Change {
+            fallback: true,
+            ..self.change(None)
+        });
+    }
+
+    fn request(&self, change: Change) {
         if self.busy.get()
             || !self.allow_update.get()
             || self.closed.get()
             || self.session.borrow().as_ref().is_none_or(blocked)
-            || (fallback && self.fallback_used.get())
+            || (change.fallback && self.fallback_used.get())
         {
             return;
         }
         self.observe();
         let observation = self.observation();
         self.detach();
-        if fallback {
+        if change.fallback {
             self.fallback_used.set(true);
         }
         self.allow_update.set(false);
-        self.send(Command::Update(
-            (!fallback).then_some(choices),
-            fallback,
-            observation,
-        ));
+        self.send(Command::Update(change, observation));
     }
 
     fn media_error(&self) {
@@ -2538,6 +2860,28 @@ impl Player {
             core::record_native_playback_failure(stage, reason);
         }
         self.observe();
+        let original = self
+            .session
+            .borrow()
+            .as_ref()
+            .and_then(|session| session.transport.as_ref())
+            .is_some_and(|transport| {
+                transport.method != core::PlaybackMethod::Transcode || transport.quality.is_none()
+            });
+        if original
+            && !self.denied.get()
+            && !self.fallback_used.get()
+            && (self.allow_update.get() || self.busy.get())
+        {
+            self.detach();
+            self.seeking.set(false);
+            self.recovering.set(true);
+            self.status
+                .set_text("The original didn’t play. The server is converting it…");
+            self.tell("The original didn’t play here, so the server is converting it.");
+            self.recover();
+            return;
+        }
         self.denied.set(true);
         self.detach();
         self.status

@@ -1,3 +1,4 @@
+use crate::dots::{self, Shape};
 use crate::{
     catalog::{self, Kind},
     poster,
@@ -20,6 +21,8 @@ fn should_resume_search(state: &State) -> bool {
 #[cfg(test)]
 #[path = "home_artwork_lifecycle_tests.rs"]
 mod artwork_lifecycle_tests;
+
+const SHELF_EDGE: i32 = 8;
 
 pub struct App {
     pub state: RefCell<State>,
@@ -81,6 +84,8 @@ pub fn view() -> gtk::Stack {
     let (preferences, settings_warning) = crate::settings::load();
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.add_css_class("screenroom");
+    // Focus shows from the start; a click hides it until a key is pressed.
+    root.add_css_class("remote");
     let sidebar = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .hexpand(false)
@@ -179,6 +184,18 @@ pub fn label(text: &str, class: &str) -> gtk::Label {
         .css_classes([class])
         .build()
 }
+/// A large dot icon over one plain sentence.
+pub fn empty(icon: &str, text: &str) -> gtk::Box {
+    let status = column(16);
+    status.set_halign(gtk::Align::Center);
+    status.set_margin_top(56);
+    status.append(&dots::Icon::new(icon, 96));
+    let text = label(text, "row-heading");
+    text.set_halign(gtk::Align::Center);
+    text.set_justify(gtk::Justification::Center);
+    status.append(&text);
+    status
+}
 pub fn column(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }
@@ -255,7 +272,7 @@ fn brand() -> gtk::DrawingArea {
         let _ = cr.fill();
         for x in [66., 226., 394.] {
             if x == 226. {
-                cr.set_source_rgb(1., 75. / 255., 38. / 255.);
+                cr.set_source_rgb(179. / 255., 199. / 255., 230. / 255.);
             } else {
                 cr.set_source_rgb(0.12, 0.13, 0.14);
             }
@@ -441,25 +458,6 @@ impl App {
             }
         }
     }
-    fn default_library(&self) -> Library {
-        let libraries = catalog::libraries();
-        let pref = self.preferences.borrow();
-        if pref
-            .scope
-            .as_ref()
-            .is_none_or(|scope| scope.library_id.is_empty())
-        {
-            return Library::default();
-        }
-        Library(
-            libraries
-                .iter()
-                .find(|l| Some(&l.id) == pref.scope.as_ref().map(|s| &s.library_id))
-                .or(libraries.first())
-                .map(|l| l.id.clone())
-                .unwrap_or_default(),
-        )
-    }
     fn cancel_load(&self) {
         if let Some(task) = self.load_task.borrow_mut().take() {
             task.abort();
@@ -475,10 +473,10 @@ impl App {
     pub fn reload_catalog(self: &Rc<Self>) {
         self.cancel_load();
         self.cancel_search();
-        if self.home_dirty.get() {
-            if let Ok(client) = &self.client {
-                client.invalidate_reads();
-            }
+        if self.home_dirty.get()
+            && let Ok(client) = &self.client
+        {
+            client.invalidate_reads();
         }
         self.browse_paging.replace(crate::paging::Paging::default());
         self.generation.advance();
@@ -1163,25 +1161,30 @@ impl App {
         self.render_settings_notice();
         if self.loading.get() || self.error.borrow().is_some() {
             let (loading, _) = self.load_copy();
-            let status = column(16);
-            status.set_halign(gtk::Align::Center);
-            status.set_margin_top(72);
             if self.loading.get() {
-                let spinner = gtk::Spinner::new();
-                spinner.set_size_request(32, 32);
-                spinner.set_spinning(true);
-                status.append(&spinner);
-            }
-            status.append(&label(
-                self.error.borrow().as_deref().unwrap_or(loading),
-                "row-heading",
-            ));
-            if !self.loading.get() {
+                let state = self.state.borrow();
+                let shape = if state.detail.is_some() || !state.path.is_empty() {
+                    Shape::Detail
+                } else if state.screen == Screen::Home {
+                    Shape::Shelves
+                } else {
+                    Shape::Grid
+                };
+                let blocks = dots::Loading::new(shape);
+                accessible_label(&blocks, loading);
+                content.append(&blocks);
+            } else {
+                let error = self.error.borrow();
+                let status = empty(
+                    "network-error-symbolic",
+                    error.as_deref().unwrap_or(loading),
+                );
                 let retry = self.button("Retry", |app| app.reload());
                 retry.add_css_class("preferred");
+                retry.set_halign(gtk::Align::Center);
                 status.append(&retry);
+                content.append(&status);
             }
-            content.append(&status);
             self.page.set_child(Some(&clamp));
             return;
         }
@@ -1209,14 +1212,12 @@ impl App {
                     }
                     let title = column(2);
                     title.set_hexpand(true);
+                    title.set_margin_start(SHELF_EDGE);
                     title.append(&label("Home", "heading"));
                     if !state.library.0.is_empty() {
                         title.append(&label(&state.library.label(), "muted"));
                     }
                     heading.append(&title);
-                    heading.append(&self.button("Browse libraries", |app| {
-                        app.navigate(Screen::Browse, app.default_library())
-                    }));
                     content.append(&titlebar(&heading));
                     let catalog_items = &items;
                     let mut has_rows = false;
@@ -1226,7 +1227,9 @@ impl App {
                         }
                         has_rows = true;
                         let section = column(8);
-                        section.append(&label(&shelf.title, "row-heading"));
+                        let shelf_title = label(&shelf.title, "row-heading");
+                        shelf_title.set_margin_start(SHELF_EDGE);
+                        section.append(&shelf_title);
                         if let Some(error) = shelf.error {
                             section.append(&label(error, "warning"));
                             let retry = self.button("Retry Home", |app| app.retry_home());
@@ -1241,8 +1244,9 @@ impl App {
                         row.add_css_class("poster-row");
                         row.set_margin_top(8);
                         row.set_margin_bottom(20);
-                        row.set_margin_start(8);
-                        row.set_margin_end(8);
+                        // Room for the focus outline, given back by the shelf title below.
+                        row.set_margin_start(SHELF_EDGE);
+                        row.set_margin_end(SHELF_EDGE);
                         for (id, progress) in shelf.items {
                             if let Some(index) = catalog_items.iter().position(|i| i.id == id) {
                                 let item = &catalog_items[index];
@@ -1275,7 +1279,7 @@ impl App {
                         content.append(&section);
                     }
                     if !has_rows {
-                        content.append(&label("No titles on Home yet.", "muted"));
+                        content.append(&empty("go-home-symbolic", "No titles on Home yet."));
                     }
                 }
                 Screen::Browse => {
@@ -1318,7 +1322,7 @@ impl App {
                         .filter_map(|id| items.iter().position(|item| &item.id == id))
                         .collect::<Vec<_>>();
                     if indices.is_empty() {
-                        content.append(&label("No titles here.", "muted"));
+                        content.append(&empty("view-grid-symbolic", "No titles here."));
                     }
                     let grid = self.grid(&indices);
                     self.browse_grid.replace(grid.downgrade());
@@ -1436,13 +1440,13 @@ impl App {
         }
         let mut child = line.first_child();
         while let Some(widget) = child {
-            if let Some(button) = widget.downcast_ref::<gtk::Button>() {
-                if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                    label.set_wrap(false);
-                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    label.set_max_width_chars(26);
-                    button.set_tooltip_text(Some(label.text().as_str()));
-                }
+            if let Some(button) = widget.downcast_ref::<gtk::Button>()
+                && let Some(label) = button.child().and_downcast::<gtk::Label>()
+            {
+                label.set_wrap(false);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_max_width_chars(26);
+                button.set_tooltip_text(Some(label.text().as_str()));
             }
             child = widget.next_sibling();
         }
@@ -1620,14 +1624,16 @@ impl App {
         primary.add_css_class("preferred");
         accessible_label(&primary, play);
         playback.insert(&primary, -1);
-        let id = item.id.clone();
-        let title = item.title.clone();
-        playback.insert(
-            &self.button("Start over", move |app| {
-                app.play_item(id.clone(), title.clone(), true)
-            }),
-            -1,
-        );
+        if play == "Resume" {
+            let id = item.id.clone();
+            let title = item.title.clone();
+            playback.insert(
+                &self.button("Start over", move |app| {
+                    app.play_item(id.clone(), title.clone(), true)
+                }),
+                -1,
+            );
+        }
         playback
     }
     fn detail(self: &Rc<Self>, index: usize) -> gtk::Box {
@@ -1654,11 +1660,18 @@ impl App {
         if let Some(runtime) = &item.runtime {
             info.push(runtime.clone());
         }
-        if let Some(percent) = progress.filter(|p| (1..100).contains(p)) {
+        let started = progress.filter(|p| (1..100).contains(p));
+        if let Some(percent) = started {
             info.push(format!("{percent}% complete"));
         }
         if !info.is_empty() {
             text.append(&label(&info.join(" · "), "muted"));
+        }
+        if let Some(percent) = started {
+            let level = dots::Level::new(f64::from(percent) / 100.);
+            level.set_halign(gtk::Align::Start);
+            level.set_width_request(280);
+            text.append(&level);
         }
         if playable {
             text.append(&self.play_actions(item, progress));
@@ -1777,8 +1790,8 @@ impl App {
                 let art = catalog::person_art(person);
                 if let Some(art) = &art {
                     card.append(&poster::picture(
-                        catalog::text(&art, "file"),
-                        catalog::text(&art, "label"),
+                        catalog::text(art, "file"),
+                        catalog::text(art, "label"),
                         140,
                         140,
                     ));

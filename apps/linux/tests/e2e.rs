@@ -571,7 +571,7 @@ fn home_playback_state_uses_row_override_and_canonical_fallback() {
 
 async fn home_ready(session: &Arc<Session>) -> Result {
     visible(session, "Home").await?;
-    visible(session, "Browse libraries").await?;
+    visible(session, "All libraries").await?;
     if let Ok(label) = std::env::var("E2E_REQUIRED_LABEL") {
         visible(session, &label).await?;
     }

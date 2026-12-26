@@ -63,7 +63,7 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgtk-4-1 libadwaita-1-0 mutter pipewire wireplumber dbus-daemon coreutils \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire \
-    gstreamer1.0-gtk4 gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-x gstreamer1.0-tools \
+    gstreamer1.0-gtk4 gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-tools \
     at-spi2-core adwaita-icon-theme librsvg2-common fonts-dejavu-core curl socat python3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 e2e \

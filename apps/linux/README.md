@@ -18,12 +18,14 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - The sidebar expands within the layout and stays available across Home, libraries, search, and details.
 - Libraries contain responsive poster grids; series open seasons, and seasons open episodes.
 - Title details place the poster beside the summary and synopsis, followed by full-width Cast and Crew sections. Below 600 logical content pixels, the header stacks.
-- Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** starts at zero.
+- Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** appears beside **Resume** and starts at zero.
 - General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
 - People use adaptive grids with 140×140 portraits or honest placeholders, wrapping names and roles, and labels identifying character stills.
 - The provider row uses server identities, statuses, URLs, rating provider and scale. Its native disclosure shows vote counts, snapshot dates, and provider references; unknown votes, zero votes, and absent ratings remain distinct.
 - Clickable breadcrumbs return to libraries, series, seasons, or search results.
 - Search preserves its scope, query, and options across detail navigation.
+- Arrow keys, Enter and Back reach every screen. Focus shows as a warm outline, and scrolling glides to it. The wheel and touchpad scroll without moving focus.
+- A page chosen by key closes the expanded sidebar; a page chosen by pointer leaves it open.
 - Arrow keys move through cards and sidebar controls. Enter opens the selection. Escape closes open options first. Back and Alt+Left restore native view history, scope, search options, pages, scroll position, and title/search focus.
 - The app retains at most eight view snapshots in memory. Profile changes clear these snapshots.
 - Search waits 350 milliseconds after query edits and supports clear, blank, and no-results states.
@@ -32,10 +34,12 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - Inline settings offer PostgreSQL full-text search, title similarity, and exact vector Semantic search with explicit lexical degradation.
 - Title only disables Semantic. Its later removal does not restore Semantic automatically.
 - Search settings persist in validated version-1 private XDG JSON through atomic file replacement.
-- Refresh aborts prior loads and searches, invalidates core reads, and reloads server data. Loading, completion, and errors reflect actual reads; there is no mock refresh counter or authentication flow.
+- **Refresh** in the expanded sidebar aborts prior loads and searches, invalidates core reads, and reloads server data. Loading, completion, and errors reflect actual reads; there is no mock refresh counter or authentication flow.
 
-The app uses native GTK widgets, server artwork, and Cairo placeholders without a web view.
-Its app-scoped CSS matches the neutral dark web design; the app requests libadwaita's dark color scheme.
+The app uses native GTK widgets and server artwork without a web view. A missing poster shows the title on a plain plate.
+`src/theme.css` holds the dot theme: a black background, near-black plates, warm white for the person's place, blue for status and progress, and coral for problems.
+`src/dots.rs` draws dot levels, numerals, icons, activity and loading blocks from cached textures. Only activity and loading blocks animate, and only while visible.
+Posters and video carry no dots.
 Navigation state resets when the process exits. Device-local preferences survive app and backend restarts independently.
 The default settings path is `$XDG_CONFIG_HOME/screenroom/settings.json`, or `$HOME/.config/screenroom/settings.json`.
 `SCREENROOM_SETTINGS_PATH` overrides the path; `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates test files.
@@ -49,7 +53,7 @@ The core owns all RPC and artwork HTTP requests; no API key participates.
 A two-thread Tokio runtime executes requests and raster image decode outside GTK's main thread.
 GTK's main context publishes metadata before artwork. A serial, bounded artwork task prioritizes cards near the viewport and updates native pictures as bytes arrive.
 Append and watch-state updates retain textures for stable artwork URLs.
-The pixel cache caps at 256 entries and 96 MiB; the texture cache caps at 512 entries and 32 MiB.
+The pixel cache caps at 256 entries and 96 MiB; the texture cache caps at 512 entries and 96 MiB.
 Live pictures retain their textures independently of cache eviction.
 Request generations reject stale results; query edits abort superseded requests. View destruction cancels core requests.
 Initial load, error, retry, empty results, and missing-image states never substitute embedded catalog data.
@@ -62,7 +66,7 @@ The server supplies stable artwork references, regardless of name variations.
 
 ## Native run
 
-Use an edition-2024 Rust toolchain, `pkg-config`, GTK 4.10+ development libraries, libadwaita development libraries, and GStreamer development libraries.
+Use an edition-2024 Rust toolchain, `pkg-config`, GTK 4.14+ development libraries, libadwaita development libraries, and GStreamer development libraries.
 The Docker build pins Rust 1.98.1 and Debian 13 (Trixie).
 On Debian 13, development packages include `libgtk-4-dev`, `libadwaita-1-dev`, `libgstreamer1.0-dev`, and `pkg-config`.
 Debian Trixie runtime dependencies:
@@ -70,17 +74,17 @@ Debian Trixie runtime dependencies:
 | Package | Player requirement |
 | --- | --- |
 | `gstreamer1.0-gtk4` | `gtk4paintablesink` embedded video sink |
-| `gstreamer1.0-plugins-base` | Playback, audio conversion, subtitle parsing, and subtitle overlay |
-| `gstreamer1.0-plugins-good` | HTTP, MP4, AAC parser, and adaptive demux |
-| `gstreamer1.0-plugins-bad` | HLS, MPEG-TS demux, and H.264 parser |
-| `gstreamer1.0-libav` | Software H.264 and AAC decoders |
-| `gstreamer1.0-x` | Pango text overlay for WebVTT |
+| `gstreamer1.0-plugins-base` | Playback, audio conversion, and subtitle parsing |
+| `gstreamer1.0-plugins-good` | HTTP, MP4, Matroska, AAC parser, and adaptive demux |
+| `gstreamer1.0-plugins-bad` | HLS, MPEG-TS demux, video parsers, and VA-API hardware decoders |
+| `gstreamer1.0-libav` | Software video decoders and AAC, AC-3, E-AC-3, DTS and TrueHD audio |
 | `gstreamer1.0-tools` | Plugin inspection |
 | `gstreamer1.0-pipewire` | PipeWire integration for the compositor harness |
 
 The [Debian Trixie package index](https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz) lists these packages.
 The runtime image installs these packages explicitly. Its build stage includes `libgstreamer1.0-dev` and `libgstreamer-plugins-base1.0-dev`.
-Distribution package names vary.
+Distribution package names vary. Arch Linux packages the VA-API decoders separately as `gst-plugin-va`.
+Hardware decoding also needs the GPU's VA-API driver, such as `intel-media-driver` for Intel or Mesa for AMD.
 
 Check factory availability on Linux without a media endpoint or playback pipeline:
 
@@ -89,7 +93,7 @@ sh apps/linux/scripts/check-playback-plugins.sh
 ```
 
 The image also exposes this check as `screenroom-check-playback-plugins`.
-The check disables registry-cache updates and exits nonzero if a required factory is absent.
+The check disables registry-cache updates and exits nonzero if a required factory is absent. It lists hardware decoders without requiring them.
 Factory availability does not prove decoder operation, subtitle synchronization, or audio/video output.
 
 From the repository root:
@@ -136,10 +140,32 @@ The headless library target tests presentation, navigation, pagination, timeline
 
 The player offers play/pause, seek, time labels, mute, volume, fullscreen, audio choices, subtitle choices, and explicit Off.
 Playback opens fullscreen in the main window. Closing the player returns to the same details page and restores the previous fullscreen state.
-The gateway negotiates every track change. WebVTT uses gateway subtitle URLs; burn-in remains a gateway transport choice.
-The app advertises only installed software H.264/AAC decoders, MP4 demux, supported HLS components, and subtitle components.
+The gateway negotiates track changes, except embedded audio during direct play, which the player switches itself.
+WebVTT uses gateway subtitle URLs, and GTK draws the captions; burn-in remains a gateway transport choice.
+`src/media.rs` owns the pipeline and the capability probe. It opens each decoder once and advertises only those that work, hardware first: H.264, HEVC, AV1 and VP9 with their largest size and bit depth.
+Software decoders count up to 1920×1080. HDR counts from GTK 4.16 with GTK sink 0.14; otherwise the server converts HDR titles.
+Decoded frames stay in GPU buffers up to the screen. The diagnostics line and the measuring command show the memory type.
+
+**Quality** in the player settings offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts until the app exits.
+A server without this feature shows a short note instead.
+If the original fails or shows no picture within 20 seconds, the player asks once for a conversion, keeps the position, and says so.
+The player buffers up to 20 seconds or 128 MiB. It pauses when little is left and resumes by itself.
+
+Press `i` or Info for the diagnostics line: mode, codec, resolution, decoder and dropped frames. It is off by default.
 An absent sink or required decoder produces an explicit error. Runtime plugin or transport failures stop local media.
-The compatible-transcode action permits one fallback per session.
+One conversion fallback is available per session, automatic or from the settings menu.
+
+### Measure playback
+
+```sh
+screenroom-linux --measure "Title" --quality original --seconds 30
+screenroom-linux --measure /path/to/file.mkv --seconds 30
+```
+
+The first argument is an exact title, an item ID, or a local file. A title needs a desktop session, opens a real playback session, and closes it at the end; it can change watch progress.
+`--quality` takes `auto`, `original`, `4k`, `1080p` or `720p`. `--at SECONDS` sets the start, and `--sound` turns sound on.
+The command prints mode, codec, resolution, decoder, memory type, average frame rate, dropped frames and waiting time, then the same numbers as one JSON line. It prints no URLs or tokens.
+Hardware decoding without copies shows a decoder marked `hardware` and memory `DMABuf`.
 
 Close, Escape, background, profile change, app disposal, or player replacement stops local media immediately.
 No picture-in-picture or background playback exists.

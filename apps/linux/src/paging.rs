@@ -35,6 +35,7 @@ impl Paging {
         self.failed = false;
         Some(self.next.clone())
     }
+    #[allow(clippy::result_unit_err)]
     pub fn accept(
         &mut self,
         ids: impl IntoIterator<Item = String>,
