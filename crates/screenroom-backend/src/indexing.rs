@@ -72,6 +72,16 @@ pub struct Configuration {
     #[serde(default = "default_skip")]
     pub artwork: ArtworkPolicy,
 }
+/// Twelve attempts spread over about seven hours, so an outage is waited out.
+pub const PATIENT_RETRY: RetryPolicy = RetryPolicy {
+    max_attempts: 12,
+    base_seconds: 60,
+    cap_seconds: 3600,
+    jitter_percent: 25,
+};
+pub const DEFAULT_INTERVAL_SECONDS: i32 = 21_600;
+/// No sync may hold its source longer than this, whatever its saved policy says.
+const MAX_RUN_SECONDS: i32 = 172_800;
 fn default_skip() -> ArtworkPolicy {
     ArtworkPolicy {
         posters: PosterPolicy {
@@ -93,12 +103,12 @@ impl Configuration {
         Self {
             indexing: 1,
             enabled: true,
-            automatic_runs: false,
-            cadence_seconds: 3600,
+            automatic_runs: true,
+            cadence_seconds: DEFAULT_INTERVAL_SECONDS,
             reconcile_seconds: default_reconcile(),
             overlap_seconds: default_overlap(),
             source_concurrency: default_concurrency(),
-            mode: Mode::Full,
+            mode: Mode::Incremental,
             components: Components {
                 metadata: true,
                 artwork: true,
@@ -116,13 +126,13 @@ impl Configuration {
             },
             operator_profile_id,
             limits: Limits {
-                work_requests: 100,
-                work_records: 100,
+                work_requests: 400,
+                work_records: 400,
                 lifetime_requests: 10_000_000,
                 lifetime_records: 10_000_000,
-                deadline_seconds: 2_592_000,
+                deadline_seconds: 86_400,
                 work_timeout_seconds: 240,
-                retry: RetryPolicy::default(),
+                retry: PATIENT_RETRY,
             },
             artwork: default_skip(),
         }
@@ -364,7 +374,7 @@ impl IndexingRepository {
         let c = &request.configuration;
         require_locator(&mut tx, source).await?;
         crate::repair::validate_scope(&mut tx, source, &c.scope).await?;
-        let busy:Option<Uuid>=sqlx::query_scalar("SELECT r.id FROM ingest.runs r WHERE r.source_id=$1 AND (r.state IN ('running','paused') OR EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.state IN ('ready','leased'))) LIMIT 1").bind(source).fetch_optional(&mut *tx).await?;
+        let busy:Option<Uuid>=sqlx::query_scalar("SELECT r.id FROM ingest.runs r WHERE r.source_id=$1 AND (r.state IN ('running','paused') OR (r.state<>'failed' AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.state IN ('ready','leased')))) LIMIT 1").bind(source).fetch_optional(&mut *tx).await?;
         if let Some(run_id) = busy {
             return Err(Error::SourceBusy {
                 source_id: source,
@@ -450,7 +460,14 @@ impl IndexingRepository {
             c.mode
         };
         let run = ingest::start_selection_locked(&mut tx, &p, &c.execution()).await?;
-        if run.selection_snapshot != c.execution() {
+        // Page budgets do not change what a sync covers.
+        let scope = |mut selection: Value| {
+            if let Some(fields) = selection.as_object_mut() {
+                fields.remove("work_budget");
+            }
+            selection
+        };
+        if scope(run.selection_snapshot.clone()) != scope(c.execution()) {
             return Err(Error::Stale);
         }
         let binding_current:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM ingest.indexing_runs ir JOIN catalog.sources s ON s.id=$2 WHERE ir.run_id=$1 AND ir.source_configuration<>s.configuration)").bind(run.id).bind(p.source_id).fetch_one(&mut *tx).await?;
@@ -472,10 +489,10 @@ impl IndexingRepository {
         }
         // A narrowed manual run cannot advance the saved policy's whole-scope watermark.
         let whole_scope = c.scope == Configuration::from_value(&p.selection_json)?.scope;
-        sqlx::query("INSERT INTO ingest.indexing_runs(run_id,source_configuration,mode,lower_watermark,candidate_watermark) SELECT $1,configuration,$3,$4,$5 FROM catalog.sources WHERE id=$2 ON CONFLICT(run_id) DO NOTHING")
+        sqlx::query("INSERT INTO ingest.indexing_runs(run_id,source_configuration,mode,lower_watermark,candidate_watermark,trigger) SELECT $1,configuration,$3,$4,$5,$6 FROM catalog.sources WHERE id=$2 ON CONFLICT(run_id) DO NOTHING")
             .bind(run.id).bind(p.source_id).bind(match actual_mode { Mode::Full=>"full",Mode::Reconcile=>"reconcile",Mode::Repair=>"repair",Mode::Incremental=>"incremental" })
             .bind(watermark.map(|w| w-chrono::Duration::seconds(i64::from(c.overlap_seconds))))
-            .bind(if whole_scope && c.mode!=Mode::Repair { Some(run.started_at) } else { None }).execute(&mut *tx).await?;
+            .bind(if whole_scope && c.mode!=Mode::Repair { Some(run.started_at) } else { None }).bind(if automatic { "automatic" } else { "manual" }).execute(&mut *tx).await?;
         sqlx::query("UPDATE ingest.policies SET next_due_at=clock_timestamp()+make_interval(secs=>incremental_seconds) WHERE id=$1").bind(p.id).execute(&mut *tx).await?;
         save(&mut tx, request.request_id, "start", &input, json!(run)).await?;
         Ok((run, tx))
@@ -529,8 +546,10 @@ pub fn needs_model(p: &Policy) -> Result<bool> {
     }
 }
 pub fn deadline(run: &Run) -> Result<Option<DateTime<Utc>>> {
-    Ok(configuration(run)?
-        .map(|c| run.started_at + chrono::Duration::seconds(i64::from(c.limits.deadline_seconds))))
+    Ok(configuration(run)?.map(|c| {
+        run.started_at
+            + chrono::Duration::seconds(i64::from(c.limits.deadline_seconds.min(MAX_RUN_SECONDS)))
+    }))
 }
 pub(crate) async fn check_deadline(tx: &mut Transaction<'_, Postgres>, run: &Run) -> Result<()> {
     if let Some(deadline) = deadline(run)? {
@@ -545,13 +564,15 @@ pub(crate) async fn check_deadline(tx: &mut Transaction<'_, Postgres>, run: &Run
     Ok(())
 }
 
+/// Moves the change watermark. Images that failed do not hold it back, because every
+/// sync looks for missing images itself.
 pub(crate) async fn settle(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<()> {
     let state: Run = sqlx::query_as("SELECT * FROM ingest.runs WHERE id=$1")
         .bind(run)
         .fetch_one(&mut **tx)
         .await?;
     check_deadline(tx, &state).await?;
-    let eligible: Option<(Uuid, i64, DateTime<Utc>, String, i32)> = sqlx::query_as("SELECT r.policy_id,r.policy_version,ir.candidate_watermark,ir.mode,p.reconcile_seconds FROM ingest.indexing_runs ir JOIN ingest.runs r ON r.id=ir.run_id JOIN ingest.policies p ON p.id=r.policy_id JOIN catalog.sources s ON s.id=r.source_id WHERE r.id=$1 AND ir.settled_at IS NULL AND ir.candidate_watermark IS NOT NULL AND r.state='complete' AND p.enabled AND p.version=r.policy_version AND s.state='enabled' AND s.configuration=ir.source_configuration AND NOT EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.state<>'complete')")
+    let eligible: Option<(Uuid, i64, DateTime<Utc>, String, i32)> = sqlx::query_as("SELECT r.policy_id,r.policy_version,ir.candidate_watermark,ir.mode,p.reconcile_seconds FROM ingest.indexing_runs ir JOIN ingest.runs r ON r.id=ir.run_id JOIN ingest.policies p ON p.id=r.policy_id JOIN catalog.sources s ON s.id=r.source_id WHERE r.id=$1 AND ir.settled_at IS NULL AND ir.candidate_watermark IS NOT NULL AND r.state='complete' AND p.enabled AND p.version=r.policy_version AND s.state='enabled' AND s.configuration=ir.source_configuration AND NOT EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.kind IN ('ingest','embedding','artwork') AND j.state IN ('ready','leased')) AND NOT EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.kind IN ('ingest','embedding','artwork') AND j.state IN ('failed','cancelled') AND NOT j.input ? 'fetch')")
         .bind(run).fetch_optional(&mut **tx).await?;
     let Some((policy, version, candidate, mode, reconcile)) = eligible else {
         return Ok(());

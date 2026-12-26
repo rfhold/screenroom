@@ -575,21 +575,6 @@ async fn postgres_watermark_waits_for_successful_followups_and_never_cancel() {
         .await
         .unwrap()
         .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    screenroom_backend::queue::enqueue(
-        &mut tx,
-        &screenroom_backend::queue::Enqueue {
-            queue: "indexing",
-            scope_id: run.id,
-            kind: "settlement_probe",
-            dedupe_key: "settlement-fixture",
-            input: &json!({}),
-            requirements: &[],
-        },
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
     assert!(
         ingest
             .claim_canonical("other-replica", 60, &caps)
@@ -603,7 +588,7 @@ async fn postgres_watermark_waits_for_successful_followups_and_never_cancel() {
             .await
             .unwrap()
             .source_concurrency,
-        1
+        0
     );
     assert_eq!(
         ingest
@@ -611,8 +596,23 @@ async fn postgres_watermark_waits_for_successful_followups_and_never_cancel() {
             .await
             .unwrap()
             .blocked,
-        1
+        0
     );
+    let mut tx = pool.begin().await.unwrap();
+    screenroom_backend::queue::enqueue(
+        &mut tx,
+        &screenroom_backend::queue::Enqueue {
+            queue: "indexing",
+            scope_id: run.id,
+            kind: "embedding",
+            dedupe_key: "settlement-fixture",
+            input: &json!({}),
+            requirements: &[],
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     ingest
         .commit_traversal_page(
             &claim,
@@ -781,6 +781,7 @@ async fn postgres_watermark_waits_for_successful_followups_and_never_cancel() {
                 libraries: ["a", "collections"]
                     .into_iter()
                     .map(|id| screenroom_backend::ingest::LibraryWrite {
+                        kind: None,
                         public_id: id.into(),
                         external_id: id.into(),
                         title: id.into(),

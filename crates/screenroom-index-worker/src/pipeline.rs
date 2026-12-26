@@ -53,6 +53,22 @@ pub enum Step {
     Stale,
 }
 
+fn pause(failures: u32) -> Duration {
+    Duration::from_secs((1 << failures.min(5)).min(30))
+}
+fn lane_failed(lane: &str, error: &Error, failures: u32) -> u32 {
+    // Database errors can quote statements, so only the class is logged.
+    let class = match error {
+        Error::Database(_) => "database",
+        Error::Connection(code) => code,
+        Error::Unavailable => "unavailable",
+        Error::Stale => "stale",
+        _ => "invalid",
+    };
+    tracing::warn!(lane, class, "sync lane failed and will try again");
+    failures.saturating_add(1)
+}
+
 pub struct Worker {
     pub(crate) pool: PgPool,
     pub(crate) ingest: IngestRepository,
@@ -63,6 +79,16 @@ pub struct Worker {
     pub(crate) storage: ObjectStorage,
     pub(crate) model: Option<Model>,
     pub(crate) connections: screenroom_backend::connections::ConnectionRepository,
+    /// Verified Jellyfin clients by source key, with the time of the last check.
+    pub(crate) providers: tokio::sync::Mutex<
+        std::collections::HashMap<
+            String,
+            (
+                std::time::Instant,
+                screenroom_catalog_adapter::jellyfin::LiveJellyfin,
+            ),
+        >,
+    >,
     owner: String,
     due_cursor: tokio::sync::Mutex<Option<(DateTime<Utc>, Uuid)>>,
     pub(crate) metrics: Option<(QueueMetrics, WorkerMetrics)>,
@@ -111,6 +137,7 @@ impl Worker {
                 pool.clone(),
             )?,
             owner,
+            providers: Default::default(),
             due_cursor: tokio::sync::Mutex::new(None),
             metrics: None,
         })
@@ -182,10 +209,92 @@ impl Worker {
             )
             .await
     }
+    /// Keeps syncs going without anyone looking: ends expired work, resumes or replaces
+    /// stuck runs, and starts what is due.
+    pub async fn maintain(&self) -> Result<()> {
+        self.ingest.upkeep().await?;
+        self.sync().recover(None).await?;
+        while !self.start_due().await?.1 {}
+        Ok(())
+    }
+    pub fn sync(&self) -> screenroom_backend::sync::SyncRepository {
+        screenroom_backend::sync::SyncRepository::new(self.pool.clone())
+    }
+    /// One scan lane, `images` image lanes and upkeep, until `shutdown`. A failing
+    /// database or dependency slows a lane down; it never ends the worker.
+    pub async fn serve(
+        self: std::sync::Arc<Self>,
+        images: usize,
+        shutdown: impl Future<Output = ()>,
+    ) -> Result<()> {
+        let mut lanes = tokio::task::JoinSet::new();
+        let worker = self.clone();
+        lanes.spawn(async move {
+            let mut failures = 0;
+            let mut tick = 0_u64;
+            loop {
+                match worker.maintain().await {
+                    Ok(()) => failures = 0,
+                    Err(error) => failures = lane_failed("upkeep", &error, failures),
+                }
+                if tick.is_multiple_of(12)
+                    && let Err(error) = worker.sync().prune().await
+                {
+                    lane_failed("prune", &error, 0);
+                }
+                tick += 1;
+                tokio::time::sleep(pause(failures).max(Duration::from_secs(5))).await;
+            }
+        });
+        let scan: &[&str] = &["ingest"];
+        let image: &[&str] = &["artwork", "embedding"];
+        for kinds in std::iter::once(scan).chain(std::iter::repeat_n(image, images)) {
+            let worker = self.clone();
+            lanes.spawn(async move {
+                let mut failures = 0;
+                // More work often appears moments later, so a lane looks again soon at first.
+                let mut idle = Duration::from_millis(50);
+                loop {
+                    match worker.lane_step(kinds).await {
+                        Ok(Step::Idle) => {
+                            failures = 0;
+                            tokio::time::sleep(idle).await;
+                            idle = (idle * 2).min(Duration::from_secs(2));
+                        }
+                        Ok(step) => {
+                            failures = 0;
+                            idle = Duration::from_millis(50);
+                            tracing::debug!(outcome=?step,"worker job processed");
+                        }
+                        Err(error) => {
+                            failures = lane_failed(kinds[0], &error, failures);
+                            tokio::time::sleep(pause(failures)).await;
+                        }
+                    }
+                }
+            });
+        }
+        let ended = tokio::select! {
+            _ = shutdown => false,
+            _ = lanes.join_next() => true,
+        };
+        lanes.shutdown().await;
+        let released = self.ingest.release_owner(&self.owner).await?;
+        tracing::info!(released, "worker leases handed back");
+        if ended {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+    /// Takes one job of any kind, after lease and deadline upkeep.
     pub async fn step(&self) -> Result<Step> {
+        self.ingest.upkeep().await?;
+        self.lane_step(&["ingest", "embedding", "artwork"]).await
+    }
+    pub async fn lane_step(&self, kinds: &[&str]) -> Result<Step> {
         let Some(claim) = self
             .ingest
-            .claim_canonical(&self.owner, 300, &self.capabilities().await?)
+            .claim_lane(&self.owner, 300, &self.capabilities().await?, Some(kinds))
             .await?
         else {
             return Ok(Step::Idle);
@@ -252,7 +361,12 @@ impl Worker {
                     Error::Connection(_) => (Transient, "connection_unavailable"),
                     Error::Stale => unreachable!(),
                 };
-                match self.ingest.fail(&claim, class, code, None).await {
+                let failed = if claim.kind == "artwork" {
+                    self.ingest.fail_artwork(&claim, class, code).await
+                } else {
+                    self.ingest.fail(&claim, class, code, None).await
+                };
+                match failed {
                     Ok(()) => self.settled_step(&claim, true).await,
                     Err(Error::Stale) => Ok(Step::Stale),
                     Err(e) => Err(e),

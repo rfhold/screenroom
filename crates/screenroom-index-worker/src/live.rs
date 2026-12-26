@@ -30,7 +30,7 @@ impl Worker {
         use screenroom_backend::ingest::{
             OperationClass, RequestErrorClass, RequestOutcome, RequestOutcomeWrite,
         };
-        let mut resolved = self.connections.resolve(source).await?;
+        let mut resolved = self.connections.resolve_for_indexing(source).await?;
         resolved.provider = self.transport(claim).provider(resolved.provider);
         let receipt = self
             .ingest
@@ -88,7 +88,39 @@ impl Worker {
                 .await?;
             return Ok(None);
         }
+        self.providers.lock().await.insert(
+            source.into(),
+            (std::time::Instant::now(), resolved.provider.clone()),
+        );
         Ok(Some(resolved.provider))
+    }
+    /// One verified client per source, shared by the image lanes and checked again
+    /// every minute, so an image costs one request and not two.
+    pub(crate) async fn shared_provider(
+        &self,
+        claim: &Claim,
+        source: &str,
+    ) -> Result<screenroom_catalog_adapter::jellyfin::Result<LiveJellyfin>> {
+        use screenroom_catalog_adapter::jellyfin::Error as ProviderError;
+        let mut providers = self.providers.lock().await;
+        let fresh = providers
+            .get(source)
+            .filter(|(checked, _)| checked.elapsed() < std::time::Duration::from_secs(60))
+            .map(|(_, provider)| provider.clone());
+        let provider = if let Some(provider) = fresh {
+            provider
+        } else {
+            let resolved = self.connections.resolve_for_indexing(source).await?;
+            let provider = self.transport(claim).provider(resolved.provider.clone());
+            match provider.server_identity().await {
+                Ok(identity) if resolved.validate_identity(&identity).is_ok() => {}
+                Ok(_) => return Ok(Err(ProviderError::InvalidServerIdentity)),
+                Err(error) => return Ok(Err(error)),
+            }
+            providers.insert(source.into(), (std::time::Instant::now(), provider.clone()));
+            provider
+        };
+        Ok(Ok(self.transport(claim).provider(provider)))
     }
 }
 

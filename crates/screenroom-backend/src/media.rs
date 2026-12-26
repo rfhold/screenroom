@@ -338,7 +338,7 @@ impl MediaRepository {
             return Err(Error::Invalid("artwork publication"));
         }
         let mut tx = self.pool.begin().await?;
-        let (_, policy) = guard(&mut tx, claim).await?;
+        let (run, policy) = guard(&mut tx, claim).await?;
         let input: Value = sqlx::query_scalar("SELECT input FROM queue.jobs WHERE id=$1")
             .bind(claim.id)
             .fetch_one(&mut *tx)
@@ -375,8 +375,7 @@ impl MediaRepository {
             return Err(Error::Stale);
         }
         let art = job.artwork_id;
-        let id:Uuid=sqlx::query_scalar("INSERT INTO media.objects(storage_scope,sha256,bucket,object_key,mime,byte_length,width,height) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(storage_scope,sha256) DO UPDATE SET state='ready' WHERE media.objects.object_key=EXCLUDED.object_key AND media.objects.byte_length=EXCLUDED.byte_length AND media.objects.mime=EXCLUDED.mime RETURNING id")
-            .bind(object.source).bind(&object.location.sha256).bind(&object.location.bucket).bind(&object.location.object_key).bind(&object.location.mime).bind(object.location.byte_length).bind(object.width as i32).bind(object.height as i32).fetch_optional(&mut *tx).await?.ok_or(Error::Invalid("object metadata mismatch"))?;
+        let id = write_object(&mut tx, object).await?;
         let n=sqlx::query("INSERT INTO media.variants(artwork_id,source_id,revision,variant,object_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(artwork_id,revision,variant) DO UPDATE SET object_id=EXCLUDED.object_id WHERE media.variants.object_id=EXCLUDED.object_id")
             .bind(art).bind(object.source).bind(job.revision).bind(job.variant.as_str()).bind(id).execute(&mut *tx).await?.rows_affected();
         if n != 1 {
@@ -399,11 +398,47 @@ impl MediaRepository {
                 "artwork generation requires ready native variant",
             ));
         }
-        sqlx::query("UPDATE media.artwork_generations SET state='published',published_at=COALESCE(published_at,clock_timestamp()) WHERE artwork_id=$1 AND revision=$2")
-            .bind(art).bind(job.revision).execute(&mut *tx).await?;
-        sqlx::query("UPDATE media.artwork a SET revision=g.revision,kind=g.kind,rights=g.rights,state='enabled' FROM media.artwork_generations g WHERE a.id=$1 AND g.artwork_id=a.id AND g.revision=$2 AND a.current_generation=g.revision")
-            .bind(art).bind(job.revision).execute(&mut *tx).await?;
+        mark_published(&mut tx, policy.source_id, run.id, art, job.revision).await?;
         crate::ingest::write_outcomes(&mut tx, claim, outcomes).await?;
+        finish(&mut tx, claim).await?;
+        tx.commit().await?;
+        Ok(art)
+    }
+    /// Stages, publishes and finishes one downloaded image in a single transaction.
+    pub async fn publish_fetched(
+        &self,
+        claim: &Claim,
+        input: &ArtworkInputWrite,
+        object: &VerifiedObject,
+    ) -> Result<Uuid> {
+        if claim.kind != "artwork"
+            || claim.input["source_artwork_id"].as_str()
+                != Some(input.reference.source_artwork_id.as_str())
+            || claim.input["provider_input"] != input.reference.rights["provider_input"]
+            || !matches!(object.location.mime.as_str(), "image/png" | "image/jpeg")
+            || input
+                .manifest
+                .variants
+                .iter()
+                .any(|v| v.sha256.as_slice() != object.location.sha256)
+        {
+            return Err(Error::Invalid("artwork publication"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let (run, policy) = guard(&mut tx, claim).await?;
+        if object.source != policy.source_id {
+            return Err(Error::Invalid("object source"));
+        }
+        let (art, revision) = stage_reference(&mut tx, policy.source_id, input).await?;
+        let id = write_object(&mut tx, object).await?;
+        for required in &input.manifest.variants {
+            let n = sqlx::query("INSERT INTO media.variants(artwork_id,source_id,revision,variant,object_id) VALUES($1,$2,$3,$4,$5) ON CONFLICT(artwork_id,revision,variant) DO UPDATE SET object_id=EXCLUDED.object_id WHERE media.variants.object_id=EXCLUDED.object_id")
+                .bind(art).bind(object.source).bind(revision).bind(required.variant.as_str()).bind(id).execute(&mut *tx).await?.rows_affected();
+            if n != 1 {
+                return Err(Error::Invalid("artwork revision bytes are immutable"));
+            }
+        }
+        mark_published(&mut tx, policy.source_id, run.id, art, revision).await?;
         finish(&mut tx, claim).await?;
         tx.commit().await?;
         Ok(art)
@@ -628,6 +663,31 @@ impl MediaRepository {
 
 /// Titles that use artwork `$5`, directly or through a credited person.
 const ARTWORK_TITLES: &str = "si.id IN (SELECT ia.source_item_id FROM media.item_artwork ia WHERE ia.artwork_id=$5 UNION ALL SELECT c.source_item_id FROM media.person_artwork pa JOIN catalog.credits c ON c.person_id=pa.person_id WHERE pa.artwork_id=$5)";
+async fn write_object(tx: &mut Transaction<'_, Postgres>, object: &VerifiedObject) -> Result<Uuid> {
+    sqlx::query_scalar("INSERT INTO media.objects(storage_scope,sha256,bucket,object_key,mime,byte_length,width,height) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(storage_scope,sha256) DO UPDATE SET state='ready' WHERE media.objects.object_key=EXCLUDED.object_key AND media.objects.byte_length=EXCLUDED.byte_length AND media.objects.mime=EXCLUDED.mime RETURNING id")
+        .bind(object.source).bind(&object.location.sha256).bind(&object.location.bucket).bind(&object.location.object_key).bind(&object.location.mime).bind(object.location.byte_length).bind(object.width as i32).bind(object.height as i32).fetch_optional(&mut **tx).await?.ok_or(Error::Invalid("object metadata mismatch"))
+}
+/// Makes a complete generation current, counts it, and ends any image outage.
+async fn mark_published(
+    tx: &mut Transaction<'_, Postgres>,
+    source: Uuid,
+    run: Uuid,
+    art: Uuid,
+    revision: i64,
+) -> Result<()> {
+    sqlx::query("UPDATE media.artwork_generations SET state='published',published_at=COALESCE(published_at,clock_timestamp()) WHERE artwork_id=$1 AND revision=$2")
+        .bind(art).bind(revision).execute(&mut **tx).await?;
+    sqlx::query("UPDATE media.artwork a SET revision=g.revision,kind=g.kind,rights=g.rights,state='enabled' FROM media.artwork_generations g WHERE a.id=$1 AND g.artwork_id=a.id AND g.revision=$2 AND a.current_generation=g.revision")
+        .bind(art).bind(revision).execute(&mut **tx).await?;
+    sqlx::query("UPDATE ingest.indexing_runs SET artwork_saved=artwork_saved+1 WHERE run_id=$1")
+        .bind(run)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE ingest.source_cooldowns SET artwork_failures=0,artwork_until_at='-infinity' WHERE source_id=$1 AND artwork_failures>0")
+        .bind(source).execute(&mut **tx).await?;
+    Ok(())
+}
+
 // Unattached source branding is distinct from artwork with item/person associations.
 const ARTWORK_AVAILABLE: &str = "((NOT EXISTS(SELECT FROM media.item_artwork ia WHERE ia.artwork_id=a.id) AND NOT EXISTS(SELECT FROM media.person_artwork pa WHERE pa.artwork_id=a.id)) OR EXISTS(SELECT FROM media.item_artwork ia JOIN eligible e ON e.id=ia.source_item_id WHERE ia.artwork_id=a.id) OR EXISTS(SELECT FROM media.person_artwork pa JOIN catalog.credits c ON c.person_id=pa.person_id JOIN eligible e ON e.id=c.source_item_id WHERE pa.artwork_id=a.id))";
 pub(crate) const FULL_GENERATION_READY: &str = r#"
@@ -656,12 +716,12 @@ EXISTS(
  ELSE false END
 "#;
 
-pub(crate) async fn stage_input(
+/// Records the wanted generation of one image and its links, without scheduling work.
+async fn stage_reference(
     tx: &mut Transaction<'_, Postgres>,
     source: Uuid,
-    run: Uuid,
     input: &ArtworkInputWrite,
-) -> Result<Uuid> {
+) -> Result<(Uuid, i64)> {
     let fingerprint = input.fingerprint()?;
     let r = &input.reference;
     let (art, current): (Uuid, i64) = sqlx::query_as("INSERT INTO media.artwork(source_id,source_artwork_id,kind,rights,revision,state) VALUES($1,$2,$3,'{}',NULL,'absent') ON CONFLICT(source_id,source_artwork_id) DO UPDATE SET source_artwork_id=EXCLUDED.source_artwork_id RETURNING id,current_generation")
@@ -692,9 +752,6 @@ pub(crate) async fn stage_input(
             .await?;
         revision
     };
-    // A successful staging observation is not an HTTP attempt or publication claim.
-    sqlx::query("INSERT INTO ingest.request_receipts(run_id,job_id,fence,operation,outcome,is_request,operation_key) SELECT scope_id,id,fence,'artwork','success',false,$2 FROM queue.jobs WHERE scope_id=$1 AND kind='ingest' AND state='leased' ON CONFLICT(run_id,operation,operation_key) WHERE operation_key IS NOT NULL DO NOTHING")
-            .bind(run).bind(format!("publication:{art}:{revision}")).execute(&mut **tx).await?;
     if let Some(item) = &r.item_external_id {
         let n=sqlx::query("INSERT INTO media.item_artwork(source_item_id,artwork_id,source_id,role,ordinal) SELECT id,$2,$3,$4,$5 FROM catalog.source_items WHERE source_id=$3 AND external_id=$1 ON CONFLICT(source_item_id,artwork_id,role) DO UPDATE SET ordinal=EXCLUDED.ordinal")
             .bind(item).bind(art).bind(source).bind(&r.role).bind(r.ordinal).execute(&mut **tx).await?.rows_affected();
@@ -718,11 +775,27 @@ pub(crate) async fn stage_input(
             }
         }
     }
+    Ok((art, revision))
+}
+
+pub(crate) async fn stage_input(
+    tx: &mut Transaction<'_, Postgres>,
+    source: Uuid,
+    run: Uuid,
+    input: &ArtworkInputWrite,
+) -> Result<Uuid> {
+    let fingerprint = input.fingerprint()?;
+    let r = &input.reference;
+    let (art, revision) = stage_reference(tx, source, input).await?;
+    // A successful staging observation is not an HTTP attempt or publication claim.
+    sqlx::query("INSERT INTO ingest.request_receipts(run_id,job_id,fence,operation,outcome,is_request,operation_key) SELECT scope_id,id,fence,'artwork','success',false,$2 FROM queue.jobs WHERE scope_id=$1 AND kind='ingest' AND state='leased' ON CONFLICT(run_id,operation,operation_key) WHERE operation_key IS NOT NULL DO NOTHING")
+            .bind(run).bind(format!("publication:{art}:{revision}")).execute(&mut **tx).await?;
     let source_key: String =
         sqlx::query_scalar("SELECT source_key FROM catalog.sources WHERE id=$1")
             .bind(source)
             .fetch_one(&mut **tx)
             .await?;
+    let mut queued = false;
     for variant in &input.manifest.variants {
         let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM media.variants v JOIN media.objects o ON o.id=v.object_id WHERE v.artwork_id=$1 AND v.revision=$2 AND v.variant=$3 AND o.sha256=$4 AND o.state='ready')")
             .bind(art).bind(revision).bind(variant.variant.as_str()).bind(variant.sha256.as_slice()).fetch_one(&mut **tx).await?;
@@ -746,7 +819,16 @@ pub(crate) async fn stage_input(
                 },
             )
             .await?;
+            queued = true;
         }
+    }
+    if queued {
+        sqlx::query(
+            "UPDATE ingest.indexing_runs SET artwork_queued=artwork_queued+1 WHERE run_id=$1",
+        )
+        .bind(run)
+        .execute(&mut **tx)
+        .await?;
     }
     sqlx::query("DELETE FROM ingest.artwork_omissions WHERE run_id=$1 AND source_artwork_id=$2")
         .bind(run)

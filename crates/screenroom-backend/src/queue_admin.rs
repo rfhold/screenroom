@@ -86,6 +86,7 @@ impl RedriveCheck {
             return Err(Error::Stale);
         }
         match self.kind.as_str() {
+            "artwork" if self.input.get("fetch").is_some() => {}
             "artwork" => {
                 serde_json::from_value::<crate::media::ArtworkJob>(self.input.clone())
                     .map_err(|_| Error::Invalid("artwork redrive payload"))?;
@@ -116,7 +117,7 @@ async fn redrive_checks(connection: &mut PgConnection, jobs: &[Uuid]) -> Result<
                     JOIN search.embedding_models m ON m.id=r.embedding_model_id
                     WHERE si.source_id=r.source_id AND si.external_id=j.input->>'external_id'
                     AND si.state='enabled' AND m.state<>'retired' AND encode(d.content_hash,'hex')=j.input->>'input_hash')
-            WHEN 'artwork' THEN EXISTS(SELECT FROM media.artwork a
+            WHEN 'artwork' THEN j.input ? 'fetch' OR EXISTS(SELECT FROM media.artwork a
                 JOIN media.artwork_generations g ON g.artwork_id=a.id AND g.revision=a.current_generation
                 WHERE to_jsonb(a.id)=j.input->'artwork_id' AND a.source_id=r.source_id
                 AND (a.state='enabled' OR (a.state='absent' AND a.revision IS NULL AND g.state='pending'))
@@ -322,6 +323,10 @@ impl IngestRepository {
                 .execute(&mut *tx)
                 .await?;
         }
+        sqlx::query("UPDATE ingest.indexing_runs SET ended_at=NULL WHERE run_id=$1")
+            .bind(run.id)
+            .execute(&mut *tx)
+            .await?;
         let result = queue::redrive(&mut tx, job, request).await?;
         sqlx::query("INSERT INTO ingest.run_redrives(request_id,run_id,prior_state,prior_finished_at,prior_coverage) VALUES($1,$2,$3,$4,$5)").bind(request).bind(run.id).bind(&run.state).bind(run.finished_at).bind(&run.coverage).execute(&mut *tx).await?;
         tx.commit().await?;

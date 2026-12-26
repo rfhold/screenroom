@@ -373,10 +373,8 @@ async fn automatic_embedding_policy_without_model_does_not_stop_compatible_work(
     assert_eq!(w.step().await.unwrap(), Step::Idle);
     sqlx::query("UPDATE ingest.policies SET selection_json=jsonb_set(selection_json,'{limits,work_timeout_seconds}','0') WHERE id=$1")
         .bind(incompatible.id).execute(&f.pool).await.unwrap();
-    assert!(matches!(
-        w.start_due().await,
-        Err(screenroom_backend::Error::Invalid(_))
-    ));
+    // A broken policy is put off, never fatal to the scheduler.
+    assert_eq!(w.start_due().await.unwrap(), (0, true));
     f.cleanup().await;
 }
 
@@ -608,7 +606,7 @@ async fn sigterm_during_blocked_upload_reclaims_lease_without_false_publication(
             .fetch_one(&f.pool)
             .await
             .unwrap(),
-        "leased"
+        "ready"
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -626,13 +624,6 @@ async fn sigterm_during_blocked_upload_reclaims_lease_without_false_publication(
             .unwrap(),
         0
     );
-    sqlx::query(
-        "UPDATE queue.jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",
-    )
-    .bind(leased.0)
-    .execute(&f.pool)
-    .await
-    .unwrap();
     http.state.block_upload.store(0, Ordering::SeqCst);
     drain(&replacement).await;
     assert!(
@@ -757,7 +748,7 @@ async fn repair_changed_stale_unknown_age_and_current_failed_generation_selectio
         }
     }
     assert!(failures > 0);
-    let failed_job: (Uuid, String) = sqlx::query_as("SELECT id,input->>'revision' FROM queue.jobs WHERE scope_id=$1 AND kind='artwork' AND state='failed' ORDER BY id LIMIT 1")
+    let failed_job: (Uuid, String) = sqlx::query_as("SELECT id,input->'provider_input'->>'tag' FROM queue.jobs WHERE scope_id=$1 AND kind='artwork' AND state='failed' ORDER BY id LIMIT 1")
         .bind(failed_full.id).fetch_one(&f.pool).await.unwrap();
     let failed = f.policy("repair", true, false, "failed").await;
     let failed_run = f.start(&failed).await;
@@ -791,7 +782,7 @@ async fn repair_changed_stale_unknown_age_and_current_failed_generation_selectio
             .unwrap(),
         "failed"
     );
-    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM media.artwork a JOIN media.item_artwork ia ON ia.artwork_id=a.id JOIN catalog.source_items si ON si.id=ia.source_item_id WHERE si.external_id='movie0' AND a.current_generation::text=$1)")
+    assert!(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM media.artwork a JOIN media.item_artwork ia ON ia.artwork_id=a.id JOIN catalog.source_items si ON si.id=ia.source_item_id WHERE si.external_id='movie0' AND a.state='enabled' AND a.rights->'provider_input'->>'tag'=$1)")
         .bind(failed_job.1).fetch_one(&f.pool).await.unwrap());
     let superseded = f.start(&failed).await;
     assert!(selected_items(&f, superseded.id).await.is_empty());
@@ -1129,9 +1120,16 @@ async fn real_artwork_a_b_a_preserves_previous_complete_and_storage_dedupe() {
             .await
             .unwrap();
     assert_eq!(before.0, first.0);
-    assert!(before.1 > first.1);
+    // The new image becomes a generation only once its bytes are stored.
+    assert_eq!(before.1, first.1);
     http.state.storage_status.store(503, Ordering::SeqCst);
-    assert_eq!(w.step().await.unwrap(), Step::Retried);
+    let step = loop {
+        match w.step().await.unwrap() {
+            Step::Committed => {}
+            step => break step,
+        }
+    };
+    assert_eq!(step, Step::Deferred);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT revision FROM media.artwork LIMIT 1")
             .fetch_one(&f.pool)

@@ -1601,7 +1601,11 @@ async fn postgres_full_traversal_contract() {
     );
     for i in 0..205 {
         ingest
-            .record_unresolved_operation(&newer, OperationClass::Collection, &format!("member:{i}"))
+            .record_unresolved_operation(
+                &newer,
+                OperationClass::Collection,
+                &format!("pending:{i}"),
+            )
             .await
             .unwrap();
     }

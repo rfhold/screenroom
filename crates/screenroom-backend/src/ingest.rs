@@ -109,6 +109,8 @@ pub struct LibraryWrite {
     pub public_id: String,
     pub external_id: String,
     pub title: String,
+    /// movies, television or collections, when the provider named one.
+    pub kind: Option<&'static str>,
 }
 #[derive(Debug, Clone)]
 pub struct CheckpointWrite {
@@ -234,6 +236,8 @@ pub struct TraversalWrites {
     pub library_touches: Vec<LibraryTouch>,
     pub outcomes: Vec<RequestOutcomeWrite>,
     pub collection_members: Vec<crate::catalog::CollectionMembershipWrite>,
+    /// Queue every image that is still missing, not only those of this page.
+    pub sweep_artwork: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct RunCoverage {
@@ -313,7 +317,7 @@ impl IngestRepository {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("limit"));
         }
-        Ok(sqlx::query_as("SELECT p.* FROM ingest.policies p JOIN catalog.sources s ON s.id=p.source_id WHERE p.enabled AND p.automatic_runs AND s.state='enabled' AND ($2::timestamptz IS NULL OR (p.next_due_at,p.id)>($2,$3)) AND p.next_due_at<=now() AND NOT EXISTS(SELECT FROM ingest.runs r WHERE r.source_id=p.source_id AND (r.state IN ('running','paused') OR EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.state IN ('ready','leased')))) ORDER BY p.next_due_at,p.id LIMIT $1").bind(i64::from(limit)).bind(after.map(|cursor|cursor.0)).bind(after.map(|cursor|cursor.1)).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as("SELECT p.* FROM ingest.policies p JOIN catalog.sources s ON s.id=p.source_id WHERE p.enabled AND p.automatic_runs AND s.state='enabled' AND ($2::timestamptz IS NULL OR (p.next_due_at,p.id)>($2,$3)) AND p.next_due_at<=now() AND NOT EXISTS(SELECT FROM ingest.runs r WHERE r.source_id=p.source_id AND (r.state IN ('running','paused') OR (r.state='complete' AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.kind IN ('ingest','embedding','artwork') AND j.state IN ('ready','leased'))))) ORDER BY p.next_due_at,p.id LIMIT $1").bind(i64::from(limit)).bind(after.map(|cursor|cursor.0)).bind(after.map(|cursor|cursor.1)).fetch_all(&self.pool).await?)
     }
     pub async fn defer_invalid_automatic_policy(&self, policy: &Policy) -> Result<()> {
         sqlx::query("UPDATE ingest.policies SET next_due_at=clock_timestamp()+make_interval(secs=>incremental_seconds) WHERE id=$1 AND version=$2 AND enabled AND automatic_runs AND next_due_at=$3 AND next_due_at<=clock_timestamp()")
@@ -339,6 +343,7 @@ impl IngestRepository {
             return Err(Error::Stale);
         }
         crate::queue::cancel_scope(&mut tx, "indexing", id, false).await?;
+        note_ended(&mut tx, id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -387,34 +392,70 @@ impl IngestRepository {
         self.checkpoint(run.policy_id, scope, run.policy_version)
             .await
     }
+    /// Runs lease and deadline upkeep, then claims any kind of job.
     pub async fn claim_canonical(
         &self,
         owner: &str,
         lease_seconds: i32,
         capabilities: &[String],
     ) -> Result<Option<Claim>> {
+        self.upkeep().await?;
+        self.claim_lane(owner, lease_seconds, capabilities, None)
+            .await
+    }
+    pub async fn upkeep(&self) -> Result<()> {
         self.expire_deadlines().await?;
-        self.retire_exhausted().await?;
+        self.retire_exhausted().await
+    }
+    /// Claims without upkeep, so several lanes can share one source.
+    pub async fn claim_lane(
+        &self,
+        owner: &str,
+        lease_seconds: i32,
+        capabilities: &[String],
+        kinds: Option<&[&str]>,
+    ) -> Result<Option<Claim>> {
         let mut tx = self.pool.begin().await?;
-        let locked:Vec<Uuid>=sqlx::query_scalar("SELECT s.id FROM catalog.sources s WHERE s.state='enabled' AND EXISTS(SELECT FROM ingest.runs r JOIN ingest.indexing_runs ir ON ir.run_id=r.id WHERE r.source_id=s.id AND r.state IN ('running','complete')) ORDER BY s.id FOR UPDATE OF s SKIP LOCKED").fetch_all(&mut *tx).await?;
-        let scopes: Vec<Uuid> = sqlx::query_scalar("SELECT r.id FROM ingest.runs r JOIN ingest.policies p ON p.id=r.policy_id JOIN catalog.sources s ON s.id=r.source_id WHERE p.enabled AND p.version=r.policy_version AND s.state='enabled' AND r.state IN ('running','complete') AND (NOT EXISTS(SELECT FROM ingest.indexing_runs ir WHERE ir.run_id=r.id) OR s.id=ANY($1)) AND ingest.indexing_source_available(r.id) AND NOT EXISTS(SELECT FROM ingest.indexing_runs ir WHERE ir.run_id=r.id AND ir.source_configuration<>s.configuration) AND NOT EXISTS(SELECT FROM ingest.source_cooldowns sc WHERE sc.source_id=s.id AND sc.until_at>clock_timestamp())").bind(locked).fetch_all(&mut *tx).await?;
-        let scopes: Vec<Uuid> = sqlx::query_scalar(
-            &format!("SELECT r.id FROM ingest.runs r WHERE r.id=ANY($1) AND ({EXECUTION_BUDGET_SQL}) AND ingest.indexing_deadline_valid(r.id) AND EXISTS(SELECT FROM ingest.indexing_runs x WHERE x.run_id=r.id)"),
-        )
-        .bind(&scopes)
-        .fetch_all(&mut *tx)
-        .await?;
-        let claim = crate::queue::claim(
-            &mut tx,
-            "indexing",
-            &scopes,
-            capabilities,
-            owner,
-            lease_seconds,
-        )
-        .await?;
+        let locked: Vec<Uuid> = sqlx::query_scalar("SELECT s.id FROM catalog.sources s WHERE s.state='enabled' AND EXISTS(SELECT FROM ingest.runs r JOIN ingest.indexing_runs ir ON ir.run_id=r.id WHERE r.source_id=s.id AND r.state IN ('running','complete')) ORDER BY s.id FOR SHARE OF s SKIP LOCKED").fetch_all(&mut *tx).await?;
+        let scopes: Vec<(Uuid, bool)> = sqlx::query_as(&format!("SELECT r.id,COALESCE(sc.artwork_until_at>clock_timestamp(),false) FROM ingest.runs r JOIN ingest.indexing_runs ir ON ir.run_id=r.id JOIN ingest.policies p ON p.id=r.policy_id JOIN catalog.sources s ON s.id=r.source_id LEFT JOIN ingest.source_cooldowns sc ON sc.source_id=s.id WHERE s.id=ANY($1) AND s.state='enabled' AND p.enabled AND p.version=r.policy_version AND r.state IN ('running','complete') AND ir.source_configuration=s.configuration AND COALESCE(sc.until_at<=clock_timestamp(),true) AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.kind IN ('ingest','embedding','artwork') AND j.state IN ('ready','leased')) AND ({EXECUTION_BUDGET_SQL}) AND ingest.indexing_deadline_valid(r.id) AND ingest.indexing_source_available(r.id)"))
+            .bind(&locked).fetch_all(&mut *tx).await?;
+        let all = ["ingest", "embedding", "artwork"];
+        let kinds = kinds.unwrap_or(&all);
+        let without_artwork: Vec<&str> =
+            kinds.iter().copied().filter(|k| *k != "artwork").collect();
+        let mut claim = None;
+        for (cooling, kinds) in [(false, kinds), (true, without_artwork.as_slice())] {
+            let ids: Vec<Uuid> = scopes
+                .iter()
+                .filter(|scope| scope.1 == cooling)
+                .map(|scope| scope.0)
+                .collect();
+            if ids.is_empty() || kinds.is_empty() {
+                continue;
+            }
+            claim = crate::queue::claim_kinds(
+                &mut tx,
+                "indexing",
+                &ids,
+                Some(kinds),
+                capabilities,
+                owner,
+                lease_seconds,
+            )
+            .await?;
+            if claim.is_some() {
+                break;
+            }
+        }
         tx.commit().await?;
         Ok(claim.map(Into::into))
+    }
+    /// Returns the leases of a stopping worker at once instead of letting them expire.
+    pub async fn release_owner(&self, owner: &str) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let released = crate::queue::release_owner(&mut tx, owner).await?;
+        tx.commit().await?;
+        Ok(released)
     }
     pub async fn expire_deadlines(&self) -> Result<()> {
         const STRANDED: &str = "r.state='failed' AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.queue_name='indexing' AND j.state IN ('ready','leased')) AND (NOT ingest.indexing_deadline_valid(r.id) OR EXISTS(SELECT FROM ingest.runs newer WHERE newer.source_id=r.source_id AND newer.id<>r.id AND (newer.started_at>r.started_at OR newer.state IN ('running','paused'))))";
@@ -440,6 +481,7 @@ impl IngestRepository {
                 if run.state != "failed" {
                     sqlx::query("UPDATE ingest.runs SET state='failed',finished_at=clock_timestamp(),coverage=coverage||'{\"terminal_reason\":\"deadline_expired\"}'::jsonb WHERE id=$1").bind(run.id).execute(&mut *tx).await?;
                 }
+                note_ended(&mut tx, run.id).await?;
             }
             tx.commit().await?;
         }
@@ -447,7 +489,7 @@ impl IngestRepository {
     }
     async fn retire_exhausted(&self) -> Result<()> {
         // Bound maintenance per claim; terminal failed runs also repair pre-existing dedupe blockers.
-        let candidates: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(&format!("SELECT r.source_id,r.policy_id,r.id FROM ingest.runs r WHERE ({EXECUTION_BUDGET_SQL}) AND EXISTS(SELECT FROM ingest.indexing_runs ir WHERE ir.run_id=r.id) AND r.state IN ('running','complete','failed') AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND ((j.state IN ('ready','leased') AND (j.state='ready' OR j.lease_until<clock_timestamp()) AND j.attempts>=j.max_attempts) OR (r.state='failed' AND j.state='leased') OR (r.state='running' AND j.kind='ingest' AND j.state='failed'))) ORDER BY r.source_id,r.policy_id,r.id LIMIT 32"))
+        let candidates: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(&format!("SELECT r.source_id,r.policy_id,r.id FROM ingest.runs r WHERE ({EXECUTION_BUDGET_SQL}) AND EXISTS(SELECT FROM ingest.indexing_runs ir WHERE ir.run_id=r.id) AND r.state IN ('running','complete','failed') AND EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.state IN ('ready','leased','failed') AND ((j.state IN ('ready','leased') AND (j.state='ready' OR j.lease_until<clock_timestamp()) AND j.attempts>=j.max_attempts) OR (r.state='failed' AND j.state='leased') OR (r.state='running' AND j.kind='ingest' AND j.state='failed'))) ORDER BY r.source_id,r.policy_id,r.id LIMIT 32"))
             .fetch_all(&self.pool).await?;
         for (source, policy, run) in candidates {
             let mut tx = self.pool.begin().await?;
@@ -661,9 +703,54 @@ impl IngestRepository {
         let mut tx = self.pool.begin().await?;
         let _ = guard(&mut tx, c).await?;
         crate::queue::fail(&mut tx, &c.transport(), class, error_code, retry_after).await?;
+        let run = c.run_id.ok_or(Error::Stale)?;
         if c.kind == "ingest" {
-            fail_exhausted_run(&mut tx, c.run_id.ok_or(Error::Stale)?).await?;
+            fail_exhausted_run(&mut tx, run).await?;
+        } else {
+            note_ended(&mut tx, run).await?;
+            crate::indexing::settle(&mut tx, run).await?;
         }
+        tx.commit().await?;
+        Ok(())
+    }
+    /// Fails one image. Repeated outages pause image work of the source for up to
+    /// half an hour at a time, so an outage cannot use up the attempts of every image.
+    pub async fn fail_artwork(
+        &self,
+        c: &Claim,
+        class: crate::queue::FailureClass,
+        error_code: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let (run, _) = guard(&mut tx, c).await?;
+        crate::queue::fail(&mut tx, &c.transport(), class, error_code, None).await?;
+        if class == crate::queue::FailureClass::Transient {
+            sqlx::query("UPDATE ingest.source_cooldowns SET artwork_failures=LEAST(artwork_failures+1,1000),artwork_until_at=CASE WHEN artwork_failures+1<$2 THEN artwork_until_at ELSE GREATEST(artwork_until_at,clock_timestamp()+make_interval(secs=>LEAST(1800,30*power(2,LEAST((artwork_failures+1)/$2-1,6))))) END WHERE source_id=$1")
+                .bind(run.source_id).bind(OUTAGE_FAILURES).execute(&mut *tx).await?;
+        }
+        note_ended(&mut tx, run.id).await?;
+        crate::indexing::settle(&mut tx, run.id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    /// Honours a provider's request to wait, for every job of the source.
+    pub async fn defer_source(&self, c: &Claim, delay_seconds: i32) -> Result<()> {
+        if !(1..=86400).contains(&delay_seconds) {
+            return Err(Error::Invalid("source cooldown"));
+        }
+        let mut tx = self.pool.begin().await?;
+        let (run, _) = guard(&mut tx, c).await?;
+        sqlx::query("UPDATE ingest.source_cooldowns SET until_at=GREATEST(until_at,clock_timestamp()+make_interval(secs=>$2)) WHERE source_id=$1")
+            .bind(run.source_id).bind(delay_seconds).execute(&mut *tx).await?;
+        crate::queue::fail(
+            &mut tx,
+            &c.transport(),
+            crate::queue::FailureClass::Throttled,
+            "throttled",
+            Some(delay_seconds),
+        )
+        .await?;
+        note_ended(&mut tx, run.id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -843,6 +930,10 @@ impl IngestRepository {
             return Err(Error::Invalid("full traversal page bounds"));
         }
         if matches!(page.completion, Completion::Complete { .. }) {
+            // A collection may name titles outside the selected libraries. They are
+            // reported in the log and do not hold the sync back.
+            sqlx::query("UPDATE ingest.request_receipts SET outcome='skipped' WHERE run_id=$1 AND outcome='unresolved' AND operation='collection' AND NOT is_request AND operation_key LIKE 'member:%'")
+                .bind(run.id).execute(&mut *tx).await?;
             let unresolved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM ingest.request_receipts WHERE run_id=$1 AND outcome='unresolved')")
                     .bind(run.id).fetch_one(&mut *tx).await?;
             if unresolved {
@@ -856,8 +947,8 @@ impl IngestRepository {
             .checked_add(page.requests)
             .ok_or(Error::Invalid("request counter exhausted"))?;
         for l in &page.libraries {
-            sqlx::query("INSERT INTO catalog.libraries(source_id,public_id,external_id,title) VALUES($1,$2,$3,$4) ON CONFLICT(source_id,external_id) DO UPDATE SET public_id=EXCLUDED.public_id,title=EXCLUDED.title")
-                .bind(p.source_id).bind(&l.public_id).bind(&l.external_id).bind(&l.title).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO catalog.libraries(source_id,public_id,external_id,title,kind) VALUES($1,$2,$3,$4,$5) ON CONFLICT(source_id,external_id) DO UPDATE SET public_id=EXCLUDED.public_id,title=EXCLUDED.title,kind=COALESCE(EXCLUDED.kind,catalog.libraries.kind)")
+                .bind(p.source_id).bind(&l.public_id).bind(&l.external_id).bind(&l.title).bind(l.kind).execute(&mut *tx).await?;
         }
         for item in &page.items {
             if run.selection_snapshot.get("library_ids").is_some() {
@@ -947,8 +1038,15 @@ impl IngestRepository {
             if known != unique as i64 {
                 return Err(Error::Invalid("primary item outside run observations"));
             }
-            let inserted = sqlx::query("INSERT INTO ingest.primary_receipts(run_id,source_id,external_id) SELECT $1,$2,external_id FROM catalog.source_items WHERE source_id=$2 AND external_id=ANY($3) ON CONFLICT DO NOTHING")
-                .bind(run.id).bind(p.source_id).bind(&writes.primary_external_ids).execute(&mut *tx).await?.rows_affected();
+            let (inserted, titles): (i64, i64) = sqlx::query_as("WITH added AS (INSERT INTO ingest.primary_receipts(run_id,source_id,external_id) SELECT $1,$2,external_id FROM catalog.source_items WHERE source_id=$2 AND external_id=ANY($3) ON CONFLICT DO NOTHING RETURNING external_id) SELECT count(*),count(*) FILTER(WHERE i.kind IN ('movie','series','collection')) FROM added JOIN catalog.source_items si ON si.source_id=$2 AND si.external_id=added.external_id JOIN catalog.items i ON i.id=si.item_id")
+                .bind(run.id).bind(p.source_id).bind(&writes.primary_external_ids).fetch_one(&mut *tx).await?;
+            if titles > 0 {
+                sqlx::query("UPDATE ingest.indexing_runs SET titles=titles+$2 WHERE run_id=$1")
+                    .bind(run.id)
+                    .bind(titles)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             for outcome in &writes.outcomes {
                 write_outcome(&mut tx, c, outcome).await?;
             }
@@ -985,6 +1083,27 @@ impl IngestRepository {
                     .bind(c.id)
                     .execute(&mut *tx)
                     .await?;
+            }
+        }
+        let mut queued_artwork = 0;
+        if let Some(writes) = traversal
+            && failure.is_none()
+            && crate::indexing::configuration(&run)?.is_some_and(|c| c.components.artwork)
+        {
+            if writes.sweep_artwork {
+                queued_artwork = crate::sync::enqueue_missing(&mut tx, &run, None).await?;
+            } else {
+                let mut observed: Vec<&str> =
+                    page.items.iter().map(|i| i.external_id.as_str()).collect();
+                observed.extend(
+                    writes
+                        .library_touches
+                        .iter()
+                        .map(|t| t.external_id.as_str()),
+                );
+                if !observed.is_empty() {
+                    crate::sync::enqueue_missing(&mut tx, &run, Some(&observed)).await?;
+                }
             }
         }
         // Root types first become authoritative at discovery. Change execution mode
@@ -1028,6 +1147,12 @@ impl IngestRepository {
         let evidence = if is_maintenance && state == "complete" {
             json!({"traversal_complete":true,"authoritative":false})
         } else {
+            let mut evidence = evidence;
+            if queued_artwork > 0 && evidence.is_object() {
+                evidence["all_complete"] = json!(false);
+                evidence["followup_ready"] =
+                    json!(evidence["followup_ready"].as_i64().unwrap_or(0) + queued_artwork as i64);
+            }
             evidence
         };
         sqlx::query("UPDATE ingest.runs SET items=items+$2,state=$3,coverage=$4,finished_at=CASE WHEN $3='complete' THEN now() ELSE NULL END WHERE id=$1")
@@ -1282,7 +1407,31 @@ async fn fail_exhausted_run(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Re
     if changed == 1 || leased_in_failed {
         crate::queue::cancel_scope(tx, "indexing", run, true).await?;
     }
+    note_ended(tx, run).await
+}
+/// Failures in a row, per source, before image work pauses.
+const OUTAGE_FAILURES: i32 = 8;
+/// A sync ends when its scan and all of its image work have ended.
+pub(crate) async fn note_ended(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<()> {
+    sqlx::query("UPDATE ingest.indexing_runs ir SET ended_at=clock_timestamp() FROM ingest.runs r WHERE ir.run_id=$1 AND r.id=ir.run_id AND ir.ended_at IS NULL AND (r.state IN ('failed','cancelled') OR (r.state='complete' AND NOT EXISTS(SELECT FROM queue.jobs j WHERE j.scope_id=r.id AND j.kind IN ('ingest','embedding','artwork') AND j.state IN ('ready','leased'))))")
+        .bind(run).execute(&mut **tx).await?;
     Ok(())
+}
+/// Capability tokens a worker needs for this run, and its pinned model.
+pub(crate) async fn requirements(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+) -> Result<(Vec<String>, Option<Uuid>)> {
+    let (adapter, source_key, revision, model): (String, String, Option<String>, Option<Uuid>) = sqlx::query_as("SELECT COALESCE(s.configuration->>'adapter','unsupported'),s.source_key,s.configuration->>'locator_revision',r.embedding_model_id FROM ingest.runs r JOIN catalog.sources s ON s.id=r.source_id WHERE r.id=$1")
+        .bind(run).fetch_one(&mut **tx).await?;
+    let mut requirements = vec![format!("adapter:{adapter}")];
+    if adapter == "jellyfin" {
+        requirements.push(format!("source:{source_key}"));
+        if let Some(revision) = revision {
+            requirements.push(format!("locator:{revision}"));
+        }
+    }
+    Ok((requirements, model))
 }
 
 pub(crate) async fn enqueue(
@@ -1293,15 +1442,7 @@ pub(crate) async fn enqueue(
     if j.dedupe_key.is_empty() || j.dedupe_key.len() > 500 || j.input.to_string().len() > 32768 {
         return Err(Error::Invalid("job"));
     }
-    let (adapter,source_key,model): (String,String,Option<Uuid>) = sqlx::query_as("SELECT COALESCE(s.configuration->>'adapter','unsupported'),s.source_key,r.embedding_model_id FROM ingest.runs r JOIN catalog.sources s ON s.id=r.source_id WHERE r.id=$1").bind(run).fetch_one(&mut **tx).await?;
-    let mut requirements = vec![format!("adapter:{adapter}")];
-    if adapter == "jellyfin" {
-        requirements.push(format!("source:{source_key}"));
-        let revision: Option<String> = sqlx::query_scalar("SELECT s.configuration->>'locator_revision' FROM catalog.sources s JOIN ingest.runs r ON r.source_id=s.id WHERE r.id=$1").bind(run).fetch_one(&mut **tx).await?;
-        if let Some(revision) = revision {
-            requirements.push(format!("locator:{revision}"));
-        }
-    }
+    let (mut requirements, model) = requirements(tx, run).await?;
     let mut input = j.input.clone();
     let mut dedupe_key = j.dedupe_key.clone();
     if matches!(j.kind, JobKind::Embedding) {
@@ -1399,6 +1540,7 @@ pub(crate) async fn finish(tx: &mut Transaction<'_, Postgres>, c: &Claim) -> Res
         .await?;
     crate::queue::ack(tx, &c.transport()).await?;
     if let Some(run) = c.run_id {
+        note_ended(tx, run).await?;
         crate::indexing::settle(tx, run).await?;
         let run: Run = sqlx::query_as("SELECT * FROM ingest.runs WHERE id=$1")
             .bind(run)

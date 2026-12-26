@@ -49,7 +49,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let embedding = EmbeddingConfig::optional_from_env()?
         .map(EmbeddingClient::new)
         .transpose()?;
-    let pool = db::connect_service(&ServiceDatabaseConfig::from_env()?).await?;
+    let images = std::env::var("SCREENROOM_ARTWORK_CONCURRENCY")
+        .unwrap_or_else(|_| "8".into())
+        .parse::<usize>()?;
+    if !(1..=16).contains(&images) {
+        return Err("invalid artwork concurrency".into());
+    }
+    let mut database = ServiceDatabaseConfig::from_env()?;
+    // Every lane may hold a connection beside upkeep and the scan.
+    database.runtime.max_connections = database.runtime.max_connections.max(images as u32 + 4);
+    let pool = db::connect_service(&database).await?;
     let result = async {
         let worker = Worker::new(
             pool.clone(),
@@ -66,18 +75,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             worker.activate_model().await?;
             return Ok::<_, Box<dyn std::error::Error>>(());
         }
+        if command == "serve" {
+            std::sync::Arc::new(worker)
+                .serve(images, async {
+                    let _ = shutdown_signal().await;
+                })
+                .await?;
+            return Ok(());
+        }
         let work = async {
             let mut steps = 0;
+            worker.maintain().await?;
             loop {
                 let (_, sweep_complete) = worker.start_due().await?;
                 match worker.step().await? {
-                    Step::Idle if command != "serve" && sweep_complete => break,
-                    Step::Idle if command != "serve" => {}
-                    Step::Idle => tokio::time::sleep(Duration::from_secs(2)).await,
+                    Step::Idle if sweep_complete => break,
+                    Step::Idle => {}
                     step => {
                         tracing::info!(outcome=?step,"worker job processed");
                         steps += 1;
-                        if command != "serve" && steps >= limit {
+                        if steps >= limit {
                             break;
                         }
                     }

@@ -18,6 +18,8 @@ use uuid::Uuid;
 pub const CREDENTIAL_DIRECTORY_ENV: &str = "SCREENROOM_JELLYFIN_CREDENTIAL_DIRECTORY";
 pub const MAX_SELECTED_LIBRARIES: usize = 32;
 const TIMEOUT_MS: u64 = 3000;
+/// Pages of a hundred titles and large images need longer than an interactive call.
+const INDEXING_TIMEOUT_MS: u64 = 30_000;
 const RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -109,6 +111,9 @@ fn valid_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
 fn prospective(base_url: &str, key: &str, source_key: &str) -> Result<LiveJellyfin> {
+    client(base_url, key, source_key, TIMEOUT_MS)
+}
+fn client(base_url: &str, key: &str, source_key: &str, timeout_ms: u64) -> Result<LiveJellyfin> {
     if base_url.is_empty() || base_url.len() > 2048 {
         return Err(Error::Connection("invalid_connection"));
     }
@@ -119,7 +124,7 @@ fn prospective(base_url: &str, key: &str, source_key: &str) -> Result<LiveJellyf
         ConnectionConfig {
             source_key: source_key.into(),
             base_url: base_url.into(),
-            timeout_ms: TIMEOUT_MS,
+            timeout_ms,
             max_response_bytes: RESPONSE_BYTES,
         },
         ApiKey::new(key.into()).map_err(|_| Error::Connection("invalid_credentials"))?,
@@ -380,7 +385,7 @@ impl ConnectionRepository {
         let source_id:Uuid=sqlx::query_scalar("INSERT INTO catalog.sources(source_key,provider,configuration,capabilities) VALUES($1,'jellyfin',$2,'{}') RETURNING id")
             .bind(&source_key).bind(json!({"adapter":"jellyfin","connection_id":id,"connection_generation":1,"locator_revision":revision})).fetch_one(&mut *tx).await?;
         for library in &selected {
-            sqlx::query("INSERT INTO catalog.libraries(source_id,public_id,external_id,title) VALUES($1,$2,$3,$4)").bind(source_id).bind(&library.id).bind(&library.external_id).bind(&library.name).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO catalog.libraries(source_id,public_id,external_id,title,kind) VALUES($1,$2,$3,$4,$5)").bind(source_id).bind(&library.id).bind(&library.external_id).bind(&library.name).bind(match library.kind {LibraryType::Movies=>Some("movies"),LibraryType::Television=>Some("television"),LibraryType::Collections=>Some("collections"),LibraryType::Unsupported(_)=>None}).execute(&mut *tx).await?;
         }
         let version = format!(
             "{}.{}.{}",
@@ -406,22 +411,22 @@ impl ConnectionRepository {
         )
         .await?;
         tx = next_tx;
-        let run_id = if request.refresh {
-            let (run, next_tx) = IndexingRepository::start_in(
-                tx,
-                &indexing::StartRequest {
-                    request_id: Uuid::new_v4(),
-                    policy_id: policy.id,
-                    policy_version: policy.version,
-                    scope: None,
-                },
-            )
+        // A new connection syncs at once; `refresh` is accepted from older clients.
+        let (run, next_tx) = IndexingRepository::start_in(
+            tx,
+            &indexing::StartRequest {
+                request_id: Uuid::new_v4(),
+                policy_id: policy.id,
+                policy_version: policy.version,
+                scope: None,
+            },
+        )
+        .await?;
+        tx = next_tx;
+        sqlx::query("UPDATE ingest.indexing_runs SET trigger='automatic' WHERE run_id=$1")
+            .bind(run.id)
+            .execute(&mut *tx)
             .await?;
-            tx = next_tx;
-            Some(run.id)
-        } else {
-            None
-        };
         let result = SavedConnection {
             connection: ConnectionSummary {
                 id,
@@ -433,7 +438,7 @@ impl ConnectionRepository {
             },
             policy_id: policy.id,
             policy_version: policy.version,
-            run_id,
+            run_id: Some(run.id),
         };
         sqlx::query("INSERT INTO connections.save_receipts(request_id,fingerprint,connection_id,result) VALUES($1,$2,$3,$4)").bind(request.request_id).bind(fingerprint).bind(id).bind(json!(result)).execute(&mut *tx).await?;
         directory.publish(credential, &request.api_key)?;
@@ -458,6 +463,12 @@ impl ConnectionRepository {
         Ok(result)
     }
     pub async fn resolve(&self, source: &str) -> Result<ResolvedConnection> {
+        self.resolve_with(source, TIMEOUT_MS).await
+    }
+    pub async fn resolve_for_indexing(&self, source: &str) -> Result<ResolvedConnection> {
+        self.resolve_with(source, INDEXING_TIMEOUT_MS).await
+    }
+    async fn resolve_with(&self, source: &str, timeout_ms: u64) -> Result<ResolvedConnection> {
         let row:Option<(Uuid,String,String,Uuid)>=sqlx::query_as("SELECT c.id,c.base_url,c.server_id,c.credential_ref FROM connections.jellyfin c JOIN catalog.sources s ON s.id=c.source_id WHERE s.source_key=$1 AND s.state='enabled' AND s.configuration->>'locator_revision'=c.revision AND s.configuration->>'connection_id'=c.id::text AND s.configuration->>'connection_generation'=c.generation::text")
             .bind(source).fetch_optional(&self.pool).await.map_err(|_|Error::Connection("connection_unavailable"))?;
         let (id, url, server, credential) =
@@ -469,7 +480,7 @@ impl ConnectionRepository {
             .read(credential)?;
         Ok(ResolvedConnection {
             id,
-            provider: prospective(&url, &key, source)?,
+            provider: client(&url, &key, source, timeout_ms)?,
             expected_server: server,
         })
     }

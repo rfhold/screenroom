@@ -283,13 +283,14 @@ async fn prospective_discovery_atomic_save_refresh_and_private_grants() {
     let (one, two) = tokio::join!(repo.save(&saved_request), repo.save(&saved_request));
     let saved = one.unwrap();
     assert_eq!(two.unwrap().connection.id, saved.connection.id);
-    assert!(saved.run_id.is_none());
+    // A saved connection starts its first sync by itself, once.
+    assert!(saved.run_id.is_some());
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM queue.jobs")
             .fetch_one(&f.pool)
             .await
             .unwrap(),
-        0
+        1
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ingest.policies")

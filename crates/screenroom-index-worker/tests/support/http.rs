@@ -60,6 +60,12 @@ pub struct State {
     pub repeated_page: AtomicUsize,
     pub missing_parent: AtomicUsize,
     pub replacement_server: AtomicUsize,
+    /// Every title also offers a backdrop and a logo.
+    pub extra_art: AtomicUsize,
+    /// One-based index of the movie whose image is gone; zero for none.
+    pub gone_image: AtomicUsize,
+    /// Milliseconds every response takes.
+    pub latency: AtomicUsize,
     pub requests: Mutex<Vec<String>>,
 }
 pub struct Http {
@@ -125,6 +131,10 @@ impl Http {
                         .lock()
                         .unwrap()
                         .push(format!("{method} {target}"));
+                    let latency = state.latency.load(Ordering::SeqCst) as u64;
+                    if latency > 0 {
+                        tokio::time::sleep(Duration::from_millis(latency)).await;
+                    }
                     let mut status = 200;
                     let mut mime = "application/json".to_string();
                     let mut body = vec![];
@@ -186,6 +196,14 @@ impl Http {
                             body=serde_json::to_vec(&json!([{"ItemId":"movies","Name":"Movies","CollectionType":"movies"},{"ItemId":"shows","Name":"Shows","CollectionType":"tvshows"}])).unwrap();
                         } else if target == "/Users" {
                             body=serde_json::to_vec(&json!([{"Id":"selected","Name":"Real selected profile","Policy":{"IsDisabled":false,"IsHidden":false}}])).unwrap();
+                        } else if target.contains("/Images/")
+                            && state.gone_image.load(Ordering::SeqCst) > 0
+                            && target.contains(&format!(
+                                "/movie{}/",
+                                state.gone_image.load(Ordering::SeqCst) - 1
+                            ))
+                        {
+                            status = 404;
                         } else if target.contains("/Images/") {
                             mime = "image/png".into();
                             body = match state.image.load(Ordering::SeqCst) {
@@ -241,6 +259,7 @@ impl Http {
                                  let i=if state.repeated_page.load(Ordering::SeqCst)>0 {0}else{i};
                                  let tag=if state.single_changed.load(Ordering::SeqCst)>0 && i>0 {"a"}else{tag};
                                 if parent=="shows" {json!({"Id":format!("episode{i}"),"Name":format!("Episode {i}"),"Type":"Episode","ParentId":"season"})}
+                                else if state.extra_art.load(Ordering::SeqCst)>0 {json!({"Id":format!("movie{i}"),"Name":format!("Item movie{i}"),"Type":"Movie","ParentId":"movies","ImageTags":{"Primary":tag,"Logo":tag},"BackdropImageTags":[tag]})}
                                 else {json!({"Id":format!("movie{i}"),"Name":format!("Item movie{i}"),"Type":"Movie","ParentId":"movies","ImageTags":{"Primary":tag}})}
                             }).collect();
                                 body=serde_json::to_vec(&json!({"Items":items,"StartIndex":offset,"TotalRecordCount":total})).unwrap();
@@ -365,7 +384,25 @@ impl Fixture {
         let pool = fixture.pool.clone();
         Self::seed(http, fixture, pool).await
     }
+    /// A seeded database that has only the migrations before `version`.
+    pub async fn before(http: &Http, version: i64) -> Self {
+        let migrator = sqlx::migrate::Migrator {
+            migrations: MIGRATOR
+                .iter()
+                .filter(|m| m.version < version)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        let fixture = Self::create(&migrator).await;
+        let pool = fixture.pool.clone();
+        Self::seed(http, fixture, pool).await
+    }
     pub async fn empty() -> Self {
+        Self::create(&MIGRATOR).await
+    }
+    async fn create(migrator: &sqlx::migrate::Migrator) -> Self {
         let admin =
             sqlx::PgPool::connect(&std::env::var("SCREENROOM_W_TEST_DATABASE_URL").unwrap())
                 .await
@@ -380,7 +417,7 @@ impl Fixture {
             .connect_with(admin.connect_options().as_ref().clone().database(&name))
             .await
             .unwrap();
-        MIGRATOR.run(&pool).await.unwrap();
+        migrator.run(&pool).await.unwrap();
         Self {
             pool,
             admin,
@@ -512,5 +549,5 @@ pub async fn ready(pool: &sqlx::PgPool, run: Uuid) {
     .execute(pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE ingest.source_cooldowns SET until_at=clock_timestamp() WHERE source_id=(SELECT source_id FROM ingest.runs WHERE id=$1)").bind(run).execute(pool).await.unwrap();
+    sqlx::query("UPDATE ingest.source_cooldowns SET until_at=clock_timestamp(),artwork_until_at='-infinity' WHERE source_id=(SELECT source_id FROM ingest.runs WHERE id=$1)").bind(run).execute(pool).await.unwrap();
 }

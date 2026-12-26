@@ -14,6 +14,7 @@ pub mod media;
 pub mod playback;
 pub mod search;
 pub mod storage;
+pub mod sync;
 pub mod watched;
 
 pub use chrono;

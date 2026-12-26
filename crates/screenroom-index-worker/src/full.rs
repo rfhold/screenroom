@@ -10,7 +10,7 @@ use screenroom_backend::{
         LibraryWrite, OperationClass, PageCommit, RequestErrorClass, RequestOutcome,
         RequestOutcomeWrite, Run, RunCoverage, TraversalWrites, WorkBudget, selected_library_ids,
     },
-    media::{ArtworkInputWrite, ArtworkJob, ArtworkOmission, ArtworkOmissionCode, ValidatedImage},
+    media::{ArtworkInputWrite, ArtworkJob, ArtworkOmission, ValidatedImage},
     sqlx,
     storage::ObjectLocation,
 };
@@ -26,11 +26,10 @@ use std::{
     time::Duration,
 };
 
+/// The most one Jellyfin page request may ask for.
+const PAGE_ITEMS: usize = 100;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SCOPE: &str = "full-index-v1";
-
-#[cfg(test)]
-#[path = "full_artwork_tests.rs"]
-mod artwork_tests;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,8 +99,6 @@ struct Cursor {
     offset: u32,
     after: Option<String>,
     container: Option<String>,
-    art_kind: usize,
-    art_index: usize,
     fingerprint: Option<String>,
     member_fingerprints: Vec<String>,
     operation: String,
@@ -111,33 +108,10 @@ struct Cursor {
     refresh: Vec<String>,
     refresh_offset: u32,
     delta_next: Option<u32>,
-}
-
-struct ArtworkStep {
-    external_id: String,
-    input_count: usize,
-}
-
-impl ArtworkStep {
-    fn next(external_id: String, inputs: &[Value], c: &mut Cursor) -> Option<(Self, Value)> {
-        let input = inputs.get(c.art_index)?.clone();
-        c.operation = format!("artwork:{}:{}", hex(&input_hash(&external_id)), c.art_index);
-        Some((
-            Self {
-                external_id,
-                input_count: inputs.len(),
-            },
-            input,
-        ))
-    }
-
-    fn complete(self, c: &mut Cursor) {
-        c.art_index += 1;
-        if c.art_index >= self.input_count {
-            c.after = Some(self.external_id);
-            c.art_index = 0;
-        }
-    }
+    /// Items checked so far, and the total once every library has reported one.
+    scanned: u64,
+    reported: u64,
+    expected: Option<u64>,
 }
 
 pub async fn coverage(pool: sqlx::PgPool, run_id: Uuid) -> Result<Value> {
@@ -183,6 +157,10 @@ impl Worker {
         selection.validate()?;
         match claim.kind.as_str() {
             "embedding" => self.full_embedding(claim, source).await,
+            "artwork" if claim.input.get("fetch").is_some() => {
+                self.fetch_artwork(claim, run, source).await
+            }
+            // Jobs queued by an earlier release.
             "artwork" => self.full_artwork(claim, run, source).await,
             "ingest" => {
                 let mut cursor: Cursor = serde_json::from_value(
@@ -264,7 +242,7 @@ impl Worker {
         future: impl std::future::Future<Output = jellyfin::Result<T>>,
     ) -> Result<Option<(T, RequestOutcomeWrite)>> {
         let receipt = self.ingest.reserve_work_request(claim, operation).await?;
-        let result = tokio::time::timeout(Duration::from_secs(10), future)
+        let result = tokio::time::timeout(REQUEST_TIMEOUT, future)
             .await
             .unwrap_or(Err(jellyfin::Error::Deadline));
         match result {
@@ -337,7 +315,8 @@ impl Worker {
             max_requests,
             max_records,
         } = selection.work_budget;
-        let page_limit = 8.min((max_records / 3).min(((max_requests - 2) / 2) as usize)) as u32;
+        let page_limit =
+            PAGE_ITEMS.min((max_records / 3).min(((max_requests - 2) / 2) as usize)) as u32;
         if c.roots.is_none() {
             c.operation = "discovery".into();
             let Some((libraries, outcome)) = self
@@ -373,6 +352,7 @@ impl Worker {
                     public_id: l.id.clone(),
                     external_id: l.external_id.clone(),
                     title: l.name.clone(),
+                    kind: Some(kind),
                 });
                 roots.push(Root {
                     id: l.id,
@@ -595,6 +575,14 @@ impl Worker {
                     .iter()
                     .map(|i| i.external_id.clone())
                     .collect::<Vec<_>>();
+                if !refreshing && c.offset == 0 {
+                    c.reported += u64::from(page.reported_total);
+                    let last = !roots[index + 1..].iter().any(|r| r.kind != "collections");
+                    c.expected = last.then_some(c.reported);
+                }
+                c.scanned += page.items.len() as u64;
+                let mut parents: BTreeMap<String, String> = BTreeMap::new();
+                let mut writes = vec![];
                 let mut ordered: BTreeMap<String, jellyfin::Item> = BTreeMap::new();
                 let mut order = vec![];
                 for item in page.items {
@@ -612,12 +600,17 @@ impl Worker {
                             )?;
                             break;
                         }
+                        if let Some(kind) = parents.get(&parent) {
+                            check_parent(chain.last().unwrap().kind, kind)?;
+                            break;
+                        }
                         if self.full_observed(run, &parent, &root.external_id).await? {
                             let kind = self
                                 .full_known(run, &parent)
                                 .await?
                                 .ok_or(Error::Invalid("missing_observed_parent"))?;
                             check_parent(chain.last().unwrap().kind, &kind)?;
+                            parents.insert(parent, kind);
                             break;
                         }
                         c.operation = format!(
@@ -680,8 +673,7 @@ impl Worker {
                         (false, None) => Uuid::nil(),
                     };
                     let embedding_ready:bool= !embeddings || sqlx::query_scalar("SELECT EXISTS(SELECT FROM search.documents d JOIN catalog.source_items si ON si.id=d.source_item_id JOIN search.embeddings e ON e.document_id=d.id WHERE si.source_id=$1 AND si.external_id=$2 AND e.model_id=$3 AND e.input_hash=$4 AND d.content_hash=$4)").bind(run.source_id).bind(&item.external_id).bind(model).bind(input_hash(&write.document).as_slice()).fetch_one(self.catalog.pool()).await?;
-                    self.full_write_or_touch(run, &root, &mut traversal, &mut items, write)
-                        .await?;
+                    writes.push(write);
                     if !embedding_ready {
                         followups.push(Followup {
                             kind: JobKind::Embedding,
@@ -693,6 +685,8 @@ impl Worker {
                         });
                     }
                 }
+                self.full_write_or_touch(run, &root, &mut traversal, &mut items, writes)
+                    .await?;
                 (ids, page.next_offset)
             } else {
                 let Some((page, outcome)) = self
@@ -714,19 +708,15 @@ impl Worker {
                     .iter()
                     .map(|i| i.external_id.clone())
                     .collect::<Vec<_>>();
+                let mut writes = vec![];
                 for item in page.items {
                     if item.id != adapter.public_id(&item.external_id) {
                         return Err(Error::Invalid("public_identity"));
                     }
-                    self.full_write_or_touch(
-                        run,
-                        &root,
-                        &mut traversal,
-                        &mut items,
-                        collection_write(&item, &root.external_id),
-                    )
-                    .await?;
+                    writes.push(collection_write(&item, &root.external_id));
                 }
+                self.full_write_or_touch(run, &root, &mut traversal, &mut items, writes)
+                    .await?;
                 (ids, page.next_offset)
             };
             let fingerprint = hex(&input_hash(
@@ -817,7 +807,7 @@ impl Worker {
                         &selection.operator_profile_id,
                         &container,
                         c.offset,
-                        (max_records as u32).min(50),
+                        (max_records as u32).min(PAGE_ITEMS as u32),
                     ),
                 )
                 .await?
@@ -908,24 +898,13 @@ impl Worker {
                 )
                 .await;
         }
-        if c.phase == 3 {
-            if screenroom_backend::indexing::configuration(run)?
-                .ok_or(Error::Invalid("canonical run required"))?
-                .components
-                .artwork
-            {
-                return self.full_prepare_art(claim, run, &adapter, c).await;
-            }
-            c.phase = 4;
-        }
+        // The scan is done; image jobs go on beside and after this commit.
+        c.phase = 4;
         self.full_complete(claim, run, c).await
     }
 
     async fn full_complete(&self, claim: &Claim, run: &Run, c: &Cursor) -> Result<()> {
         let coverage = self.ingest.run_coverage(run.id).await?;
-        if coverage.unresolved_operations > 0 {
-            return Err(Error::Invalid("unresolved_traversal_operations"));
-        }
         let evidence = coverage_value(&coverage, true);
         let completion = Completion::Complete { evidence };
         self.full_commit(
@@ -936,7 +915,10 @@ impl Worker {
             vec![],
             vec![],
             vec![],
-            TraversalWrites::default(),
+            TraversalWrites {
+                sweep_artwork: true,
+                ..Default::default()
+            },
             completion,
         )
         .await
@@ -948,23 +930,43 @@ impl Worker {
     async fn full_known(&self, run: &Run, id: &str) -> Result<Option<String>> {
         Ok(sqlx::query_scalar("SELECT i.kind FROM catalog.source_items si JOIN catalog.items i ON i.id=si.item_id WHERE si.source_id=$2 AND si.external_id=$3 AND si.state='enabled' AND EXISTS(SELECT FROM ingest.item_observations o WHERE o.run_id=$1 AND o.source_id=si.source_id AND o.external_id=si.external_id)").bind(run.id).bind(run.source_id).bind(id).fetch_optional(self.catalog.pool()).await?)
     }
+    /// Splits a page into changed items and unchanged ones that only need a touch.
     async fn full_write_or_touch(
         &self,
         run: &Run,
         root: &Root,
         traversal: &mut TraversalWrites,
         items: &mut Vec<ItemWrite>,
-        write: ItemWrite,
+        writes: Vec<ItemWrite>,
     ) -> Result<()> {
-        let current:Option<Vec<u8>>=sqlx::query_scalar("SELECT content_hash FROM catalog.source_items WHERE source_id=$1 AND external_id=$2 AND state='enabled'").bind(run.source_id).bind(&write.external_id).fetch_optional(self.catalog.pool()).await?;
-        let document_ready=current.as_ref()==Some(&write.content_hash) && (write.kind=="collection" || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM search.documents d JOIN catalog.source_items si ON si.id=d.source_item_id WHERE si.source_id=$1 AND si.external_id=$2 AND d.content_hash=$3 AND d.document_version=$4)").bind(run.source_id).bind(&write.external_id).bind(input_hash(&write.document).as_slice()).bind(write.document_version).fetch_one(self.catalog.pool()).await?);
-        if current.as_ref() == Some(&write.content_hash) && document_ready {
-            traversal.library_touches.push(LibraryTouch {
-                external_id: write.external_id,
-                library_external_id: root.external_id.clone(),
-            });
-        } else {
-            items.push(write);
+        type Known = (String, Vec<u8>, Option<Vec<u8>>, Option<i32>);
+        let ids: Vec<&str> = writes.iter().map(|w| w.external_id.as_str()).collect();
+        let known: Vec<Known> = sqlx::query_as("SELECT si.external_id,si.content_hash,d.content_hash,d.document_version FROM catalog.source_items si LEFT JOIN search.documents d ON d.source_item_id=si.id WHERE si.source_id=$1 AND si.external_id=ANY($2) AND si.state='enabled'")
+            .bind(run.source_id).bind(ids).fetch_all(self.catalog.pool()).await?;
+        let mut current: BTreeMap<&str, Vec<&Known>> = BTreeMap::new();
+        for row in &known {
+            current.entry(row.0.as_str()).or_default().push(row);
+        }
+        for write in writes {
+            let document = input_hash(&write.document);
+            let unchanged = current
+                .get(write.external_id.as_str())
+                .into_iter()
+                .flatten()
+                .any(|row| {
+                    row.1 == write.content_hash
+                        && (write.kind == "collection"
+                            || row.2.as_deref() == Some(document.as_slice())
+                                && row.3 == Some(write.document_version))
+                });
+            if unchanged {
+                traversal.library_touches.push(LibraryTouch {
+                    external_id: write.external_id,
+                    library_external_id: root.external_id.clone(),
+                });
+            } else {
+                items.push(write);
+            }
         }
         Ok(())
     }
@@ -1003,178 +1005,6 @@ impl Worker {
                 &writes,
             )
             .await
-    }
-
-    async fn full_prepare_art(
-        &self,
-        claim: &Claim,
-        run: &Run,
-        adapter: &jellyfin::LiveJellyfin,
-        c: &mut Cursor,
-    ) -> Result<()> {
-        let (step, input) = loop {
-            let next:Option<(String,Value)>=sqlx::query_as("SELECT si.external_id,si.metadata FROM catalog.source_items si WHERE si.source_id=$1 AND si.state='enabled' AND ($3::text IS NULL OR si.external_id>$3) AND jsonb_typeof(si.metadata->'provider_artwork_inputs')='array' AND jsonb_array_length(si.metadata->'provider_artwork_inputs')>0 AND EXISTS(SELECT FROM ingest.item_observations o WHERE o.run_id=$2 AND o.source_id=si.source_id AND o.external_id=si.external_id) ORDER BY si.external_id LIMIT 1")
-            .bind(run.source_id).bind(run.id).bind(&c.after).fetch_optional(self.catalog.pool()).await?;
-            let Some((external_id, metadata)) = next else {
-                c.phase = 4;
-                return self.full_complete(claim, run, c).await;
-            };
-            let inputs = metadata["provider_artwork_inputs"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            let Some(next) = ArtworkStep::next(external_id.clone(), &inputs, c) else {
-                c.after = Some(external_id);
-                c.art_index = 0;
-                continue;
-            };
-            break next;
-        };
-        let input = &input;
-        let art = live::parse_artwork(&json!({"provider_input":input}))?;
-        let key = live::artwork_key(&art);
-        let (ready, mut outcomes) = self
-            .full_art_ready(claim, run.source_id, &key, input)
-            .await?;
-        if ready {
-            step.complete(c);
-            return self
-                .full_commit(
-                    claim,
-                    c,
-                    vec![],
-                    vec![],
-                    vec![],
-                    vec![],
-                    vec![],
-                    TraversalWrites {
-                        outcomes,
-                        ..Default::default()
-                    },
-                    Completion::Continue,
-                )
-                .await;
-        }
-        let receipt = self
-            .ingest
-            .reserve_work_request(claim, OperationClass::Artwork)
-            .await?;
-        let fetched = tokio::time::timeout(Duration::from_secs(10), adapter.artwork_bytes(&art))
-            .await
-            .unwrap_or(Err(jellyfin::Error::Deadline));
-        let (artwork_inputs, omissions, outcome) = match fetched {
-            Ok(bytes) => match ValidatedImage::raster(bytes) {
-                Ok(image) => {
-                    if !outcomes.is_empty() {
-                        self.full_verified_upload(claim, run.source_id, &image, &mut outcomes)
-                            .await?;
-                    }
-                    (
-                        vec![live::artwork_input(&art, &image)],
-                        vec![],
-                        RequestOutcomeWrite {
-                            receipt_id: receipt.id,
-                            outcome: RequestOutcome::Success,
-                            error_class: None,
-                        },
-                    )
-                }
-                Err(_) => (
-                    vec![],
-                    vec![ArtworkOmission {
-                        source_artwork_id: key,
-                        code: ArtworkOmissionCode::Invalid,
-                    }],
-                    RequestOutcomeWrite {
-                        receipt_id: receipt.id,
-                        outcome: RequestOutcome::Permanent,
-                        error_class: Some(RequestErrorClass::Invalid),
-                    },
-                ),
-            },
-            Err(jellyfin::Error::RateLimited {
-                retry_after_seconds,
-            }) => {
-                let outcome = RequestOutcomeWrite {
-                    receipt_id: receipt.id,
-                    outcome: RequestOutcome::Retryable,
-                    error_class: Some(RequestErrorClass::Throttled),
-                };
-                let delay = retry_after_seconds.unwrap_or(60).clamp(1, 86400);
-                return self.ingest.defer_work(claim, &outcome, delay as i32).await;
-            }
-            Err(
-                error @ (jellyfin::Error::Transport
-                | jellyfin::Error::Deadline
-                | jellyfin::Error::Http(500..=599)),
-            ) => {
-                self.ingest
-                    .record_work_outcome(
-                        claim,
-                        &RequestOutcomeWrite {
-                            receipt_id: receipt.id,
-                            outcome: RequestOutcome::Retryable,
-                            error_class: Some(provider_failure(&error).0),
-                        },
-                    )
-                    .await?;
-                return self
-                    .ingest
-                    .fail(
-                        claim,
-                        screenroom_backend::queue::FailureClass::Transient,
-                        "artwork_fetch_retry",
-                        None,
-                    )
-                    .await;
-            }
-            Err(jellyfin::Error::Unauthorized) => {
-                self.ingest
-                    .record_work_outcome(
-                        claim,
-                        &RequestOutcomeWrite {
-                            receipt_id: receipt.id,
-                            outcome: RequestOutcome::Permanent,
-                            error_class: Some(RequestErrorClass::Unauthorized),
-                        },
-                    )
-                    .await?;
-                return Err(Error::Invalid("provider_unauthorized"));
-            }
-            Err(error) => (
-                vec![],
-                vec![ArtworkOmission {
-                    source_artwork_id: key,
-                    code: if matches!(error, jellyfin::Error::NotFound) {
-                        ArtworkOmissionCode::Missing
-                    } else {
-                        ArtworkOmissionCode::Unavailable
-                    },
-                }],
-                RequestOutcomeWrite {
-                    receipt_id: receipt.id,
-                    outcome: RequestOutcome::Permanent,
-                    error_class: Some(RequestErrorClass::Invalid),
-                },
-            ),
-        };
-        outcomes.push(outcome);
-        step.complete(c);
-        self.full_commit(
-            claim,
-            c,
-            vec![],
-            vec![],
-            artwork_inputs,
-            omissions,
-            vec![],
-            TraversalWrites {
-                outcomes,
-                ..Default::default()
-            },
-            Completion::Continue,
-        )
-        .await
     }
 
     pub(crate) async fn full_art_ready(
@@ -1321,6 +1151,71 @@ impl Worker {
                 }],
             )
             .await
+    }
+
+    /// Downloads one image once, stores it, and publishes it.
+    async fn fetch_artwork(&self, claim: &Claim, run: &Run, source: &str) -> Result<()> {
+        use screenroom_backend::queue::FailureClass::{Permanent, Transient};
+        let art = live::parse_artwork(&claim.input)?;
+        if claim.input["source_key"].as_str() != Some(source)
+            || claim.input["source_artwork_id"].as_str() != Some(live::artwork_key(&art).as_str())
+        {
+            return Err(Error::Invalid("artwork identity"));
+        }
+        let fetched = match self.shared_provider(claim, source).await? {
+            Ok(adapter) => adapter.artwork_bytes(&art).await,
+            Err(error) => Err(error),
+        };
+        let bytes = match fetched {
+            Ok(bytes) => bytes,
+            Err(jellyfin::Error::RateLimited {
+                retry_after_seconds,
+            }) => {
+                let delay = retry_after_seconds.unwrap_or(60).clamp(1, 86400);
+                return self.ingest.defer_source(claim, delay as i32).await;
+            }
+            Err(error) => {
+                let (class, code) = match error {
+                    jellyfin::Error::NotFound => (Permanent, "image_missing"),
+                    jellyfin::Error::TooLarge => (Permanent, "image_too_large"),
+                    jellyfin::Error::Unauthorized => (Transient, "jellyfin_refused"),
+                    jellyfin::Error::InvalidServerIdentity => (Transient, "connection_identity"),
+                    jellyfin::Error::Transport
+                    | jellyfin::Error::Deadline
+                    | jellyfin::Error::Http(500..=599) => (Transient, "jellyfin_unavailable"),
+                    _ => (Permanent, "image_invalid"),
+                };
+                return self.ingest.fail_artwork(claim, class, code).await;
+            }
+        };
+        let decoded = tokio::task::spawn_blocking(move || ValidatedImage::raster(bytes))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let Ok(image) = decoded else {
+            return self
+                .ingest
+                .fail_artwork(claim, Permanent, "image_invalid")
+                .await;
+        };
+        let stored = self
+            .transport(claim)
+            .storage(&self.storage)
+            .upload_verified(run.source_id, &image)
+            .await;
+        let object = match stored {
+            Ok(object) => object,
+            Err(Error::Unavailable | Error::Incompatible(_)) => {
+                return self
+                    .ingest
+                    .fail_artwork(claim, Transient, "storage_unavailable")
+                    .await;
+            }
+            Err(error) => return Err(error),
+        };
+        self.media
+            .publish_fetched(claim, &live::artwork_input(&art, &image), &object)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn full_artwork(&self, claim: &Claim, run: &Run, source: &str) -> Result<()> {
