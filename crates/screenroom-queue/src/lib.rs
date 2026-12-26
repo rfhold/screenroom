@@ -78,6 +78,57 @@ pub async fn enqueue(tx: &mut Transaction<'_, Postgres>, j: &Enqueue<'_>) -> Res
     existing.map(EnqueueResult::Existing).ok_or(Error::Conflict)
 }
 
+pub struct BatchJob {
+    pub dedupe_key: String,
+    pub input: Value,
+    pub priority: i16,
+}
+/// Set-based enqueue of one kind. Keys that are already open are left alone.
+pub async fn enqueue_batch(
+    tx: &mut Transaction<'_, Postgres>,
+    queue: &str,
+    scope: Uuid,
+    kind: &str,
+    requirements: &[String],
+    retry: RetryPolicy,
+    jobs: &[BatchJob],
+) -> Result<u64> {
+    retry.validate()?;
+    if !token(queue, 100)
+        || !token(kind, 100)
+        || requirements.len() > 100
+        || requirements.iter().any(|r| !token(r, 300))
+        || jobs.len() > 10_000
+        || jobs.iter().any(|j| {
+            j.dedupe_key.is_empty()
+                || j.dedupe_key.len() > 1000
+                || j.input.to_string().len() > 32768
+        })
+    {
+        return Err(Error::Invalid);
+    }
+    let keys: Vec<&str> = jobs.iter().map(|j| j.dedupe_key.as_str()).collect();
+    let inputs: Vec<&Value> = jobs.iter().map(|j| &j.input).collect();
+    let priorities: Vec<i16> = jobs.iter().map(|j| j.priority).collect();
+    Ok(sqlx::query("INSERT INTO queue.jobs(queue_name,scope_id,kind,requirements,max_attempts,retry_base_seconds,retry_cap_seconds,retry_jitter_percent,dedupe_key,input,priority) SELECT $1,$2,$3,$4,$5,$6,$7,$8,job.* FROM unnest($9::text[],$10::jsonb[],$11::smallint[]) AS job ON CONFLICT(queue_name,scope_id,kind,dedupe_key) WHERE state IN ('ready','leased') DO NOTHING")
+        .bind(queue).bind(scope).bind(kind).bind(requirements)
+        .bind(retry.max_attempts).bind(retry.base_seconds).bind(retry.cap_seconds).bind(retry.jitter_percent)
+        .bind(keys).bind(inputs).bind(priorities).execute(&mut **tx).await?.rows_affected())
+}
+/// Hands back every lease of a stopping worker without charging the attempt.
+pub async fn release_owner(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<u64> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM queue.jobs WHERE state='leased' AND lease_owner=$1 ORDER BY id FOR UPDATE",
+    )
+    .bind(owner)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE queue.attempts SET finished_at=clock_timestamp(),outcome='released' WHERE job_id=ANY($1) AND finished_at IS NULL")
+        .bind(&ids).execute(&mut **tx).await?;
+    Ok(sqlx::query("UPDATE queue.jobs SET state='ready',available_at=clock_timestamp(),lease_owner=NULL,lease_until=NULL,fence=fence+1,attempts=GREATEST(attempts-1,0) WHERE id=ANY($1)")
+        .bind(&ids).execute(&mut **tx).await?.rows_affected())
+}
+
 /// `scopes` is the caller's admitted set in this transaction. Requirements use exact tokens.
 pub async fn claim(
     tx: &mut Transaction<'_, Postgres>,
@@ -87,12 +138,24 @@ pub async fn claim(
     owner: &str,
     seconds: i32,
 ) -> Result<Option<Claim>> {
+    claim_kinds(tx, queue, scopes, None, capabilities, owner, seconds).await
+}
+/// Highest priority first, then oldest. `kinds` limits the claim to those job kinds.
+pub async fn claim_kinds(
+    tx: &mut Transaction<'_, Postgres>,
+    queue: &str,
+    scopes: &[Uuid],
+    kinds: Option<&[&str]>,
+    capabilities: &[String],
+    owner: &str,
+    seconds: i32,
+) -> Result<Option<Claim>> {
     if owner.is_empty() || owner.len() > 200 || !(1..=300).contains(&seconds) || !token(queue, 100)
     {
         return Err(Error::Invalid);
     }
-    let c: Option<Claim> = sqlx::query_as("WITH candidate AS (SELECT id FROM queue.jobs WHERE queue_name=$1 AND scope_id=ANY($2) AND requirements<@$3::text[] AND ((state='ready' AND available_at<=clock_timestamp()) OR (state='leased' AND lease_until<clock_timestamp())) AND attempts<max_attempts ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE queue.jobs j SET state='leased',lease_owner=$4,lease_until=clock_timestamp()+make_interval(secs=>$5),fence=fence+1,attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.scope_id,j.kind,j.input,j.lease_owner,j.fence,j.attempts,j.lease_until")
-        .bind(queue).bind(scopes).bind(capabilities).bind(owner).bind(seconds).fetch_optional(&mut **tx).await?;
+    let c: Option<Claim> = sqlx::query_as("WITH candidate AS (SELECT id FROM queue.jobs WHERE queue_name=$1 AND scope_id=ANY($2) AND state IN ('ready','leased') AND ($6::text[] IS NULL OR kind=ANY($6)) AND requirements<@$3::text[] AND ((state='ready' AND available_at<=clock_timestamp()) OR (state='leased' AND lease_until<clock_timestamp())) AND attempts<max_attempts ORDER BY priority DESC,available_at,id FOR UPDATE SKIP LOCKED LIMIT 1) UPDATE queue.jobs j SET state='leased',lease_owner=$4,lease_until=clock_timestamp()+make_interval(secs=>$5),fence=fence+1,attempts=attempts+1 FROM candidate c WHERE j.id=c.id RETURNING j.id,j.scope_id,j.kind,j.input,j.lease_owner,j.fence,j.attempts,j.lease_until")
+        .bind(queue).bind(scopes).bind(capabilities).bind(owner).bind(seconds).bind(kinds).fetch_optional(&mut **tx).await?;
     if let Some(c) = &c {
         sqlx::query("UPDATE queue.attempts SET finished_at=clock_timestamp(),outcome='lease_expired',error_code='lease_expired' WHERE job_id=$1 AND finished_at IS NULL")
             .bind(c.id).execute(&mut **tx).await?;
