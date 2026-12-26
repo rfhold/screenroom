@@ -33,7 +33,7 @@ The app never retries save automatically. **Reload servers** checks current stat
 Cancel or reload discards the in-memory request; neither proves that a submitted server mutation stopped.
 Older valid or corrupt browser journals receive no reads, replay, migration, export, or recovery prompts.
 
-Save selects the new source and saved policy. Save and refresh also opens the admitted run.
+Save selects the new source and saved policy, and the first sync starts by itself. Save and refresh also opens the admitted run.
 Subsequent Refresh uses that saved enabled policy; Advanced settings expose policy, history, and queue details.
 Without a saved policy, Refresh stays disabled; it never creates a configure-to-start chain.
 Native apps supply no setup UI. These controls add no authentication, edit, rotation, or replacement workflow.
@@ -55,8 +55,10 @@ The selected profile supplies the installation indexing binding and the current 
 Other users' links remain unchanged. The local UUID selects a user; it does not authenticate one.
 
 Save creates the private connection, source/libraries, profile binding, and canonical policy.
-Defaults enable metadata and artwork, disable embeddings, and leave automatic runs off.
-Save alone enqueues no jobs. Explicit Save and Refresh provisions the connection, policy, run, and jobs in one database transaction.
+Defaults enable metadata and artwork, disable embeddings, and [sync automatically](indexing.md#background-sync) every 6 hours.
+Save provisions the connection, policy, first run, and job in one database transaction, so `run_id` names that run.
+`refresh` remains in the request for existing clients and changes nothing.
+Changing settings while a sync runs returns `source_busy`; pause or cancel it first.
 The response carries the safe connection summary, policy UUID, exact `i64` policy version, and nullable run UUID.
 User and worker services discover managed connections dynamically; they need no restart, manual provider JSON, or enrollment command.
 Runtime acquisition verifies the actual remote ServerId; a locator digest alone does not prove dataset identity.

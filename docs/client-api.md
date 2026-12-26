@@ -257,6 +257,11 @@ They do not add native UI or public catalog RPCs.
 | `indexing_redrives` | `OperatorRedrivePage`; durable job redrive history with generation cursor. |
 | `indexing_redrive` | `OperatorRedrive`; accepts `OperatorRedriveRequest` with explicit request UUID; no transport-level automatic retry. |
 | `indexing_queue` | `OperatorQueueDiagnostics`; accepts nullable run/capability context and retains non-atomic observation semantics. |
+| `get_sync` | `OperatorSync`; every connection with libraries, the sync in progress, and recent history. |
+| `run_sync` | `OperatorSyncStarted`, that is `{ run: OperatorSyncRun }`; starts a sync or returns the one in progress. Safe to repeat. |
+| `list_sync_log` | `OperatorSyncLog`; one sync's failures, retries, and milestones, newest first, with limit 1 through 200 and an opaque cursor. |
+
+The three sync methods return plain JavaScript numbers and strings, never `bigint`. Timestamps are RFC 3339 strings.
 
 `OperatorIndexingConfiguration` carries modes, components, strategies, scope, artwork reuse, effective retry, and per-work/run limits.
 It has no `operator_profile_id`, provider locator, credential, or raw policy field.

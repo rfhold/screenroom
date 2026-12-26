@@ -9,6 +9,7 @@ The [Jellyfin guide](jellyfin.md) owns managed connection setup and private cred
 
 Web Maintenance supports [Jellyfin setup](jellyfin.md#web-setup), followed by canonical Refresh, Pause, Resume, and Retry controls.
 Advanced settings expose saved policies, narrowed scope, run/candidate history, jobs, attempts, redrive history, and queue diagnostics.
+These controls are optional: [background sync](indexing.md#background-sync) starts, resumes, and retries work by itself.
 Refresh uses an enabled saved policy; unsaved edits do not affect it.
 Without saved settings, Refresh stays disabled; Add server or explicit Save settings creates the policy, never a configure-to-start continuation.
 Native clients consume ordinary shared-core reads; they have no operator onboarding UI or direct Jellyfin HTTP.
@@ -43,7 +44,7 @@ Neither repair nor publication implements automatic object deletion or garbage c
 
 ## Status and controls
 
-Canonical run history and candidate outcomes remain durable through the [operator API](indexing.md#canonical-operator-api).
+Recent run history and candidate outcomes are available through the [operator API](indexing.md#canonical-operator-api).
 Candidate records expose public/source-item selectors, kind, state, safe outcome code, selection reason, and timestamps.
 They exclude provider external IDs, raw errors, credentials, private URLs, and job payloads.
 The run summary has no `trigger` field.
@@ -65,9 +66,11 @@ The [diagnostic contract](indexing.md#progress-completion-and-metrics) defines c
 
 The server's `allowed_actions` remains authoritative.
 Pause revokes active leases through fences. Resume retains the same run and snapshots.
+A paused sync also resumes by itself at the next due time; cancel it to stop it.
 Cancel terminates ready/leased work and revokes fences.
 Terminal job redrive uses separate eligibility; it neither resumes a paused run nor refunds budgets or deadlines.
-The queue preserves attempts, request receipts, candidate progress, and publication provenance.
+The queue preserves attempts, request receipts, candidate progress, and publication provenance of recent runs.
+The [history rule](indexing.md#history) limits how long job details remain.
 
 ## Local operator API
 

@@ -11,6 +11,7 @@ The [client guide](client-api.md#operator-capability) owns the separate shared o
 All indexing execution paths use one PostgreSQL queue abstraction.
 Canonical backend policies and operator HTTP routes support full, incremental, reconcile, and repair modes within the limits below.
 Web Maintenance supports Jellyfin setup and canonical Refresh, Pause, Resume, and Retry through the separate [shared operator capability](client-api.md#operator-capability).
+Every enabled connection syncs on its own; see [background sync](#background-sync).
 Refresh requires a saved enabled policy; no-policy Refresh never creates settings or starts a configure-to-start chain.
 Native operator UI remains absent. Browser operation journals and old maintenance routes are not supported.
 Per-operation worker transport metrics cover provider, embedding, and storage I/O with the consumption semantics below.
@@ -26,6 +27,44 @@ Source entry points include:
 - [Worker pipeline](../crates/screenroom-index-worker/src/pipeline.rs) and [full traversal](../crates/screenroom-index-worker/src/full.rs): capability-aware execution and incremental acquisition.
 - [Jellyfin delta adapter](../crates/screenroom-catalog-adapter/src/jellyfin/delta.rs): timestamp filters and capability fallback.
 - [Operator service](../proto/screenroom/operator/v1/operator.proto): shared-edge gRPC and gRPC-Web.
+
+## Background sync
+
+A sync is one canonical traversal run of a source plus its artwork jobs.
+Each enabled managed connection has one automatic policy. Nobody has to start, resume, or retry a sync.
+
+| Behaviour | Contract |
+| --- | --- |
+| Start | The first sync starts with the connection save. Later ones start every `cadence_seconds`, 6 hours by default. |
+| Restart | The worker returns its leases on shutdown, and another worker continues from the checkpoint. After a crash the lease expires first. |
+| Paused run | The same run resumes at the next due time, or at once through `RunSync`. |
+| Stuck run | A run with an old policy version, changed source, disabled policy, or no traversal job is cancelled as `superseded`; the next sync starts at once. |
+| Time limit | The policy deadline, 24 hours by default. No run holds its source longer than 48 hours, whatever its snapshot says. |
+| Broken policy | An automatic policy that cannot start is put off by an hour and does not stop other sources. |
+
+### Artwork
+
+Each sync compares the provider images saved with every title against published artwork in one query, and queues only what is missing or changed.
+Published images are not downloaded or checked again. Repair with strategy `all` still verifies stored objects.
+One job downloads one image once and publishes both variants in one transaction.
+Title posters are queued while the scan runs. The remaining images follow in this order: title posters, season posters, other title art, everything else.
+An image that failed in one sync is still missing, so the next sync queues it again.
+
+The scan has one lane. Artwork and embedding jobs have `SCREENROOM_ARTWORK_CONCURRENCY` lanes, 8 by default and 1 through 16 accepted.
+The database caps one source at 17 leased jobs across all worker processes.
+
+### Outages
+
+Default jobs allow 12 attempts, from 60 seconds to 1 hour apart, which spans several hours.
+After 8 image failures in a row, image work for the source pauses for 30 seconds. The pause doubles up to 30 minutes while single images probe for recovery.
+The scan continues during an object storage outage.
+HTTP 429, or 503 with `Retry-After`, pauses all work of that source for the requested time.
+An image that the provider no longer has fails at once as `image_missing`.
+
+### History
+
+The worker removes routine rows of finished syncs in small batches.
+Failures and retries of the newest 20 runs per source stay readable. Older runs keep only their totals.
 
 ## Queue and domain responsibilities
 
@@ -60,7 +99,7 @@ One classified retry policy applies across queue handlers.
 Retryable failures use bounded exponential backoff with jitter and provider `Retry-After` guidance.
 Permanent failures and exhausted attempts enter a durable terminal state.
 Effective deadlines, attempt limits, timeouts, source concurrency, and budgets bound execution; retries do not refund consumed budgets.
-Proactive request-rate configuration and source concurrency above one are unsupported.
+Proactive request-rate configuration is unsupported. Each source has one traversal lease; [artwork lanes](#artwork) run beside it.
 Source cooldowns participate in domain eligibility and remain visible even when raw queue state says ready.
 
 Each attempt retains its disposition and safe diagnostic evidence.
@@ -116,10 +155,10 @@ Repair `failed` selects latest failed candidate outcomes or a current pending ge
 
 | Field | Default or accepted range |
 | --- | --- |
-| `automatic_runs` | `false`; both enabled settings and a due policy are necessary for automatic work. |
+| `automatic_runs` | `false` when omitted; managed connections save `true`. Automatic work also needs an enabled, due policy. |
 | `overlap_seconds` | 300; accepts 1–86,400. |
 | `reconcile_seconds` | 604,800; accepts 60–2,592,000. |
-| `source_concurrency` | 1; rejects every other value. |
+| `source_concurrency` | 1 traversal per source; rejects every other value. Artwork lanes are separate. |
 | `cadence_seconds` | Required; accepts 60–2,592,000. |
 | `limits.work_requests` | Required; accepts 7–1,000. |
 | `limits.work_records` | Required; accepts 3–1,000. |
@@ -131,6 +170,7 @@ Repair `failed` selects latest failed candidate outcomes or a current pending ge
 | `limits.retry.cap_seconds` | 3,600; accepts the base through 86,400. |
 | `limits.retry.jitter_percent` | 25; accepts 0–100. |
 
+Managed connections save mode `incremental`, cadence 21,600, per-work limits of 400, deadline 86,400, and 12 attempts with a 60-second base.
 The retry object defaults as a whole; a supplied object requires all four fields.
 Retry delay combines capped exponential backoff, stable per-attempt jitter, and bounded `Retry-After` guidance.
 The maximum delay is 86,400 seconds; a provider delay can exceed the exponential cap.
@@ -216,7 +256,7 @@ These RPCs use the [operator boundary](index-maintenance.md#local-operator-api) 
 They read or mutate PostgreSQL; provider discovery/save uses the separate [connection API](jellyfin.md#connection-api).
 Web Maintenance uses these contracts through the shared client.
 Refresh uses canonical saved policies, not the removed poster preview/start API.
-Explicit Save and Refresh can atomically create a connection and initial run; Save alone creates no jobs.
+Every connection save atomically admits the first sync; `refresh` stays accepted and changes nothing.
 Page entry, reload, and settings reads do not authorize work or replay historical browser records.
 
 | RPC | Contract |
@@ -235,6 +275,12 @@ Page entry, reload, and settings reads do not authorize work or replay historica
 | `ListRedrives` | Redrive history; numeric generation cursor. |
 | `RedriveJob` | `{request_id}`; idempotent terminal redrive receipt. |
 | `ObserveQueue` | `{run_id, capabilities}`; non-atomic diagnostic observations and blocker reasons. |
+| `GetSync` | Every connection with its libraries, poster counts, the sync in progress, and the last 20 finished syncs. |
+| `RunSync` | `source_id`; `{run}`. Starts a sync, or wakes and returns the one in progress. Safe to repeat. |
+| `ListSyncLog` | `source_id`, `run_id`, page limit 1 through 200; failures, retries, and milestones, newest first, with an opaque cursor. |
+
+The sync RPCs return plain sentences beside stable reason codes, never provider URLs, keys, or raw errors.
+A sync result is `running`, `succeeded`, `partial`, `failed`, or `cancelled`. `partial` means the scan finished but some items could not be saved.
 
 Policy, job, attempt, and redrive collections accept limits from 1 through 200; the default is 100.
 Run/candidate history accepts limits from 1 through 1,000; candidate `pending_only=true` selects `selected` and `checked` outcomes.
@@ -255,7 +301,10 @@ Only fully settled successful whole-policy work permits watermark advancement.
 Interrupted or incomplete polls retain the previous checkpoint; idempotent replay tolerates overlap.
 An item creation timestamp does not substitute for a metadata modification watermark.
 
-The adapter admits stable three-component Jellyfin 10.11.x versions only; unknown versions and prereleases require a full scan.
+The adapter admits stable three-component Jellyfin 10.11.x and 12.x versions; unknown versions and prereleases require a full scan.
+Jellyfin 12.0 through 12.4 source filters on `DateLastSaved >= MinDateLastSaved`, and item and image updates advance that date.
+This was read from public source, not measured against a live 12.x server.
+Deletions and some image-only refreshes do not advance the date; the periodic reconciliation covers changed images.
 It checks capability for every delta page and falls back explicitly when the filter rejects the request.
 Source inspection identified an Items-filter SQL parameter defect in Jellyfin 10.10.7; no live reproduction establishes its runtime scope here.
 That finding does not prove that all Jellyfin 10.10 releases fail.
@@ -265,6 +314,7 @@ An incremental policy starts with reconciliation when its watermark is absent or
 The worker persists timestamp windows, page checkpoints, fallback state, ancestry, and bounded changed-series/season descendant refresh progress.
 Collections use complete traversal rather than timestamp delta filters.
 When discovery finds a mixed collection and media scope, that traversal reads the media roots in full.
+That scan is cheap: 100 items per page, no writes for unchanged items, and no artwork requests for saved images.
 Collection membership then has same-run observations for unchanged media.
 Normalized metadata and document hashes avoid redundant writes; unchanged items still refresh observations and consume record budget.
 Successful artwork reuse and hash/model-matched embeddings avoid unnecessary follow-up effects.
@@ -289,7 +339,7 @@ Browsers consume provider-neutral operator records and actions; they do not impl
 
 The code cutover uses the shared queue directly; it provides no legacy queue compatibility view or parallel legacy executor.
 Forward-only migrations preserve catalog data, artwork, embeddings, users, identity links, installation identity, and receipt provenance.
-Applied migrations `001` through `019` remain immutable.
+Applied migrations remain immutable.
 Forward-only migrations `010` through `019` implement the queue cutover, canonical policies, watermarks, admission, age, records, resolutions, reasons, locators, and deadlines.
 Migration `010` moves the job table into `queue`, preserves job identities, and repairs active cross-run publication dependencies.
 Later migrations retain durable receipts and append logical resolutions rather than erase failure provenance.
@@ -297,7 +347,9 @@ Migration files establish source availability, not the applied schema version of
 The [migration guide](backend.md#database-startup-and-migrations) owns the actual startup procedure.
 Migration `020` drops only the obsolete exclusive `ingest.maintenance_starts` table without `CASCADE`.
 Migrations `021` and `022` add managed connections and restricted private read grants.
-Canonical queue/run receipts and their provenance remain durable.
+Migration `024` makes one existing policy per enabled source automatic, without a version change, so a run in progress continues.
+It also adds queue priority, lookup indexes, sync totals, and the worker's right to delete finished rows.
+Run totals remain durable; job and receipt details follow the [history rule](#history).
 Older browser journals receive no replay, export, migration, or continuation support; current clients ignore those records.
 The operator API serves no standalone dashboard.
 
