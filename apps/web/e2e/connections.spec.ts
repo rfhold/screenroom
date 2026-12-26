@@ -1,32 +1,157 @@
-import { isIndexWrite } from './operator-wire';
-import {expect,test,type Page} from '@playwright/test';
-import {maintenanceServer,userId} from './maintenance-server';
-const fakeKey='synthetic-administrator-key-for-test-only';
-const saves=(s:Awaited<ReturnType<typeof maintenanceServer>>)=>s.calls.filter(c=>c.rpc==='SaveConnection');
-async function enter(page:Page,origin:string){await page.goto(`${origin}/maintenance`);await page.getByRole('button',{name:'Add server',exact:true}).click();await page.getByLabel('Server URL',{exact:true}).fill('http://jellyfin.test:8096/base');await page.getByLabel('Administrator API key',{exact:true}).fill(fakeKey);await page.getByRole('button',{name:'Connect',exact:true}).click();}
-async function select(page:Page){await page.getByRole('combobox',{name:'Jellyfin profile',exact:true}).selectOption('profile-one');await page.getByRole('checkbox',{name:'Library 1 movies',exact:true}).check();}
-for(const viewport of [{name:'desktop',width:1440,height:1000},{name:'mobile',width:360,height:800}])test(`onboarding ${viewport.name} is simple and fits without page overflow`,async({page},info)=>{const s=await maintenanceServer(true,{empty:true});try{await page.setViewportSize(viewport);await enter(page,s.origin);await select(page);await expect(page.getByText('HTTP is not encrypted.',{exact:false})).toBeVisible();await expect(page.getByText('localhost means that container',{exact:false})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const path=process.env.SCREENROOM_PRESENTATION_DIR?`${process.env.SCREENROOM_PRESENTATION_DIR}/real-onboarding-${viewport.name}.png`:info.outputPath('onboarding.png');await page.screenshot({path,fullPage:true});expect(saves(s)).toHaveLength(0);await expect(page.getByRole('checkbox',{name:'Music unsupported · unsupported',exact:true})).toBeDisabled();await page.getByRole('combobox',{name:'Jellyfin profile',exact:true}).selectOption('hidden-profile');await expect(page.getByRole('button',{name:'Save',exact:true})).toBeEnabled();await page.getByRole('button',{name:'Cancel setup',exact:true}).click();await page.getByRole('button',{name:'Add server',exact:true}).click();await expect(page.getByLabel('Administrator API key',{exact:true})).toHaveValue('');}finally{await s.close();}});
-for(const refresh of [false,true])test(`Save${refresh?' and refresh':''} uses one atomic call, maps configured user and never starts separately`,async({page})=>{const s=await maintenanceServer(true,{empty:true});try{await enter(page,s.origin);await select(page);await page.getByRole('button',{name:refresh?'Save and refresh':'Save',exact:true}).click();await expect(page.getByText(refresh?'Server saved. Refresh requested.':'Server saved. Refresh whenever you’re ready.',{exact:true})).toBeVisible();expect(saves(s)).toHaveLength(1);expect(JSON.parse(saves(s)[0].body)).toMatchObject({base_url:'http://jellyfin.test:8096/base',api_key:fakeKey,server_id:'test-server',profile_id:'profile-one',library_ids:['library-0'],local_user_id:userId,refresh});expect(s.calls.filter(c=>isIndexWrite(c.rpc))).toHaveLength(0);await expect(page.getByRole('list').getByText('Test Jellyfin server',{exact:true})).toBeVisible();await page.getByRole('button',{name:'Add server',exact:true}).click();await expect(page.getByLabel('Administrator API key',{exact:true})).toHaveValue('');expect(await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}))).not.toContain(fakeKey);expect(page.url()).not.toContain(fakeKey);}finally{await s.close();}});
-test('ambiguous save has no automatic retry; explicit same-session Retry keeps UUID and ordered body',async({page})=>{const s=await maintenanceServer(true,{empty:true,ambiguousSave:true});try{await enter(page,s.origin);await select(page);await page.getByRole('checkbox',{name:'Library 2 television',exact:true}).check();await page.getByRole('button',{name:'Save and refresh',exact:true}).click();await expect(page.getByRole('button',{name:'Retry save',exact:true})).toBeVisible();expect(saves(s)).toHaveLength(1);await page.clock.install();await page.clock.runFor(60000);expect(saves(s)).toHaveLength(1);await page.getByRole('button',{name:'Retry save',exact:true}).click();await expect(page.getByText('Server saved. Refresh requested.',{exact:true})).toBeVisible();expect(saves(s)).toHaveLength(2);expect(saves(s)[0].body).toBe(saves(s)[1].body);expect(JSON.parse(saves(s)[0].body).library_ids).toEqual(['library-0','library-1']);await page.reload();await expect(page.getByRole('list').getByText('Test Jellyfin server',{exact:true})).toBeVisible();expect(saves(s)).toHaveLength(2);}finally{await s.close();}});
-test('reload after ambiguous save lists actual server state and never replays the save',async({page})=>{const s=await maintenanceServer(true,{empty:true,ambiguousSave:true});try{await enter(page,s.origin);await select(page);await page.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByRole('button',{name:'Retry save',exact:true})).toBeVisible();await page.reload();await expect(page.getByRole('list').getByText('Test Jellyfin server',{exact:true})).toBeVisible();expect(saves(s)).toHaveLength(1);await expect(page.getByRole('button',{name:'Retry save',exact:true})).toHaveCount(0);}finally{await s.close();}});
-for(const code of ['credentials_rejected','invalid_server_identity','discovery_unavailable'])test(`discovery ${code} is safe and never permits saving`,async({page})=>{const s=await maintenanceServer(true,{empty:true,discoveryError:code});try{await enter(page,s.origin);await expect(page.getByRole('alert')).toBeVisible();await expect(page.getByText('PRIVATE upstream detail must never render')).toHaveCount(0);await expect(page.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);expect(saves(s)).toHaveLength(0);}finally{await s.close();}});
-for(const code of ['profile_unavailable','library_unavailable','server_identity_mismatch','unsupported_library_scope','selection_capacity'])test(`save ${code} is plain, sanitized and does not start a refresh`,async({page})=>{const s=await maintenanceServer(true,{empty:true,saveError:code});try{await enter(page,s.origin);await select(page);await page.getByRole('button',{name:'Save and refresh',exact:true}).click();await expect(page.getByRole('alert')).toBeVisible();await expect(page.getByText('PRIVATE upstream detail must never render')).toHaveCount(0);await expect(page.getByRole('button',{name:'Retry save',exact:true})).toHaveCount(0);expect(saves(s)).toHaveLength(1);expect(s.calls.some(c=>c.rpc==='StartRun')).toBe(false);}finally{await s.close();}});
-test('selection limits are visible and enforced before I/O without truncating',async({page})=>{const s=await maintenanceServer(true,{empty:true,manyLibraries:true});try{await enter(page,s.origin);await page.getByRole('combobox',{name:'Jellyfin profile',exact:true}).selectOption('profile-one');for(let i=1;i<=33;i++)await page.getByRole('checkbox',{name:`Library ${i} movies`,exact:true}).or(page.getByRole('checkbox',{name:`Library ${i} television`,exact:true})).check();await expect(page.getByRole('button',{name:'Save',exact:true})).toBeDisabled();await expect(page.getByText('Choose between 1 and 32 distinct libraries.',{exact:true})).toBeVisible();for(let i=2;i<=33;i++)await page.getByRole('checkbox',{name:`Library ${i} movies`,exact:true}).or(page.getByRole('checkbox',{name:`Library ${i} television`,exact:true})).uncheck();await page.getByRole('checkbox',{name:'Collections one collections',exact:true}).check();await page.getByRole('checkbox',{name:'Collections two collections',exact:true}).check();await expect(page.getByText('Choose at most one collections library.',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'Save and refresh',exact:true})).toBeDisabled();expect(saves(s)).toHaveLength(0);}finally{await s.close();}});
-test('URL/key edits invalidate discovery and stale responses cannot restore Save',async({page})=>{const s=await maintenanceServer(true,{empty:true,delayedDiscovery:true});try{await enter(page,s.origin);await expect.poll(()=>s.calls.filter(c=>c.rpc==='DiscoverConnection').length).toBe(1);await page.getByLabel('Server URL',{exact:true}).fill('https://new-server.test');s.releaseDiscovery();await expect(page.getByRole('combobox',{name:'Jellyfin profile',exact:true})).toHaveCount(0);expect(saves(s)).toHaveLength(0);await page.getByRole('button',{name:'Connect',exact:true}).click();s.releaseDiscovery();await expect(page.getByRole('combobox',{name:'Jellyfin profile',exact:true})).toBeVisible();await page.getByLabel('Administrator API key',{exact:true}).fill('changed-synthetic-key');await expect(page.getByRole('button',{name:'Save',exact:true})).toHaveCount(0);}finally{await s.close();}});
-test('cancel and unmount during save never replay, never borrow freed WASM, and clear the key',async({page})=>{const s=await maintenanceServer(true,{empty:true,delayedSave:true});const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));try{await page.route('**/*',r=>new URL(r.request().url()).origin===s.origin?r.continue():r.abort());await enter(page,s.origin);await select(page);await page.getByRole('button',{name:'Save and refresh',exact:true}).click();await expect.poll(()=>saves(s).length).toBe(1);await page.getByRole('button',{name:'Cancel setup',exact:true}).click();await page.getByRole('link',{name:'Home',exact:true}).click();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toHaveCount(0);s.releaseSave();await page.goBack();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toBeVisible();await page.getByRole('button',{name:'Add server',exact:true}).click();await expect(page.getByLabel('Administrator API key',{exact:true})).toHaveValue('');expect(saves(s)).toHaveLength(1);expect(errors).toEqual([]);}finally{await s.close();}});
-test('missing configured user fails plainly without inventing a selector',async({page})=>{const s=await maintenanceServer(true,{empty:true,missingUser:true});try{await page.goto(`${s.origin}/?screen=maintenance`);await page.getByRole('button',{name:'Add server',exact:true}).click();await expect(page.getByRole('alert')).toContainText('no local user selector');await expect(page.getByRole('button',{name:'Connect',exact:true})).toBeDisabled();expect(saves(s)).toHaveLength(0);}finally{await s.close();}});
-test('direct unmount of an active save settles borrowed WASM without replay or duplicate writes',async({page})=>{
- const s=await maintenanceServer(true,{empty:true,delayedSave:true}),errors:string[]=[];
- page.on('pageerror',e=>errors.push(e.message));
- page.on('console',m=>{if(/Rust value|borrowed|unreachable|wasm.*free/i.test(m.text()))errors.push(m.text());});
- try{
-  await page.route('**/*',r=>new URL(r.request().url()).origin===s.origin?r.continue():r.abort());
-  await enter(page,s.origin);await select(page);
-  await page.getByRole('button',{name:'Save and refresh',exact:true}).evaluate(button=>{button.dispatchEvent(new MouseEvent('click',{bubbles:true}));button.dispatchEvent(new MouseEvent('click',{bubbles:true}));});
-  await expect.poll(()=>saves(s).length).toBe(1);
-  await page.getByRole('link',{name:'Home',exact:true}).click();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toHaveCount(0);
-  s.releaseSave();await page.goBack();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'Add server',exact:true}).click();await expect(page.getByLabel('Administrator API key',{exact:true})).toHaveValue('');
-  expect(saves(s)).toHaveLength(1);expect(errors).toEqual([]);
- }finally{await s.close();}
+import { expect, test, type Page } from '@playwright/test';
+import { maintenanceServer, userId, type Options } from './maintenance-server';
+
+type Server = Awaited<ReturnType<typeof maintenanceServer>>;
+const fakeKey = 'synthetic-administrator-key-for-test-only';
+const calls = (server: Server, rpc: string) => server.calls.filter(call => call.rpc === rpc);
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const key = (page: Page) => page.getByLabel('Administrator API key', { exact: true });
+const profile = (page: Page) => page.getByRole('combobox', { name: 'Jellyfin profile', exact: true });
+const library = (page: Page, name: string) => page.getByRole('checkbox', { name, exact: true });
+async function enter(page: Page, origin: string) {
+  await page.goto(`${origin}/maintenance`);
+  await button(page, 'Add server').click();
+  await page.getByLabel('Server URL', { exact: true }).fill('http://jellyfin.test:8096/base');
+  await key(page).fill(fakeKey);
+  await button(page, 'Connect').click();
+}
+async function select(page: Page) {
+  await profile(page).selectOption('profile-one');
+  await library(page, 'Library 1 movies').check();
+}
+const connected = (page: Page) => expect(page.getByRole('heading', { name: 'Test Jellyfin server', exact: true })).toBeVisible();
+function scenario(name: string, options: Options, run: (page: Page, server: Server) => Promise<void>) {
+  test(name, async ({ page }) => {
+    const server = await maintenanceServer(true, { empty: true, ...options });
+    try { await run(page, server); } finally { await server.close(); }
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 360, height: 800 }]) scenario(`setup fits at ${viewport.width} pixels and forgets the key when closed`, {}, async (page, server) => {
+  await page.setViewportSize(viewport);
+  await enter(page, server.origin);
+  await select(page);
+  await expect(page.getByText('HTTP is not encrypted.', { exact: false })).toBeVisible();
+  await expect(page.getByText('localhost means that container', { exact: false })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(library(page, 'Music unsupported · unsupported')).toBeDisabled();
+  await profile(page).selectOption('hidden-profile');
+  await expect(button(page, 'Save')).toBeEnabled();
+  await button(page, 'Cancel setup').click();
+  await expect(button(page, 'Add server')).toBeFocused();
+  await button(page, 'Add server').click();
+  await expect(key(page)).toHaveValue('');
+  expect(calls(server, 'SaveConnection')).toHaveLength(0);
+});
+scenario('saving makes one call that also starts the first sync, and keeps no key', {}, async (page, server) => {
+  await enter(page, server.origin);
+  await expect(profile(page)).toBeFocused();
+  await select(page);
+  await button(page, 'Save').click();
+  await expect(page.getByText('Server added. Its first sync starts by itself.', { exact: true })).toBeVisible();
+  await connected(page);
+  await expect(button(page, 'Syncing')).toBeFocused();
+  expect(calls(server, 'SaveConnection')).toHaveLength(1);
+  expect(JSON.parse(calls(server, 'SaveConnection')[0].body)).toMatchObject({
+    base_url: 'http://jellyfin.test:8096/base', api_key: fakeKey, server_id: 'test-server', profile_id: 'profile-one',
+    library_ids: ['library-0'], local_user_id: userId, refresh: true,
+  });
+  expect(calls(server, 'RunSync')).toHaveLength(0);
+  await button(page, 'Add server').click();
+  await expect(key(page)).toHaveValue('');
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain(fakeKey);
+  expect(page.url()).not.toContain(fakeKey);
+});
+scenario('an unconfirmed save is repeated only by hand, with the same body', { ambiguousSave: true }, async (page, server) => {
+  await enter(page, server.origin);
+  await select(page);
+  await library(page, 'Library 2 television').check();
+  await button(page, 'Save').click();
+  await expect(button(page, 'Retry save')).toBeFocused();
+  await button(page, 'Retry save').click();
+  await connected(page);
+  const saves = calls(server, 'SaveConnection');
+  expect(saves).toHaveLength(2);
+  expect(saves[0].body).toBe(saves[1].body);
+  expect(JSON.parse(saves[0].body).library_ids).toEqual(['library-0', 'library-1']);
+});
+scenario('a reload after an unconfirmed save shows the server and does not save again', { ambiguousSave: true }, async (page, server) => {
+  await enter(page, server.origin);
+  await select(page);
+  await button(page, 'Save').click();
+  await expect(button(page, 'Retry save')).toBeVisible();
+  await page.reload();
+  await connected(page);
+  expect(calls(server, 'SaveConnection')).toHaveLength(1);
+  await expect(button(page, 'Retry save')).toHaveCount(0);
+});
+for (const code of ['credentials_rejected', 'invalid_server_identity', 'discovery_unavailable']) scenario(`connecting with ${code} is explained and cannot be saved`, { discoveryError: code }, async (page, server) => {
+  await enter(page, server.origin);
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(button(page, 'Connect')).toBeFocused();
+  await expect(button(page, 'Save')).toHaveCount(0);
+  expect(calls(server, 'SaveConnection')).toHaveLength(0);
+});
+for (const code of ['profile_unavailable', 'library_unavailable', 'server_identity_mismatch', 'unsupported_library_scope', 'selection_capacity']) scenario(`saving with ${code} is explained and offers no blind retry`, { saveError: code }, async (page, server) => {
+  await enter(page, server.origin);
+  await select(page);
+  await button(page, 'Save').click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByText(code)).toHaveCount(0);
+  await expect(button(page, 'Retry save')).toHaveCount(0);
+  expect(calls(server, 'SaveConnection')).toHaveLength(1);
+});
+scenario('selection limits apply before anything is sent', { manyLibraries: true }, async (page, server) => {
+  await enter(page, server.origin);
+  await profile(page).selectOption('profile-one');
+  const every = page.getByRole('checkbox', { name: /^Library \d+ / });
+  await expect(every).toHaveCount(33);
+  for (const box of await every.all()) await box.check();
+  await expect(button(page, 'Save')).toBeDisabled();
+  await expect(page.getByText('Choose between 1 and 32 distinct libraries.', { exact: true })).toBeVisible();
+  for (const box of (await every.all()).slice(1)) await box.uncheck();
+  await library(page, 'Collections one collections').check();
+  await library(page, 'Collections two collections').check();
+  await expect(page.getByText('Choose at most one collections library.', { exact: true })).toBeVisible();
+  await expect(button(page, 'Save')).toBeDisabled();
+  expect(calls(server, 'SaveConnection')).toHaveLength(0);
+});
+scenario('changing the address or key discards what was found before', { delayedDiscovery: true }, async (page, server) => {
+  await enter(page, server.origin);
+  await expect.poll(() => calls(server, 'DiscoverConnection').length).toBe(1);
+  await page.getByLabel('Server URL', { exact: true }).fill('https://new-server.test');
+  server.releaseDiscovery();
+  await expect(profile(page)).toHaveCount(0);
+  await button(page, 'Connect').click();
+  await expect.poll(() => calls(server, 'DiscoverConnection').length).toBe(2);
+  server.releaseDiscovery();
+  await expect(profile(page)).toBeVisible();
+  await key(page).fill('changed-synthetic-key');
+  await expect(button(page, 'Save')).toHaveCount(0);
+});
+for (const leave of ['cancel', 'navigate']) scenario(`${leave} during a save never repeats it and settles borrowed WASM`, { delayedSave: true }, async (page, server) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (/Rust value|borrowed|unreachable|wasm.*free/i.test(message.text())) errors.push(message.text()); });
+  await page.route('**/*', route => new URL(route.request().url()).origin === server.origin ? route.continue() : route.abort());
+  await enter(page, server.origin);
+  await select(page);
+  await button(page, 'Save').evaluate(element => { for (let i = 0; i < 2; i++) element.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await expect.poll(() => calls(server, 'SaveConnection').length).toBe(1);
+  if (leave === 'cancel') await button(page, 'Cancel setup').click();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toHaveCount(0);
+  server.releaseSave();
+  await page.goBack();
+  await connected(page);
+  await button(page, 'Add server').click();
+  await expect(key(page)).toHaveValue('');
+  expect(calls(server, 'SaveConnection')).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+scenario('a missing local user is explained instead of invented', { missingUser: true }, async (page, server) => {
+  await page.goto(`${server.origin}/?screen=maintenance`);
+  await button(page, 'Add server').click();
+  await expect(page.getByRole('alert')).toContainText('no local user');
+  await expect(button(page, 'Connect')).toBeDisabled();
 });

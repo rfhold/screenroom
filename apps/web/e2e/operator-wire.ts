@@ -43,9 +43,9 @@ export function decodeOperator(pathname: string, bytes: Buffer) {
   };
 }
 
-const indexWrites = new Set(['ConfigurePolicy', 'StartRun', 'PauseRun', 'ResumeRun', 'CancelRun', 'RedriveJob']);
-export const isIndexWrite = (rpc: string) => indexWrites.has(rpc);
-export const isOperatorWrite = (rpc: string) => isIndexWrite(rpc) || rpc === 'SaveConnection';
+// Everything the page may call without being asked to change something.
+const reads = new Set(['GetSync', 'ListSyncLog', 'DiscoverConnection']);
+export const isOperatorWrite = (rpc: string) => !reads.has(rpc);
 
 export function operatorFrame(flag: number, body: Buffer) {
   const header = Buffer.alloc(5);
