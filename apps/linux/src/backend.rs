@@ -14,7 +14,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(ARTWORK_LANES)
             .enable_all()
             .build()
             .expect("Tokio runtime")
@@ -294,6 +294,9 @@ pub async fn item_page(
     })
     .await
 }
+/// Images fetched and decoded at once, so a wall of posters fills quickly.
+const ARTWORK_LANES: usize = 4;
+
 pub async fn visible_artwork(
     client: Arc<Client>,
     mut viewport: tokio::sync::watch::Receiver<Vec<String>>,
@@ -301,29 +304,38 @@ pub async fn visible_artwork(
 ) -> Result<(), core::ClientError> {
     let mut seen = HashSet::new();
     while viewport.changed().await.is_ok() {
-        // Each viewport owns one finite batch. Scrolling leaves the active image's deadline intact.
-        let urls = viewport.borrow_and_update().clone();
+        // Each viewport owns one finite batch. Scrolling lets the images under way finish.
+        let mut urls = viewport.borrow_and_update().clone().into_iter();
         let batch = operation(async {
-            for url in urls {
-                if viewport.has_changed().unwrap_or(true) {
-                    break;
+            let mut lanes = tokio::task::JoinSet::new();
+            loop {
+                while lanes.len() < ARTWORK_LANES && !viewport.has_changed().unwrap_or(true) {
+                    let Some(url) = urls.find(|url| !seen.contains(url)) else {
+                        break;
+                    };
+                    let client = client.clone();
+                    seen.insert(url.clone());
+                    lanes.spawn(async move {
+                        let records = [serde_json::json!({"file": url})];
+                        load_artwork_records(&records, |url| client.clone().load_artwork(url)).await
+                    });
                 }
-                if !seen.contains(&url) {
-                    let image = load_artwork_records(&[serde_json::json!({"file": url})], |url| {
-                        client.clone().load_artwork(url)
-                    })
-                    .await?;
-                    if sender.send(image).await.is_err() {
-                        return Err(core::ClientError::Cancelled);
-                    }
-                    seen.insert(url);
+                let Some(done) = lanes.join_next().await else {
+                    return Ok(());
+                };
+                let image = done.map_err(|_| core::ClientError::Cancelled)??;
+                if sender.send(image).await.is_err() {
+                    return Err(core::ClientError::Cancelled);
                 }
             }
-            Ok(())
         })
         .await;
         if matches!(batch, Err(core::ClientError::Cancelled)) {
             return batch;
+        }
+        if batch.is_err() {
+            // Out of time: images that were under way may be asked for again.
+            seen.clear();
         }
     }
     Ok(())

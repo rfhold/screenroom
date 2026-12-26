@@ -240,16 +240,40 @@ fn artwork() -> gtk::Overlay {
         .build()
 }
 
+thread_local! {
+    static ZOOM: std::cell::Cell<i32> = const { std::cell::Cell::new(100) };
+}
+
+/// Card size in percent for a page this wide. A TV's page is under 1500.
+fn zoom(width: f64) -> i32 {
+    match width {
+        w if w >= 2100. => 155,
+        w if w >= 1500. => 125,
+        _ => 100,
+    }
+}
+
+/// Picks the card size for the page, and says whether it changed.
+pub fn fit(width: f64) -> bool {
+    let zoom = zoom(width);
+    width > 0. && ZOOM.replace(zoom) != zoom
+}
+
+/// A TV length at the current card size.
+pub fn sized(length: i32) -> i32 {
+    length * ZOOM.get() / 100
+}
+
 pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
     let overlay = artwork();
     overlay.set_vexpand(false);
     let column = crate::home::column(4);
-    column.set_width_request(158);
-    column.set_height_request(126);
+    column.set_width_request(sized(158));
+    column.set_height_request(sized(162) - 36);
     column.set_margin_top(18);
     column.set_margin_bottom(18);
     column.set_margin_start(16);
-    column.set_margin_end(118);
+    column.set_margin_end(sized(108) + 10);
     let episode = (item.kind == Kind::Episode)
         .then(|| crate::presentation::episode_labels(&item.meta, false));
     let title = episode
@@ -279,7 +303,12 @@ pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
     }
     overlay.set_child(Some(&column));
     if let Some(art) = &item.art {
-        let cover = picture(crate::catalog::text(art, "file"), &item.title, 108, 162);
+        let cover = picture(
+            crate::catalog::text(art, "file"),
+            &item.title,
+            sized(108),
+            sized(162),
+        );
         cover.remove_css_class("portrait-placeholder");
         cover.remove_css_class("artwork");
         cover.set_halign(gtk::Align::End);

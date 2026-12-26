@@ -158,6 +158,14 @@ pub fn view() -> gtk::Stack {
     accessible_label(&app.profile_panel, "Profile");
     app.watch_viewport(&app.page.vadjustment());
     app.watch_viewport(&app.page.hadjustment());
+    let weak = Rc::downgrade(&app);
+    app.page
+        .hadjustment()
+        .connect_page_size_notify(move |across| {
+            if let Some(app) = weak.upgrade() {
+                app.fit(across.page_size());
+            }
+        });
     app.reload();
     app.bind_navigation(&root);
     // Keep state for the lifetime of the root without retaining it from child callbacks.
@@ -573,6 +581,43 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 app.update_viewport();
             }
+        });
+    }
+    /// Redraws the page when the window has grown or shrunk enough for another size of card.
+    fn fit(self: &Rc<Self>, width: f64) {
+        if !poster::fit(width) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        // The page cannot change while it is being laid out.
+        gtk::glib::idle_add_local_once(move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if app.loading.get() || app.error.borrow().is_some() {
+                app.render_page();
+                return;
+            }
+            let focus = app.focus_name();
+            app.render_page();
+            app.request_artwork();
+            let frames = Cell::new(0);
+            let generation = app.generation.get();
+            let weak = Rc::downgrade(&app);
+            app.page.add_tick_callback(move |_, _| {
+                let Some(app) = weak.upgrade() else {
+                    return gtk::glib::ControlFlow::Break;
+                };
+                if !app.generation.is_current(generation) {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                frames.set(frames.get() + 1);
+                if frames.get() < 3 {
+                    return gtk::glib::ControlFlow::Continue;
+                }
+                app.restore_focus(&focus);
+                gtk::glib::ControlFlow::Break
+            });
         });
     }
     fn update_viewport(self: &Rc<Self>) {
@@ -1130,11 +1175,6 @@ impl App {
         content.set_margin_bottom(40);
         content.set_margin_start(32);
         content.set_margin_end(32);
-        let clamp = adw::Clamp::builder()
-            .maximum_size(1600)
-            .tightening_threshold(1440)
-            .child(&content)
-            .build();
         let home =
             self.state.borrow().screen == Screen::Home && self.state.borrow().detail.is_none();
         if !home || self.loading.get() || self.error.borrow().is_some() {
@@ -1185,7 +1225,7 @@ impl App {
                 status.append(&retry);
                 content.append(&status);
             }
-            self.page.set_child(Some(&clamp));
+            self.page.set_child(Some(&content));
             return;
         }
         let items = catalog::catalog();
@@ -1201,7 +1241,7 @@ impl App {
                 Screen::Search => {
                     drop(state);
                     content.append(&self.search());
-                    self.page.set_child(Some(&clamp));
+                    self.page.set_child(Some(&content));
                     self.page.vadjustment().set_value(0.0);
                     return;
                 }
@@ -1331,7 +1371,7 @@ impl App {
                 }
             }
         }
-        self.page.set_child(Some(&clamp));
+        self.page.set_child(Some(&content));
         self.page.vadjustment().set_value(0.0);
     }
     fn breadcrumbs(self: &Rc<Self>) -> gtk::Box {
@@ -1492,7 +1532,7 @@ impl App {
         let episode = (item.kind == Kind::Episode)
             .then(|| crate::presentation::episode_labels(&item.meta, season_context));
         let button = self.card_button(item);
-        let width = if season_context { 264 } else { 168 };
+        let width = poster::sized(if season_context { 264 } else { 168 });
         let content = column(4);
         content.set_valign(gtk::Align::Start);
         content.set_width_request(width);
@@ -1643,7 +1683,12 @@ impl App {
         let progress = self.resume_progress(item);
         let detail = column(28);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 28);
-        let desktop_poster = poster::view(item, if playable { 216 } else { 164 }, progress, true);
+        let desktop_poster = poster::view(
+            item,
+            poster::sized(if playable { 216 } else { 164 }),
+            progress,
+            true,
+        );
         header.append(&desktop_poster);
         let text = column(16);
         text.set_hexpand(true);
@@ -1784,7 +1829,8 @@ impl App {
                 .flat_map(|field| item.metadata[*field].as_array().into_iter().flatten())
             {
                 let card = column(6);
-                card.set_width_request(140);
+                let side = poster::sized(140);
+                card.set_width_request(side);
                 card.set_halign(gtk::Align::Start);
                 card.set_valign(gtk::Align::Start);
                 let art = catalog::person_art(person);
@@ -1792,8 +1838,8 @@ impl App {
                     card.append(&poster::picture(
                         catalog::text(art, "file"),
                         catalog::text(art, "label"),
-                        140,
-                        140,
+                        side,
+                        side,
                     ));
                 } else {
                     let initials = label(
@@ -1803,7 +1849,7 @@ impl App {
                             .collect::<String>(),
                         "row-heading",
                     );
-                    initials.set_size_request(140, 140);
+                    initials.set_size_request(side, side);
                     initials.set_xalign(0.5);
                     initials.set_yalign(0.5);
                     initials.add_css_class("portrait-placeholder");
