@@ -26,7 +26,17 @@ fn load_theme() {
     );
 }
 
+/// GTK's Vulkan renderer copies 10-bit video on the CPU with Intel graphics, which
+/// drops most 4K frames. OpenGL keeps it on the GPU.
+fn prefer_opengl() {
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: called first in main, before any other thread exists.
+        unsafe { std::env::set_var("GSK_RENDERER", "gl") };
+    }
+}
+
 fn main() -> gtk::glib::ExitCode {
+    prefer_opengl();
     match measure::options(std::env::args().skip(1)) {
         Some(Ok(options)) => return measure::run(options),
         Some(Err(usage)) => {
