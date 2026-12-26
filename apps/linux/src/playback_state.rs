@@ -3,9 +3,7 @@ pub const MAX_MS: u64 = 922_337_203_685_477;
 pub fn failure_message(code: &screenroom_client_core::PlaybackErrorCode) -> &'static str {
     use screenroom_client_core::PlaybackErrorCode as Error;
     match code {
-        Error::ProfileRequired => {
-            "Open the sidebar and link a Jellyfin profile to play this title."
-        }
+        Error::ProfileRequired => "Open Settings and link a Jellyfin profile to play this title.",
         Error::ProfileChanged => {
             "Your Jellyfin profile changed. Close the player, then reopen this title."
         }
@@ -320,7 +318,7 @@ mod tests {
         use screenroom_client_core::PlaybackErrorCode as Error;
         assert_eq!(
             failure_message(&Error::ProfileRequired),
-            "Open the sidebar and link a Jellyfin profile to play this title."
+            "Open Settings and link a Jellyfin profile to play this title."
         );
         assert_eq!(
             failure_message(&Error::ItemUnavailable),

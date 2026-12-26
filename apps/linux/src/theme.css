@@ -43,10 +43,34 @@
 .screenroom .nav-label { font-size: 1rem; }
 .screenroom .rail-caption { font-size: .88rem; }
 .screenroom .nav-button:hover, .screenroom .rail-toggle:hover { background-color: @plate; color: @bright; }
-.screenroom .nav-button.selected { color: @you; box-shadow: inset 3px 0 0 -1px @you; border-radius: 4px 16px 16px 4px; }
+.screenroom .nav-button.selected { color: @you; }
+.screenroom .nav-button.selected > box, .player-menu button.track-selected > label {
+  background-image: radial-gradient(circle, @you 3.5px, alpha(@you, 0) 4.5px);
+  background-size: 10px 10px;
+  background-repeat: no-repeat;
+  background-position: right center;
+}
+.screenroom .nav-button > box.horizontal, .player-menu button > label { padding-right: 18px; }
+.screenroom .nav-button.selected > box.vertical { background-position: right top; }
 .screenroom button:checked { color: @you; border-color: alpha(@you, .45); }
-.screenroom .profile { padding: 8px; }
-.screenroom .profile .row-heading { font-size: 1.22rem; }
+.screenroom.settings-page button, .screenroom.settings-page .category {
+  background: transparent;
+  border: none;
+  padding: 0 12px;
+  min-height: 48px;
+  color: @text;
+  border-radius: 10px;
+}
+.screenroom.settings-page button:disabled { opacity: 1; color: @text; }
+.screenroom.settings-page button:hover { background-color: @hover; }
+.screenroom.settings-page .profile > label { margin: 0 12px; }
+.screenroom.settings-page .profile .row-heading { margin-top: 10px; font-size: 1.35rem; }
+.screenroom.settings-page .profile .group-title { margin-top: 20px; color: @quiet; font-weight: 600; font-size: .92rem; }
+.screenroom.settings-page .value { color: @system; font-size: .94rem; }
+.screenroom.settings-page .active-dot, .screenroom.settings-page .chosen .name { color: @you; }
+.screenroom.settings-page .active-dot { font-size: .65rem; }
+.screenroom.settings-page .chosen .value { padding-right: 18px;
+  background: radial-gradient(circle, @you 3.5px, alpha(@you, 0) 4.5px) right center / 10px 10px no-repeat; }
 
 .screenroom .heading { font-size: 2.1rem; font-weight: 600; letter-spacing: -.5px; color: @bright; }
 .screenroom .row-heading, .native-player .row-heading { font-size: 1.3rem; font-weight: 600; color: @bright; }
@@ -124,7 +148,8 @@
 .player-menu expander-widget { min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px; outline: none; }
 .player-menu .note { font-size: .92rem; color: @quiet; }
 .player-menu button { background: transparent; border-color: transparent; border-radius: 12px; }
-.player-menu button.track-selected, .player-menu button.track-selected:disabled { opacity: 1; color: @you; box-shadow: inset 3px 0 0 -1px @you; }
+.player-menu button.track-selected, .player-menu button.track-selected:disabled { opacity: 1; color: @you; }
+.player-menu button.track-selected:disabled > label { opacity: 1; color: @you; }
 
 /* Focus is a warm hairline over a field of lit dots that fades out to the right. */
 .screenroom.remote button:focus, .screenroom button:focus-visible,
@@ -145,6 +170,17 @@
 .screenroom.remote .nav-button:focus, .screenroom .nav-button:focus-visible,
 .screenroom.remote .rail-toggle:focus, .screenroom .rail-toggle:focus-visible,
 .screenroom.remote button.primary:focus, .screenroom button.primary:focus-visible { color: @you; }
+.screenroom.settings-page button:focus-visible,
+.screenroom.remote .nav-button:focus, .screenroom .nav-button:focus-visible,
+.player-menu button:focus-visible {
+  outline: none;
+  border-color: transparent;
+  color: @you;
+  background-image: linear-gradient(to right, alpha(@raised, .60), @raised 280px),
+                    radial-gradient(circle, @you .8px, alpha(@you, 0) 1.3px);
+  background-size: 100% 100%, 6px 6px;
+  background-repeat: no-repeat, repeat;
+}
 .native-player button:focus-visible, .native-player menubutton > button:focus-visible {
   color: @you;
   border-color: alpha(@you, .8);

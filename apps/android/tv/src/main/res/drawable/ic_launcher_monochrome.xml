@@ -1,1 +1,8 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="1024" android:viewportHeight="1024"><group android:scaleX="0.66" android:scaleY="0.66" android:translateX="174.08" android:translateY="174.08"><path android:fillColor="#FFFFFFFF" android:pathData="M216,448H808V692Q808,784 716,784H308Q216,784 216,692Z"/><group android:rotation="-14" android:pivotX="216" android:pivotY="448"><path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M282,418L348,324H442L376,418Z M610,418L676,324H758L692,418Z M216,448V376Q216,296 296,296H728Q808,296 808,376V420Q808,448 780,448Z"/></group></group></vector>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="128" android:viewportHeight="128">
+    <group android:scaleX="0.72" android:scaleY="0.72"
+        android:translateX="17.92" android:translateY="17.92">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M24.3,28.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M24.3,46.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M24.3,64.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M24.3,82.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M24.3,100.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M42.3,37.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M42.3,55.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M42.3,73.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M42.3,91.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M60.3,46.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M60.3,64.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M60.3,82.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M78.3,55.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M78.3,73.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z M96.3,64.0a7.7,7.7 0,1 0,15.4 0a7.7,7.7 0,1 0,-15.4 0Z"/>
+    </group>
+</vector>

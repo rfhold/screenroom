@@ -20,6 +20,15 @@ pub struct ProfileState {
     attempted: bool,
 }
 impl ProfileState {
+    fn can_link(&self) -> bool {
+        self.known
+            && !self.busy
+            && self.profiles.iter().any(|p| p.id == self.selected)
+            && self
+                .link
+                .as_ref()
+                .is_none_or(|link| link.jellyfin_user_id != self.selected)
+    }
     pub fn changing(&self) -> bool {
         self.busy && self.reconcile_pending
     }
@@ -37,6 +46,27 @@ impl ProfileState {
         self.status.clear();
         self.owner.stamp()
     }
+}
+fn row(button: &gtk::Button, title: &str, value: &str, icon: &str) {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    line.append(&gtk::Image::from_icon_name(icon));
+    let name = label(title, "name");
+    name.set_halign(gtk::Align::Fill);
+    name.set_wrap(false);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    name.set_hexpand(true);
+    line.append(&name);
+    if !value.is_empty() {
+        let status = gtk::Label::new(Some(value));
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.set_max_width_chars(22);
+        status.add_css_class("value");
+        line.append(&status);
+    }
+    button.set_child(Some(&line));
+    crate::home::labelled_by(button, &name);
+    crate::home::accessible_label(button, title);
+    button.update_property(&[gtk::accessible::Property::Description(value)]);
 }
 impl App {
     pub fn ensure_profile(self: &Rc<Self>) {
@@ -61,12 +91,20 @@ impl App {
         }
     }
     pub fn render_profile(self: &Rc<Self>) {
+        let restore = self
+            .profile_panel
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w.is_ancestor(&self.profile_panel));
+        if restore && let Some(back) = self.settings_back.upgrade() {
+            back.grab_focus();
+        }
         clear(&self.profile_panel);
         let state = self.profile.borrow();
         let panel = &self.profile_panel;
         panel.append(&label("Jellyfin profile", "row-heading"));
         panel.append(&label(
-            "Link a Jellyfin profile to save and resume your progress. This doesn’t sign you in.",
+            "Link a profile to resume across devices. This doesn’t sign you in.",
             "muted",
         ));
         if state.busy {
@@ -111,105 +149,92 @@ impl App {
             }
             return;
         }
-        panel.append(&label("Jellyfin server", "muted"));
-        let source_names = state
-            .sources
-            .iter()
-            .map(|s| s.display_name.as_str())
-            .collect::<Vec<_>>();
-        let sources = gtk::DropDown::from_strings(&source_names);
-        sources.set_selected(
-            state
-                .sources
-                .iter()
-                .position(|s| s.id == state.source)
-                .unwrap_or(0) as u32,
-        );
-        sources.set_sensitive(!state.busy);
-        crate::home::accessible_label(&sources, "Jellyfin server");
-        let weak = Rc::downgrade(self);
-        sources.connect_selected_notify(move |dropdown| {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let source = app
-                .profile
-                .borrow()
-                .sources
-                .get(dropdown.selected() as usize)
-                .map(|s| s.id.clone());
-            if let Some(source) = source {
-                app.load_profile(source);
+        panel.append(&label("Server", "group-title"));
+        for server in &state.sources {
+            let current = server.id == state.source;
+            let source = server.id.clone();
+            let button = self.button(&server.display_name, move |app| {
+                app.load_profile(source.clone())
+            });
+            row(
+                &button,
+                &server.display_name,
+                if current { "Current" } else { "Switch" },
+                "network-server-symbolic",
+            );
+            button.set_sensitive(!state.busy);
+            if current {
+                button.set_focusable(false);
+                button.set_can_target(false);
             }
-        });
-        panel.append(&sources);
-        if state.known {
-            let current = if let Some(link) = &state.link {
-                match state
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == link.jellyfin_user_id)
-                {
-                    Some(profile) => format!("Linked profile: {}", profile.display_name),
-                    None => "The linked profile is no longer available.".into(),
-                }
-            } else {
-                "No profile linked.".into()
-            };
-            panel.append(&label(&current, "muted"));
+            panel.append(&button);
         }
-        panel.append(&label("Choose a profile", "muted"));
-        let names = state
-            .profiles
-            .iter()
-            .map(|p| p.display_name.as_str())
-            .collect::<Vec<_>>();
-        let profiles = gtk::DropDown::from_strings(&names);
-        profiles.set_selected(
-            state
-                .profiles
-                .iter()
-                .position(|p| p.id == state.selected)
-                .map(|p| p as u32)
-                .unwrap_or(gtk::INVALID_LIST_POSITION),
-        );
-        profiles.set_sensitive(!state.busy && state.known && !state.profiles.is_empty());
-        crate::home::accessible_label(&profiles, "Choose a Jellyfin profile");
-        panel.append(&profiles);
-        if state.known && state.profiles.is_empty() {
+        if !state.known {
+            return;
+        }
+        panel.append(&label("Profiles", "group-title"));
+        if state.profiles.is_empty() {
             panel.append(&label("No profiles are available on this server.", "muted"));
         }
-        let save = self.button("Link profile", |app| {
-            let selected = app.profile.borrow().selected.clone();
-            app.change_profile(Some(selected));
-        });
-        save.set_sensitive(
-            !state.busy && state.known && state.profiles.iter().any(|p| p.id == state.selected),
-        );
-        let weak = Rc::downgrade(self);
-        let save_button = save.downgrade();
-        profiles.connect_selected_notify(move |dropdown| {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let selected = app
-                .profile
-                .borrow()
-                .profiles
-                .get(dropdown.selected() as usize)
-                .map(|p| p.id.clone());
-            if let Some(selected) = selected {
-                let mut state = app.profile.borrow_mut();
-                state.selected = selected;
-                if let Some(save) = save_button.upgrade() {
-                    save.set_sensitive(!state.busy && state.known);
+        let linked = state.link.as_ref().map(|l| &l.jellyfin_user_id);
+        if linked.is_some_and(|id| !state.profiles.iter().any(|p| &p.id == id)) {
+            panel.append(&label(
+                "The linked profile is no longer available.",
+                "warning",
+            ));
+        } else if linked.is_none() {
+            panel.append(&label("No profile linked.", "muted"));
+        }
+        for profile in &state.profiles {
+            let id = profile.id.clone();
+            let selected = id == state.selected;
+            let active = linked == Some(&id);
+            let choose = self.button(&profile.display_name, move |app| {
+                if app.profile.borrow().selected == id {
+                    return;
                 }
+                app.profile.borrow_mut().selected = id.clone();
+                app.render_profile();
+            });
+            row(
+                &choose,
+                &profile.display_name,
+                if active {
+                    "Linked"
+                } else if selected {
+                    "Selected"
+                } else {
+                    ""
+                },
+                "avatar-default-symbolic",
+            );
+            if selected {
+                choose.add_css_class("chosen");
             }
-        });
-        panel.append(&save);
-        let unlink = self.button("Unlink profile", |app| app.change_profile(None));
-        unlink.set_sensitive(!state.busy && state.known && state.link.is_some());
-        panel.append(&unlink);
+            panel.append(&choose);
+            if selected && restore {
+                choose.grab_focus();
+            }
+            if selected && state.can_link() {
+                let save = self.button("Link profile", |app| {
+                    let selected = app.profile.borrow().selected.clone();
+                    app.change_profile(Some(selected));
+                });
+                row(
+                    &save,
+                    "Link profile",
+                    &profile.display_name,
+                    "insert-link-symbolic",
+                );
+                panel.append(&save);
+            }
+        }
+        if linked.is_some() {
+            panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let unlink = self.button("Unlink profile", |app| app.change_profile(None));
+            row(&unlink, "Unlink profile", "", "edit-clear-symbolic");
+            panel.append(&unlink);
+        }
     }
     pub fn load_profile(self: &Rc<Self>, target: String) {
         if !self.profile.borrow().owner.active() {

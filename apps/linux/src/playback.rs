@@ -813,7 +813,7 @@ fn creation_failure_preserves_typed_help_and_falls_back_to_retry() {
         creation_failure_message(&core::ClientError::Playback {
             code: core::PlaybackErrorCode::ProfileRequired,
         }),
-        "Open the sidebar and link a Jellyfin profile to play this title."
+        "Open Settings and link a Jellyfin profile to play this title."
     );
     for error in [
         core::ClientError::PlaybackUncertain,
@@ -1191,7 +1191,8 @@ fn icon_button(icon: &str, label: &str) -> gtk::Button {
 }
 
 fn menu_button(label: &str) -> gtk::Button {
-    let button = gtk::Button::with_label(label);
+    let button = gtk::Button::with_label(label.strip_suffix(" · selected").unwrap_or(label));
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
     if let Some(label) = button.child().and_downcast::<gtk::Label>() {
         label.set_wrap(true);
         label.set_wrap_mode(gtk::pango::WrapMode::WordChar);

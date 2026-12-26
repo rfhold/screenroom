@@ -56,22 +56,15 @@ internal fun Glyph(symbol: Symbol, color: Color, modifier: Modifier = Modifier) 
 
 @Composable
 internal fun Slate(modifier: Modifier = Modifier) {
-    val colors = LocalScreenroomColors.current
-    val paths = remember {
-        listOf(
-            "M216 448H808V692Q808 784 716 784H308Q216 784 216 692Z",
-            "M216 448V376Q216 296 296 296H728Q808 296 808 376V420Q808 448 780 448Z",
-            "M282 418L348 324H442L376 418Z M610 418L676 324H758L692 418Z",
-            "M442 418L508 324H610L544 418Z"
-        ).map { PathParser().parsePathString(it).toPath() }
-    }
     Canvas(modifier.size(40.dp)) {
-        withTransform({ scale(size.width / 896, size.height / 896, Offset.Zero); translate(-64f, -32f) }) {
-            drawPath(paths[0], colors.cream)
-            withTransform({ rotate(-14f, Offset(216f, 448f)) }) {
-                drawPath(paths[1], colors.cream)
-                drawPath(paths[2], colors.background)
-                drawPath(paths[3], colors.accent)
+        withTransform({ scale(size.width / 128, size.height / 128, Offset.Zero) }) {
+            repeat(5) { column ->
+                repeat(5 - column) { row ->
+                    drawCircle(
+                        if (column == 4) Color(0xFFFF7A69) else Color(0xFFFAF5EB),
+                        7.7f, Offset(32f + column * 18, 28f + column * 9 + row * 18)
+                    )
+                }
             }
         }
     }

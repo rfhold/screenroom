@@ -11,7 +11,7 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 
 - Home shows populated server rows and uses wide cards for Continue watching. Mapped local users receive provider progress or explicit read errors.
 - If a Home row fails, **Retry Home** reloads all Home rows. The other rows stay usable.
-- The expanded sidebar shows the current Jellyfin profile and offers Link profile and Unlink profile. These controls do not sign you in.
+- Open Settings from either sidebar layout. Choose a Jellyfin profile, then select Link profile to save viewing progress without signing in. Left focuses Back. Back or Escape returns to the catalog.
 - If the profile list fails to load, choose **Retry loading profiles**.
 - If Screenroom cannot confirm a change, **Check linked profile** reads the current link without a new write. Confirmed or reconciled changes refresh Home.
 - Profile tasks end when the panel departs. Later reads reconcile uncertain writes; profile reads never invalidate the catalog client's requests.

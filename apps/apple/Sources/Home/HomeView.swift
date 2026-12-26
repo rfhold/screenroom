@@ -425,7 +425,27 @@ struct HomeView: View {
 
     private var sidebarToggle: some View {
         Button { expanded.toggle() } label: {
-            Image(systemName: expanded ? "sidebar.left" : "movieclapper.fill")
+            Group {
+                if expanded {
+                    Image(systemName: "sidebar.left")
+                } else {
+                    Canvas { context, size in
+                        context.scaleBy(x: size.width / 128, y: size.height / 128)
+                        for column in 0..<5 {
+                            for row in 0..<(5 - column) {
+                                let x = CGFloat(32 + column * 18)
+                                let y = CGFloat(28 + column * 9 + row * 18)
+                                let dot = CGRect(x: x - 7.7, y: y - 7.7, width: 15.4, height: 15.4)
+                                let color = column == 4
+                                    ? Color(red: 1, green: 0.478, blue: 0.412)
+                                    : Color(red: 0.980, green: 0.961, blue: 0.922)
+                                context.fill(Path(ellipseIn: dot), with: .color(color))
+                            }
+                        }
+                    }
+                    .frame(width: 40, height: 40)
+                }
+            }
                 .font(.system(size: 26, weight: .medium)).foregroundStyle(ScreenroomTheme.cream)
                 .frame(width: ScreenroomTheme.controlSize, height: ScreenroomTheme.controlSize)
         }

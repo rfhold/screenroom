@@ -51,6 +51,7 @@ pub struct App {
     artwork_revision: Cell<u64>,
     pub profile: RefCell<crate::jellyfin::ProfileState>,
     pub profile_panel: gtk::Box,
+    pub settings_back: gtk::glib::WeakRef<gtk::Button>,
     pub home_dirty: Cell<bool>,
     home_retry_task: RefCell<Option<tokio::task::AbortHandle>>,
     sidebar: gtk::ScrolledWindow,
@@ -130,6 +131,7 @@ pub fn view() -> gtk::Stack {
         artwork_revision: Cell::new(0),
         profile: RefCell::default(),
         profile_panel: column(8),
+        settings_back: Default::default(),
         home_dirty: Cell::new(false),
         home_retry_task: RefCell::default(),
         history: RefCell::default(),
@@ -156,6 +158,7 @@ pub fn view() -> gtk::Stack {
         }
     }
     accessible_label(&app.profile_panel, "Profile");
+    app.install_settings(&pages);
     app.watch_viewport(&app.page.vadjustment());
     app.watch_viewport(&app.page.hadjustment());
     let weak = Rc::downgrade(&app);
@@ -244,54 +247,22 @@ pub fn accessible_label(widget: &impl IsA<gtk::Widget>, title: &str) {
     });
 }
 
-fn labelled_by(widget: &impl IsA<gtk::Widget>, label: &gtk::Label) {
+pub(crate) fn labelled_by(widget: &impl IsA<gtk::Widget>, label: &gtk::Label) {
     widget
         .as_ref()
         .update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
 }
 
-fn brand() -> gtk::DrawingArea {
-    let mark = gtk::DrawingArea::builder()
-        .content_width(40)
-        .content_height(40)
+fn brand() -> gtk::Image {
+    let bytes = gtk::glib::Bytes::from_static(include_bytes!(
+        "../data/icons/hicolor/128x128/apps/tv.screenroom.png"
+    ));
+    let icon = gtk::gdk::Texture::from_bytes(&bytes).expect("bundled Screenroom icon");
+    gtk::Image::builder()
+        .paintable(&icon)
+        .pixel_size(40)
         .accessible_role(gtk::AccessibleRole::Presentation)
-        .build();
-    mark.set_draw_func(|_, cr, width, height| {
-        let scale = f64::from(width.min(height)) / 800.;
-        cr.translate(f64::from(width) / 2., f64::from(height) / 2.);
-        cr.scale(scale, scale);
-        cr.translate(-512., -490.);
-        cr.set_source_rgb(1., 245. / 255., 223. / 255.);
-        cr.move_to(216., 448.);
-        cr.line_to(808., 448.);
-        cr.line_to(808., 692.);
-        cr.curve_to(808., 755., 778., 784., 716., 784.);
-        cr.line_to(308., 784.);
-        cr.curve_to(246., 784., 216., 755., 216., 692.);
-        let _ = cr.fill();
-        cr.translate(216., 448.);
-        cr.rotate(-14f64.to_radians());
-        cr.move_to(0., 0.);
-        cr.line_to(0., -72.);
-        cr.curve_to(0., -126., 26., -152., 80., -152.);
-        cr.line_to(512., -152.);
-        cr.curve_to(566., -152., 592., -126., 592., -72.);
-        cr.line_to(592., 0.);
-        let _ = cr.fill();
-        for x in [66., 226., 394.] {
-            if x == 226. {
-                cr.set_source_rgb(179. / 255., 199. / 255., 230. / 255.);
-            } else {
-                cr.set_source_rgb(0.12, 0.13, 0.14);
-            }
-            cr.move_to(x, -30.);
-            cr.rel_line_to(66., -94.);
-            cr.rel_line_to(94., 0.);
-            cr.rel_line_to(-66., 94.);
-            let _ = cr.fill();
-        }
-    });
-    mark
+        .build()
 }
 
 fn titlebar(row: &gtk::Box) -> gtk::WindowHandle {
@@ -959,9 +930,6 @@ impl App {
     fn render_sidebar(self: &Rc<Self>) {
         let state = self.state.borrow();
         let expanded = state.expanded;
-        if !expanded {
-            self.suspend_profile();
-        }
         self.sidebar
             .set_width_request(if expanded { 288 } else { 92 });
         let content = column(8);
@@ -1121,22 +1089,39 @@ impl App {
             content.append(&button);
         }
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        if !expanded {
-            let profile = self.button("Profile", |app| app.set_sidebar(true, "refresh"));
-            let line = column(4);
-            let icon = gtk::Image::from_icon_name("avatar-default-symbolic");
+        {
+            let profile = self.button("Settings", |app| {
+                if let Some(pages) = app.pages.upgrade() {
+                    pages.set_visible_child_name("settings");
+                    app.ensure_profile();
+                }
+            });
+            let line = if expanded {
+                gtk::Box::new(gtk::Orientation::Horizontal, 12)
+            } else {
+                column(4)
+            };
+            let icon = gtk::Image::from_icon_name("emblem-system-symbolic");
             icon.set_pixel_size(20);
             line.append(&icon);
-            let caption = label("Profile", "rail-caption");
+            let caption = label(
+                "Settings",
+                if expanded {
+                    "nav-label"
+                } else {
+                    "rail-caption"
+                },
+            );
             caption.set_halign(gtk::Align::Center);
             line.append(&caption);
             profile.set_child(Some(&line));
             labelled_by(&profile, &caption);
-            profile.set_widget_name("profile");
+            profile.set_widget_name("settings");
             profile.add_css_class("nav-button");
-            accessible_label(&profile, "Profile");
+            accessible_label(&profile, "Settings");
             content.append(&profile);
-        } else {
+        }
+        if expanded {
             let refresh = self.button("Refresh", |app| {
                 app.cancel_load();
                 app.cancel_search();
@@ -1147,15 +1132,108 @@ impl App {
             });
             refresh.set_widget_name("refresh");
             content.append(&refresh);
-            self.profile_panel.add_css_class("profile");
-            if let Some(parent) = self.profile_panel.parent().and_downcast::<gtk::Box>() {
-                parent.remove(&self.profile_panel);
-            }
-            content.append(&self.profile_panel);
-            self.render_profile();
-            self.ensure_profile();
         }
         self.sidebar.set_child(Some(&content));
+    }
+    fn leave_settings(self: &Rc<Self>) {
+        if self.profile.borrow().changing() {
+            return;
+        }
+        self.suspend_profile();
+        if let Some(pages) = self.pages.upgrade() {
+            pages.set_visible_child_name("catalog");
+            self.restore_focus("settings");
+        }
+    }
+    fn install_settings(self: &Rc<Self>, pages: &gtk::Stack) {
+        let page = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        page.add_css_class("screenroom");
+        page.add_css_class("settings-page");
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 32);
+        body.set_margin_top(32);
+        body.set_margin_bottom(32);
+        body.set_margin_start(24);
+        body.set_margin_end(24);
+        let rail = column(12);
+        rail.set_width_request(220);
+        let back = self.button("Back", |app| app.leave_settings());
+        self.settings_back.set(Some(&back));
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        head.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
+        let back_label = gtk::Label::new(Some("Back"));
+        head.append(&back_label);
+        back.set_child(Some(&head));
+        labelled_by(&back, &back_label);
+        accessible_label(&back, "Back");
+        rail.append(&label("Settings", "heading"));
+        rail.append(&back);
+        let profile = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        profile.add_css_class("category");
+        profile.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+        let name = gtk::Label::new(Some("Profile"));
+        name.set_xalign(0.);
+        name.set_hexpand(true);
+        profile.append(&name);
+        profile.append(&label("●", "active-dot"));
+        rail.append(&profile);
+        body.append(&rail);
+        self.profile_panel.set_hexpand(true);
+        self.profile_panel.add_css_class("profile");
+        body.append(&self.profile_panel);
+        let clamp = adw::Clamp::builder().maximum_size(920).child(&body).build();
+        page.hadjustment().connect_page_size_notify(move |adj| {
+            let wide = adj.page_size() >= 860.;
+            body.set_orientation(if wide {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+            body.set_spacing(if wide { 48 } else { 16 });
+            profile.set_visible(wide);
+        });
+        page.set_child(Some(&clamp));
+        pages.add_named(&page, Some("settings"));
+        page.connect_map(move |_| {
+            back.grab_focus();
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |controller, key, _, mods| {
+            use gtk::{gdk::Key, glib::Propagation};
+            let Some(page) = controller.widget() else {
+                return Propagation::Proceed;
+            };
+            let focus = page.root().and_then(|root| root.focus());
+            if let Some(window) = page.root().and_downcast::<gtk::Window>() {
+                window.set_focus_visible(true);
+            }
+            if navigation::back(key, mods) {
+                if let Some(app) = weak.upgrade() {
+                    app.leave_settings();
+                }
+            } else if key == Key::Left {
+                if let Some(back) = weak.upgrade().and_then(|app| app.settings_back.upgrade()) {
+                    back.grab_focus();
+                }
+            } else if matches!(key, Key::Up | Key::Down | Key::Right) {
+                page.child_focus(if key == Key::Up {
+                    gtk::DirectionType::TabBackward
+                } else {
+                    gtk::DirectionType::TabForward
+                });
+            } else if navigation::select(key) {
+                if let Some(widget) = focus {
+                    widget.activate();
+                }
+            } else {
+                return Propagation::Proceed;
+            }
+            Propagation::Stop
+        });
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        page.add_controller(keys);
     }
     fn load_copy(&self) -> (&'static str, &'static str) {
         let state = self.state.borrow();

@@ -627,7 +627,7 @@ const MEDIA_FAILURES: &[&str] = &[
     "Required video components are missing. Check your Screenroom installation.",
     "Couldn’t play the video. Try a compatible format in playback settings.",
     "Couldn’t play the video. Close the player and try again.",
-    "Open the sidebar and link a Jellyfin profile to play this title.",
+    "Open Settings and link a Jellyfin profile to play this title.",
     "The media source is unavailable. Close the player and try later.",
     "This title is not available to play right now.",
     "The player doesn’t support this video format.",
