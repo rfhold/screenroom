@@ -37,9 +37,9 @@ Public records expose no provider URL, filesystem path, provider token, or Jelly
 
 | RPC | Inputs | Result |
 | --- | --- | --- |
-| `CreatePlaybackSession` | Mutation UUID, public item ID, catalog scope, conservative client capabilities, start policy, optional position. | Authoritative session and control capability. |
+| `CreatePlaybackSession` | Mutation UUID, public item ID, catalog scope, client capabilities, start policy, optional position and quality. | Authoritative session and control capability. |
 | `GetPlaybackSession` | Session UUID and control capability. | Current state, accepted sequence, transport revision, pending operation, lease, and expiry. |
-| `UpdatePlaybackSession` | Session authority, mutation UUID, expected revision, position, track choices, optional compatible-transcode fallback. | New transport or the identical operation's receipt. |
+| `UpdatePlaybackSession` | Session authority, mutation UUID, expected revision, position, track choices, optional quality and compatible-transcode fallback. | New transport or the identical operation's receipt. |
 | `ReportPlaybackEvent` | Session authority, revision, event sequence/kind, position, pause/mute state, volume. | Accepted sequence, report outcome, authoritative session, renewed lease. |
 | `StopPlaybackSession` | Session authority, mutation UUID, final sequence, revision, position, reason label. | Terminal session or explicit cleanup-pending state. |
 
@@ -93,6 +93,27 @@ Methods distinguish direct play, direct stream/remux, and transcode.
 The gateway prefers that order.
 The gateway normalizes timelines once, including HLS and subtitle offsets.
 A session permits at most one controlled compatible-transcode fallback, not an automatic retry loop.
+
+### Native capabilities and quality
+
+A client can describe its decoders in `PlaybackClientCapabilities.native`: video codecs with their largest picture and bit depth, audio codecs, containers, and HDR display.
+Without `native` and without a quality, the gateway keeps its conservative H.264/AAC profile and response unchanged.
+The gateway ignores codec and container names it does not know and never forwards them to the provider.
+Direct play then covers MP4, Matroska and WebM; other containers with H.264 or HEVC video use HLS with the original video.
+HDR video needs `hdr`; otherwise the provider converts it. Whether that conversion keeps natural colours depends on the provider's tone-mapping setting.
+Dolby Vision without a compatible base layer always converts.
+
+| Quality | Result |
+| --- | --- |
+| `auto` | The original when the client can play it, otherwise a conversion up to 1080p at 20 Mbps. |
+| `original` | The original when the client can play it, otherwise a conversion at the source size, up to 4K at 40 Mbps. |
+| `ultra_hd`, `full_hd`, `hd` | A conversion no larger than 4K (40 Mbps), 1080p (20 Mbps), or 720p (8 Mbps). |
+
+An update without a quality keeps the quality from session creation.
+The transport repeats the chosen quality and the source size only to clients that asked for a quality.
+A client that receives no quality in return talks to an older gateway and offers no choice.
+Deploy the gateway before a client that uses these fields; the reverse order works without them.
+An older gateway process cannot read a session that a newer one created with a quality, so such sessions end during a rollback.
 
 ## State, events, and uncertainty
 
@@ -153,6 +174,7 @@ Each child request requires its exact validated runtime reference and the durabl
 The same fence protects provider dispatch and long streams; signatures never extend the lease or replace profile/source checks.
 Restart discards child references and keys; stop and transport replacement revoke old references through the durable fence.
 The adapter preserves guarded DNS, pinned addresses, TLS identity, configured base paths, no-proxy behavior, and redirect rejection.
+A flowing stream rechecks its fence at most once per second; a stalled stream rechecks within four seconds. A refused or late check ends the stream.
 Binary media streams use backpressure and output chunks at most 256 KiB; no whole-film buffer exists in the core or WASM.
 The adapter retains at most one upstream frame; the HTTP transport determines that frame's allocation size.
 Single byte ranges preserve `206`, `416`, content length, MIME type, and allowed validators.
@@ -260,7 +282,7 @@ Page reload discards playback authority; lease expiry and durable cleanup handle
 ## Native players
 
 Movie and Episode details offer **Play** or **Resume** with the current source/library scope and live personal resume policy.
-**Start over** requests `beginning`. Linux always offers it for playable titles; Apple and Android show it for partial progress.
+**Start over** requests `beginning` and appears for partial progress.
 Catalog history restores presentation context, not playback sessions.
 Process restart and a return after a background stop require explicit Play from details.
 No native client exposes Maintenance, operator onboarding, provider credentials, Picture in Picture, or background playback.
@@ -269,12 +291,14 @@ No native client exposes Maintenance, operator onboarding, provider credentials,
 | --- | --- | --- |
 | Apple: iOS, iPadOS, macOS, tvOS | AVPlayer with AVKit surfaces and SwiftUI controls. iOS uses fullscreen presentation; macOS uses window fullscreen; tvOS occupies the screen. | H.264/AAC MP4, native HLS, plain WebVTT captions, and gateway burn-in choices. Custom WebVTT styles and cue placement remain absent. |
 | Android mobile and TV | Media3 ExoPlayer with an embedded PlayerView and Compose controls. Immersive fullscreen hides system bars; TV exposes remote focus and media keys. | MP4, HLS, gateway WebVTT, and gateway burn-in choices. Actual decoder support requires device acceptance. |
-| Linux | Embedded GStreamer `playbin` and `gtk4paintablesink` in a GTK window; no external-player handoff. | Installed MP4/H.264/AAC, HTTP, HLS, and subtitle plugins determine advertised capabilities. Absent required plugins produce an error. |
+| Linux | Embedded GStreamer `playbin` and `gtk4paintablesink` in a GTK window; no external-player handoff. | Decoders that open on the device determine advertised codecs, sizes, bit depths, and containers. Software decoders count up to 1080p. Absent required plugins produce an error. |
 
 The engines fetch video, HLS, and subtitle bytes directly from gateway media URLs, outside the shared core.
 The core owns session control and validates gateway descriptors; native clients never receive provider credentials or provider media URLs.
 Native controls expose play/pause, seek, timeline labels, mute, and volume.
-Track controls use gateway choices, explicit subtitles Off, and at most one explicit compatible-transcode fallback.
+Track controls use gateway choices, explicit subtitles Off, and at most one compatible-transcode fallback.
+Apple and Android wait for the person to choose that fallback. Linux requests it once by itself when the original fails, keeps the position, and says so.
+Linux switches embedded audio in the player during direct play, without a gateway update.
 Playback settings expose session checks and exact-request preparation/transport retries.
 Capabilities, media URLs, mutation bodies, and session track choices remain in memory.
 
