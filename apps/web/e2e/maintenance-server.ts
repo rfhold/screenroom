@@ -5,7 +5,6 @@ import { createServer, preview } from 'vite';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { decodeOperator, operatorFrame, operatorReply } from './operator-wire';
-import { syncShim } from './sync-shim';
 import type { OperatorSyncJob, OperatorSyncLogEntry, OperatorSyncRun } from '../src/lib/core/sync';
 
 export const sourceId = '00000000-0000-4000-8000-000000000001';
@@ -120,7 +119,7 @@ export async function maintenanceServer(enabled = true, options: Options = {}) {
   process.env.VITE_SCREENROOM_USER_ID = options.missingUser ? '' : userId;
   process.env.VITE_SCREENROOM_API_ENDPOINT = origin;
   const root = fileURLToPath(new URL('..', import.meta.url));
-  const config = { root, configFile: `${root}/vite.config.ts`, clearScreen: false, plugins: [syncShim()] };
+  const config = { root, configFile: `${root}/vite.config.ts`, clearScreen: false };
   const address = { host: '127.0.0.1', port: Number(new URL(origin).port), strictPort: true, proxy: { '/screenroom.operator.v1.OperatorService/': target } };
   const closeUpstream = async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())); };
   let closeWeb: () => Promise<void>;

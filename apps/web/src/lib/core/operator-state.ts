@@ -20,7 +20,6 @@ export class SessionAction<T> {
 export function operatorError(cause: unknown): string {
   const code = (cause as {code?: string})?.code;
   const messages: Record<string,string> = {
-    sync_unsupported:'Sync status is not available from this version of Screenroom.',
     invalid_credentials:'Enter an administrator API key.', credentials_rejected:'Jellyfin rejected this API key. Check its administrator permissions.',
     invalid_connection:'Enter a valid HTTP or HTTPS server URL without credentials, a query, or a fragment.', invalid_discovery:'Jellyfin returned an unsupported server response.',
     invalid_server_identity:'Jellyfin did not report a valid server identity.', server_identity_mismatch:'The server identity changed. Connect again before saving.',

@@ -172,7 +172,6 @@ These checks do not establish live provider, TLS, credential-volume, device, or 
 
 The [indexing configuration](e2e/indexing.config.ts) selects server setup, telemetry, and public-WASM fault tests against controlled local responses.
 The [maintenance configuration](e2e/maintenance.config.ts) selects the sync page tests, including one against a production build.
-Until the client core provides the sync methods, [`e2e/sync-shim.ts`](e2e/sync-shim.ts) supplies them to these tests only.
 These suites use real shared WASM exports but isolated HTTP/wire test support, not a product mock adapter or attached Jellyfin dataset.
 Their source defines coverage; passing isolated checks does not establish attached real-source acceptance.
 The [testing guide](../../docs/testing.md) separates these layers from live installation, provider, and platform acceptance.
