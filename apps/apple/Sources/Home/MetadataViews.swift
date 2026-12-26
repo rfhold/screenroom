@@ -36,21 +36,15 @@ struct CoreImage: View {
 struct ProviderRow: View {
     let record: MetadataRecord
     @State private var expanded = false
-    @FocusState private var infoFocused: Bool
     private var score: String { record.score }
     private var ratingDetail: String { record.ratingDetail }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button { expanded.toggle() } label: {
-                Label(expanded ? "Hide details" : "Rating and sources", systemImage: expanded ? "chevron.up" : "chevron.down").font(.callout)
-                    .padding(.horizontal, 8).frame(minHeight: ScreenroomTheme.controlSize)
-                    .background(infoFocused ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                Label(expanded ? "Hide details" : "Rating and sources", systemImage: expanded ? "chevron.up" : "chevron.down")
+                    .font(ScreenroomTheme.caption)
             }
-            #if os(tvOS)
-            .buttonStyle(.card)
-            #endif
-            .focused($infoFocused)
+            .buttonStyle(DotButtonStyle(kind: .link))
             .accessibilityLabel(expanded ? "Hide rating and sources" : "Show rating and sources")
             .accessibilityIdentifier("metadata.info")
             if expanded {
@@ -66,7 +60,7 @@ struct ProviderRow: View {
                         Text("\(provider.provider): \(providerStatus(provider.status))")
                     }
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
                 .accessibilityElement(children: .combine).accessibilityIdentifier("metadata.disclosure")
             }
         }
@@ -79,11 +73,7 @@ struct ProviderRow: View {
                     Link(destination: url) { providerLabel(provider, linked: true) }
                 } else { providerLabel(provider, linked: false) }
             }
-            #if os(tvOS)
-            .buttonStyle(.card)
-            #else
-            .buttonStyle(.plain)
-            #endif
+            .buttonStyle(DotButtonStyle(kind: .link))
             .accessibilityLabel("\(provider.provider): \(providerStatus(provider.status))\(record.rating?.provider.lowercased() == provider.provider.lowercased() ? "; user rating \(score)" : "")")
         }
         if let rating = record.rating, !record.providers.contains(where: { $0.provider.lowercased() == rating.provider.lowercased() }) {
@@ -95,7 +85,7 @@ struct ProviderRow: View {
         HStack(spacing: 6) {
             Text(provider.provider).underline(linked)
             if record.rating?.provider.lowercased() == provider.provider.lowercased() {
-                Text(score).foregroundStyle(.secondary)
+                Text(score).foregroundStyle(ScreenroomTheme.status)
             }
             if provider.status == "unavailable" || provider.status == "unverified" {
                 Text(providerStatus(provider.status)).foregroundStyle(.secondary)
@@ -113,7 +103,7 @@ struct PeopleView: View {
         if !people.isEmpty {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(title).font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if people.count > 8 {
                     Button(expanded ? "Show less" : "Show all \(people.count)") { expanded.toggle() }
@@ -135,8 +125,8 @@ struct PeopleView: View {
                         .frame(width: ScreenroomTheme.personWidth - 12, height: ScreenroomTheme.personWidth - 12)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .accessibilityHidden(true)
-                        Text(person.name).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        Text(person.role).font(.callout).foregroundStyle(ScreenroomTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        Text(person.name).font(ScreenroomTheme.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        Text(person.role).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted).fixedSize(horizontal: false, vertical: true)
                         if person.artwork?.kind == "character still" { Text("Character still").font(.caption2).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
                     #if os(tvOS)
@@ -152,10 +142,14 @@ struct PeopleView: View {
 struct JellyfinProfileView: View {
     @Environment(CatalogStore.self) private var catalog
     @Bindable var profile: JellyfinProfileStore
+    let width: CGFloat
+    let back: () -> Void
+    @FocusState private var focus: String?
     private enum Action { case load(String?), change(String?) }
     @State private var action = Action.load(nil)
     @State private var operationID = 0
     private func request(_ action: Action) {
+        guard !profile.busy else { return }
         self.action = action
         operationID += 1
     }
@@ -167,31 +161,31 @@ struct JellyfinProfileView: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Screenroom uses the linked Jellyfin profile for watch progress. This does not sign you in.").font(.caption).foregroundStyle(.secondary)
-            if profile.busy { ProgressView(progressLabel) }
-            if !profile.error.isEmpty {
-                Text(profile.error)
-                Button("Retry") { request(.load(nil)) }.disabled(profile.busy)
-                    .accessibilityLabel("Retry checking the Jellyfin profile")
+        Group {
+            if width >= 860 {
+                HStack(alignment: .top, spacing: width * 0.055) {
+                    categories.frame(width: min(360 * ScreenroomTheme.scale, width * 0.29))
+                        #if os(tvOS) || os(macOS)
+                        .focusSection()
+                        #endif
+                    ScrollView { profilePane }
+                        #if os(tvOS) || os(macOS)
+                        .focusSection()
+                        #endif
+                }
+                .padding(.top, 32 * ScreenroomTheme.scale)
+                .padding(.horizontal, 44)
+                .frame(maxWidth: 1160 * ScreenroomTheme.scale)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        categories
+                        profilePane
+                    }.padding(16)
+                }
             }
-            if !profile.status.isEmpty { Text(profile.status).foregroundStyle(.secondary) }
-            if !profile.sources.isEmpty {
-                Picker("Jellyfin source", selection: Binding(get: { profile.source }, set: { request(.load($0)) })) {
-                    ForEach(profile.sources, id: \.id) { Text($0.displayName).tag($0.id) }
-                }.disabled(profile.busy)
-                Text("Current profile: \(profile.currentProfile)")
-                Picker("Profile", selection: $profile.selected) {
-                    if !profile.profiles.contains(where: { $0.id == profile.selected }) { Text("Choose a profile").tag(profile.selected) }
-                    ForEach(profile.profiles, id: \.id) { Text($0.displayName).tag($0.id) }
-                }.disabled(profile.busy || !profile.known || profile.profiles.isEmpty)
-                if profile.known && profile.profiles.isEmpty { Text("No Jellyfin profiles are available to link.") }
-                Button("Save profile") { request(.change(profile.selected)) }
-                    .disabled(profile.busy || !profile.known || !profile.profiles.contains { $0.id == profile.selected })
-                Button("Unlink profile") { request(.change(nil)) }
-                    .disabled(profile.busy || !profile.known || profile.link == nil)
-            } else if !profile.busy && profile.error.isEmpty { Text("No Jellyfin sources are available.") }
         }
+        .onAppear { focus = "settings.back" }
         .task(id: operationID) {
             switch action {
             case let .load(target): await profile.load(client: catalog.profileClient, target: target)
@@ -201,6 +195,123 @@ struct JellyfinProfileView: View {
         .onDisappear {
             profile.deactivate()
             action = .load(nil)
+        }
+    }
+
+    private var categories: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Settings").font(ScreenroomTheme.heading).foregroundStyle(ScreenroomTheme.bright)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("page.title")
+            Button(action: back) { row("Back", icon: "chevron.left") }
+                .buttonStyle(DotButtonStyle(kind: .row))
+                .focused($focus, equals: "settings.back")
+                .accessibilityIdentifier("settings.back")
+            row("Profile", icon: "person.fill", selected: true)
+                .accessibilityAddTraits([.isSelected, .isHeader])
+        }
+    }
+
+    private func row(_ title: String, icon: String, value: String = "", selected: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).frame(width: 22 * ScreenroomTheme.scale).accessibilityHidden(true)
+            Text(title).multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if !value.isEmpty {
+                Text(value).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.status)
+                    .multilineTextAlignment(.trailing)
+            }
+            if selected { SelectionDot() }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 48 * ScreenroomTheme.scale)
+        .contentShape(Rectangle())
+    }
+
+    private func groupTitle(_ title: String) -> some View {
+        Text(title).font(ScreenroomTheme.caption.weight(.semibold)).foregroundStyle(ScreenroomTheme.muted)
+            .padding(.leading, 12).padding(.top, 18).accessibilityAddTraits(.isHeader)
+    }
+
+    private var profilePane: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Jellyfin profile").font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright)
+                .padding(.leading, 12).accessibilityAddTraits(.isHeader)
+            Text("Link a profile to resume across devices. This doesn’t sign you in.")
+                .font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted).padding(.horizontal, 12)
+            if profile.busy { LoadingLabel(progressLabel).padding(12) }
+            if !profile.error.isEmpty {
+                Text(profile.error).foregroundStyle(ScreenroomTheme.error).padding(.horizontal, 12)
+                Button { request(.load(nil)) } label: {
+                    row("Check linked profile", icon: "arrow.clockwise")
+                }
+                .disabled(profile.busy)
+                .accessibilityIdentifier("settings.retryProfile")
+            }
+            if !profile.status.isEmpty {
+                Text(profile.status).foregroundStyle(ScreenroomTheme.status).padding(.horizontal, 12)
+            }
+            if !profile.sources.isEmpty {
+                groupTitle("Server")
+                ForEach(profile.sources, id: \.id) { server in
+                    let current = server.id == profile.source
+                    if current {
+                        row(server.displayName, icon: "desktopcomputer", value: "Current")
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isSelected)
+                    } else {
+                        Button { request(.load(server.id)) } label: {
+                            row(server.displayName, icon: "desktopcomputer", value: "Switch")
+                        }
+                        .disabled(profile.busy)
+                        .accessibilityIdentifier("settings.server.\(server.id)")
+                    }
+                }
+                profiles
+            } else if !profile.busy && profile.error.isEmpty {
+                Text("No Jellyfin servers are available.").padding(12)
+            }
+        }
+        .buttonStyle(DotButtonStyle(kind: .row))
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(tvOS) || os(macOS)
+        .onMoveCommand { direction in
+            if direction == .left { focus = "settings.back" }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var profiles: some View {
+        if profile.known {
+            groupTitle("Profiles")
+            if profile.link == nil || !profile.profiles.contains(where: { $0.id == profile.link?.jellyfinUserId }) {
+                Text(profile.currentProfile).foregroundStyle(ScreenroomTheme.status).padding(.horizontal, 12)
+            }
+            if profile.profiles.isEmpty {
+                Text("No Jellyfin profiles are available to link.").padding(12)
+            }
+            ForEach(profile.profiles, id: \.id) { choice in
+                let linked = profile.link?.jellyfinUserId == choice.id
+                let selected = profile.selected == choice.id
+                Button { profile.selected = choice.id } label: {
+                    row(choice.displayName, icon: "person.fill", value: linked ? "Linked" : selected ? "Selected" : "",
+                        selected: selected)
+                }
+                .buttonStyle(DotButtonStyle(kind: .row, selected: selected))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("settings.profile.\(choice.id)")
+                if selected && !linked {
+                    Button { request(.change(choice.id)) } label: {
+                        row("Link profile", icon: "slider.horizontal.3", value: choice.displayName)
+                    }.accessibilityIdentifier("settings.link")
+                }
+            }
+            if profile.link != nil {
+                ScreenroomTheme.hairline.frame(height: 1).padding(12)
+                Button { request(.change(nil)) } label: {
+                    row("Unlink profile", icon: "delete.left.fill")
+                }.accessibilityIdentifier("settings.unlink")
+            }
         }
     }
 }

@@ -388,7 +388,7 @@ final class NativePlayback {
             return "Couldn’t confirm playback. Retry playback uses the same request and won’t start a second session."
         }
         switch code {
-        case .profileRequired: return "Choose a Jellyfin profile in the sidebar before you play this title."
+        case .profileRequired: return "Link a Jellyfin profile in Settings before you play this title."
         case .profileChanged: return "Your Jellyfin profile changed. Go back to details and choose Play again."
         case .unsupportedMedia: return "This format doesn’t play on this device. Screenroom supports H.264 video and AAC audio in MP4 or HLS."
         case .transcodingUnavailable: return "The server can’t provide a format this device can play."
@@ -1267,18 +1267,6 @@ private struct NativePlayerIdleToken: Equatable {
     let visibility: NativePlayerVisibility
 }
 
-private struct NativePlayerButtonStyle: ButtonStyle {
-    let focused: Bool
-    var selected = false
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle((focused ? Color.black : Color.white).opacity(enabled ? 1 : 0.52))
-            .background(focused ? Color(red: 1, green: 0.96, blue: 0.875) : .white.opacity(configuration.isPressed ? 0.3 : selected ? 0.18 : 0.09), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(focused ? 1 : 0), lineWidth: 3))
-    }
-}
-
 private struct NativePlaybackContent: View {
     let playback: NativePlayback
     let title: String
@@ -1670,7 +1658,7 @@ private struct NativePlaybackContent: View {
             icon("Back to details", symbol: "chevron.left", id: "back", layout: layout) {
                 Task { await playback.close(); exit() }
             }
-            Text(title).font(television ? .title3 : .headline).lineLimit(1).truncationMode(.tail)
+            Text(title).font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright).lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityFocused($accessibleControl, equals: "title")
         }
@@ -1698,7 +1686,7 @@ private struct NativePlaybackContent: View {
                     Task { await playback.seek(to: target, diagnostic: diagnostic) }
                 }
             }
-            .tint(.white).frame(minHeight: 44)
+            .tint(ScreenroomTheme.status).frame(minHeight: 44)
             .focused($focusedControl, equals: "position")
             .accessibilityFocused($accessibleControl, equals: "position")
             .accessibilityLabel("Playback position")
@@ -1706,8 +1694,8 @@ private struct NativePlaybackContent: View {
             .accessibilityIdentifier("playback.position")
             .disabled(unavailable || !scrubBounds.canSeek)
             #else
-            ProgressView(value: Double(min(max(0, playback.position), max(1, playback.duration))), total: Double(max(1, playback.duration)))
-                .tint(.white).frame(height: 4).accessibilityLabel("Playback position")
+            DotLevel(fraction: Double(max(0, playback.position)) / Double(max(1, playback.duration)))
+                .accessibilityLabel("Playback position")
                 .accessibilityValue(time(playback.position))
                 .accessibilityFocused($accessibleControl, equals: "position")
             #endif
@@ -1716,7 +1704,7 @@ private struct NativePlaybackContent: View {
                     Text(time(scrubbing ? scrubBounds.milliseconds(scrubPosition) : playback.position))
                     Spacer()
                     Text(playback.duration > 0 ? time(playback.duration) : "—")
-                }.font(television ? .callout.monospacedDigit() : .caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                }.font(ScreenroomTheme.caption.monospacedDigit()).foregroundStyle(ScreenroomTheme.text)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("playback.time")
                     .accessibilityFocused($accessibleControl, equals: "time")
@@ -1775,7 +1763,7 @@ private struct NativePlaybackContent: View {
             Image(systemName: symbol).font(.system(size: television ? 27 : 19, weight: .regular))
                 .frame(width: layout.target, height: layout.target).contentShape(Rectangle())
         }
-        .buttonStyle(NativePlayerButtonStyle(focused: focusedControl == id, selected: selected))
+        .buttonStyle(DotButtonStyle(kind: id == "play" ? .play : .transport, selected: selected))
         .focused($focusedControl, equals: id)
         .accessibilityFocused($accessibleControl, equals: id)
         .accessibilityLabel(label)
@@ -1793,17 +1781,18 @@ private struct NativePlaybackContent: View {
         VStack(spacing: 0) {
             HStack {
                 Text(menu == .volume ? "Volume" : menu == .tracks ? "Audio and subtitles" : "Playback settings")
-                    .font(television ? .headline : .subheadline.weight(.semibold)).lineLimit(1)
+                    .font(ScreenroomTheme.body.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 4)
                 icon("Dismiss playback menu", symbol: "xmark", id: "menu.close", layout: layout) { dismissMenu() }
             }.padding(.horizontal, 8).padding(.top, 4)
-            Divider().overlay(.white.opacity(0.2))
+            ScreenroomTheme.hairline.frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     if menu == .volume {
                         if hasNotice { notices.padding(8) }
-                        Text("Volume \(Int((playback.volume * 100).rounded()))%").font(.callout).padding(8)
+                        Text("Volume \(Int((playback.volume * 100).rounded()))%").font(ScreenroomTheme.body).padding(8)
                             .accessibilityIdentifier("playback.volume.readout")
+                        DotLevel(fraction: Double(playback.volume)).padding(.horizontal, 8).accessibilityHidden(true)
                         menuRow("Quieter", symbol: "minus", id: "volume.down", layout: layout) { playback.adjustVolume(by: -0.1) }.disabled(playback.busy)
                         menuRow("Louder", symbol: "plus", id: "volume.up", layout: layout) { playback.adjustVolume(by: 0.1) }.disabled(playback.busy)
                         menuRow(playback.muted ? "Unmute" : "Mute", symbol: playback.muted ? "speaker.wave.2" : "speaker.slash",
@@ -1818,9 +1807,9 @@ private struct NativePlaybackContent: View {
                 }.padding(8)
             }
         }
-        .foregroundStyle(.white)
-        .background(.black.opacity(0.94), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.25), lineWidth: 1))
+        .foregroundStyle(ScreenroomTheme.bright)
+        .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(ScreenroomTheme.hairline, lineWidth: 1))
         .accessibilityIdentifier("playback.menu.\(menu.rawValue)")
         #if os(tvOS)
         .focusSection()
@@ -1838,13 +1827,13 @@ private struct NativePlaybackContent: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: television ? 24 : 18)).frame(width: 28)
                 }
-                Text(label).font(television ? .callout : .body).multilineTextAlignment(.leading).lineLimit(3)
+                Text(label).font(ScreenroomTheme.body).multilineTextAlignment(.leading).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if selected { Image(systemName: "checkmark") }
+                if selected { SelectionDot() }
             }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: layout.target)
                 .frame(maxWidth: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(NativePlayerButtonStyle(focused: focusedControl == id, selected: selected))
+        .buttonStyle(DotButtonStyle(kind: .row, selected: selected))
         .focused($focusedControl, equals: id)
         .accessibilityFocused($accessibleControl, equals: id)
         .accessibilityLabel(label).accessibilityValue(selected ? "Selected" : "")
@@ -1928,12 +1917,15 @@ private struct NativePlaybackContent: View {
     }
 
     @ViewBuilder private var notices: some View {
-        if !playback.message.isEmpty { Text(playback.message).accessibilityIdentifier("playback.status") }
-        if !playback.subtitleWarning.isEmpty { Text(playback.subtitleWarning) }
+        if !playback.message.isEmpty {
+            Text(playback.message).foregroundStyle(playback.blocked ? ScreenroomTheme.error : ScreenroomTheme.status)
+                .accessibilityIdentifier("playback.status")
+        }
+        if !playback.subtitleWarning.isEmpty { Text(playback.subtitleWarning).foregroundStyle(ScreenroomTheme.error) }
     }
 
     private var busyIndicator: some View {
-        ProgressView().tint(.white).accessibilityLabel("Playback update in progress")
+        DotActivity().accessibilityElement(children: .ignore).accessibilityLabel("Playback update in progress")
             .accessibilityIdentifier("playback.busy")
     }
 
@@ -1945,9 +1937,9 @@ private struct NativePlaybackContent: View {
                 Text("Open Playback settings for more options.").font(.caption)
             }
         }
-        .font(television ? .callout : .body).multilineTextAlignment(.center)
+        .font(ScreenroomTheme.body).multilineTextAlignment(.center)
         .padding(16).frame(maxWidth: max(0, min(560, width - 32)))
-        .foregroundStyle(.white).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(ScreenroomTheme.text).background(ScreenroomTheme.surface.opacity(0.92), in: RoundedRectangle(cornerRadius: 16))
         .allowsHitTesting(false)
     }
 

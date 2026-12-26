@@ -48,7 +48,8 @@ without launching the Mac GUI.
 
 ## Interface
 
-Home presents populated server rows with wide cards for Continue watching. The sidebar expands within the layout. Compact views put Home, Search, Libraries and Profile in a bottom bar.
+Home presents populated server rows with wide cards for Continue watching. Choose **Menu** or **Libraries** to expand the sidebar. Compact views put Home, Search, Libraries and Settings in a bottom bar.
+On the black background, a warm dot marks the active destination. A fading dot pattern marks focused controls, an outline marks focused artwork, and blue dots show progress.
 Libraries contain movies and series; series open seasons, then episodes.
 Detail pages show server artwork, cast/crew roles and portraits, provider references, and rating snapshots.
 Provider identity, status, links, rating scale, vote counts, palette, and metadata dates come from server records.
@@ -65,7 +66,8 @@ Bounded in-memory restoration retains scroll targets and focus for 64 library/qu
 Entry-owned snapshots retain result prefixes, pagination tokens, continuation errors, and search context for up to 16 entries and 10,000 records.
 Back restores those snapshots before scroll and focus; refresh, profile changes, source changes, and new clients discard stale snapshots.
 
-The Jellyfin profile destination lists server-provided sources and profiles, the current mapping, Save profile, and Unlink profile.
+**Settings** opens a separate page with Back and Profile beside the Jellyfin settings at widths of 860 points or more. Narrower screens stack these sections.
+**Linked** marks the current Jellyfin profile. Selecting another profile reveals **Link profile** without changing the link. **Unlink profile** removes an existing link.
 After one write, the app invalidates reads and checks server state. Retry only reloads that state; it never repeats an ambiguous write.
 Unavailable linked profiles remain distinct from an unlinked selector. Confirmed or reconciled changes refresh Home reads.
 Continue Watching errors show a sanitized row message and Retry; other rows remain available.
@@ -167,12 +169,13 @@ Unknown or empty categories fail before server startup, preparation, or builds.
 
 | Category | Tests | Successful screenshots |
 | --- | --- | --- |
-| `happy-path` | `testHappyPathShowcase`: five flows using a discovered library/item and one-item pages. Requires indexed real content. | Five per profile. |
+| `happy-path` | `testHappyPathShowcase`: five flows using a discovered library/item and 24-item pages. Requires indexed real content. | Five per profile. |
 | `retry` | `testCoreUnavailableAndRetry`: unavailable endpoint, failed Retry without fallback, then healthy-endpoint app relaunch. | None. |
-| `regression` | `testHomeCatalogAndNavigation`, `testFreshSearchAndHomeScope`, `testSearchPaginationAndPreferencesRoundTrip`; tvOS also runs `testSidebarRemoteControls`. Includes headless catalog-state and endpoint-policy checks. | None. |
+| `regression` | `testHomeCatalogAndNavigation`, `testFreshSearchAndHomeScope`, `testSearchPaginationAndPreferencesRoundTrip`, `testProfileSettingsNavigation`; tvOS also runs `testSidebarRemoteControls`. Includes headless catalog-state and endpoint-policy checks. | None. |
 | `all` | Every category, without duplicate success attachments. | Five per profile. |
 
 For screenshot-only checks, use `E2E_CATEGORY=happy-path bash apps/apple/scripts/e2e.sh all`.
+The Settings test requires an eligible Jellyfin profile. With a second profile it selects a different candidate and checks that the existing link remains intact. It never activates Link or Unlink.
 Use `E2E_CATEGORY=retry` or `E2E_CATEGORY=regression` with the same command for separate checks.
 The root showcase exporter defaults to `happy-path`; ordinary root checks default to `all`.
 `scripts/test-category.sh` owns the method mapping. Add future categories there and document their coverage here.

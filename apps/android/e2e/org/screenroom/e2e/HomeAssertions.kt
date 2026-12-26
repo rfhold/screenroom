@@ -99,7 +99,7 @@ private fun ComposeTestRule.activate(node: SemanticsNodeInteraction) {
 
 private fun ComposeTestRule.awaitHome() {
     waitUntil(15_000) { onAllNodesWithTag("home-scope").fetchSemanticsNodes().isNotEmpty() }
-    onNodeWithText("Home").assertIsDisplayed()
+    onNode(hasText("Home") and hasAnyAncestor(hasTestTag("home-scope"))).assertIsDisplayed()
 }
 
 private fun ComposeTestRule.itemCard(item: Item, seasonContext: Boolean = false): SemanticsNodeInteraction =
@@ -204,7 +204,7 @@ private fun ComposeTestRule.journey(activity: Activity, captures: Boolean) {
         onNodeWithContentDescription("Home").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
         awaitData()
-        onNodeWithContentDescription("Browse libraries").assertIsFocused()
+        onNode(isFocused() and hasClickAction() and hasAnyAncestor(hasTestTag("content"))).assertIsDisplayed()
         onNodeWithContentDescription("Expand sidebar").assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
         awaitData()
@@ -215,6 +215,17 @@ private fun ComposeTestRule.journey(activity: Activity, captures: Boolean) {
     activate(onNodeWithContentDescription("Collapse sidebar"))
     openLibrary(selection)
     if (onAllNodesWithContentDescription("Collapse sidebar").fetchSemanticsNodes().isNotEmpty()) activate(onNodeWithContentDescription("Collapse sidebar"))
+    if (tv) {
+        val first = onAllNodes(hasClickAction() and hasAnyAncestor(hasTestTag("poster-grid")))[0]
+        first.performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        first.assertIsFocused().assertIsDisplayed()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+        awaitData()
+        onNodeWithContentDescription("Collapse sidebar").assertIsFocused()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+        awaitData()
+        first.assertIsFocused().assertIsDisplayed()
+    }
     val libraryItems = if (captures) withClient { client -> client.listLibraryItems(SourceLibraryScope("", selection.library.id), Page(100u, "")).items } else emptyList()
     capture("library", captures, libraryItems)
     search(selection)

@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -42,7 +43,6 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
@@ -67,7 +67,9 @@ private data class SearchState(val query: String = "", val methods: Methods = Me
 private data class Page(val screen: String = "home", val library: String = "", val id: String? = null,
     val search: SearchState = SearchState(), val entry: String = java.util.UUID.randomUUID().toString(),
     val sourcesExpanded: Boolean = false)
-private class FocusReturn(var target: String?, val record: (String) -> Unit, val menuOpen: () -> Boolean) {
+private class FocusReturn(
+    var target: String?, val record: (String) -> Unit, val menuOpen: () -> Boolean, val sidebar: FocusRequester,
+) {
     var last: FocusRequester? = null
 }
 private val LocalFocusReturn = compositionLocalOf<FocusReturn?> { null }
@@ -186,10 +188,9 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     }
     val contentFocus = remember { FocusRequester() }
     val sidebarFocus = remember { FocusRequester() }
-    val firstCard = remember { FocusRequester() }
     val focus = remember(page.entry, playback) {
         val entry = page.entry
-        FocusReturn(focusedControls[entry], { focusedControls[entry] = it }, { expanded })
+        FocusReturn(focusedControls[entry], { focusedControls[entry] = it }, { expanded }, sidebarFocus)
     }
     fun leaveMenu() {
         expanded = false
@@ -244,7 +245,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     val destination = when (if (page.screen == "detail") history.lastOrNull()?.screen else page.screen) {
         "home" -> Destination.HOME
         "search" -> Destination.SEARCH
-        "profile" -> Destination.PROFILE
+        "profile" -> Destination.SETTINGS
         else -> Destination.LIBRARIES
     }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -252,14 +253,14 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
         CatalogNavigation(destination, store.libraries.resolveLibrary(page.library)?.id.orEmpty(), expanded,
             status, sidebarFocus, { focus.last != null && focus.target == null && !loadingHome }, { keyboard?.hide(); expanded = true }, ::leaveMenu, refreshCatalog, select = { target ->
             expanded = false
-            if (page.screen == "search" && target == Destination.SEARCH || page.screen == "profile" && target == Destination.PROFILE) {
+            if (page.screen == "search" && target == Destination.SEARCH) {
                 leaveMenu()
                 return@CatalogNavigation
             }
             when (target) {
                 Destination.HOME -> { history.clear().forEach(::forget); forget(page); changePage(Page()) }
                 Destination.SEARCH -> navigate(Page("search", page.library, page.id, SearchState(types = preferredTypes, methods = store.preferences.methods?.let { Methods(it.text, it.fuzzy, it.semantic, it.titleOnly) } ?: Methods(), source = store.preferences.source)))
-                Destination.PROFILE -> navigate(Page("profile", page.library))
+                Destination.SETTINGS -> navigate(Page("profile", page.library))
                 Destination.LIBRARIES -> navigate(Page("browse"))
             }
         }, openLibrary = { expanded = false; navigate(Page("browse", it)) })
@@ -280,8 +281,8 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                 }
             }
             Column(Modifier.fillMaxSize().testTag("content").verticalScroll(scroll)
-                .padding(horizontal = if (television) 32.dp else 20.dp, vertical = if (television) 24.dp else 16.dp),
-                verticalArrangement = Arrangement.spacedBy(if (television) 24.dp else 20.dp)) {
+                .padding(horizontal = if (television) 20.dp else 16.dp, vertical = if (television) 24.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)) {
             recovery.visible?.let { stopped ->
                 val owner = recovery.capture()
                 if (stopped.stopOutcome != StopOutcome.CONFIRMED) {
@@ -292,50 +293,49 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             }
             if (page.screen == "detail") Breadcrumbs(page, detail?.ancestors.orEmpty(), history.lastOrNull()?.screen == "search",
                 { if (history.canGoBack) returnToPrevious() else back() }) { navigate(it) }
-            if (loadingHome) StatusLabel("Loading catalog…", Modifier.testTag("data-loading"))
+            if (loadingHome) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DotActivity()
+                StatusLabel("Loading catalog…", Modifier.testTag("data-loading"))
+            }
             else if (needsCatalog && error != null && store.homeScope != homeScope) PageReadError(error!!, "Retry") { reload++ }
             else when (page.screen) {
                 "profile" -> {
-                    Heading("Profile")
-                    Action("Refresh", icon = Symbol.REFRESH, initial = true, click = refreshCatalog)
-                    if (status.isNotEmpty()) StatusLabel(status)
-                    JellyfinSettings(onReplacing = { recovery.replaceProfile(); store.clearProfileReads() }, onChanged = { refresh() })
+                    ProfileSettings(back = { back() }, onReplacing = {
+                        recovery.replaceProfile()
+                        store.clearProfileReads()
+                    }, onChanged = refresh)
                 }
                 "home" -> {
                     if (error != null) PageReadError(error!!, "Retry", actionDescription = "Retry catalog", retry = refreshCatalog)
                     val rows = store.homeRows.filter { it.items.isNotEmpty() || it.error != null }
                     val first = rows.indexOfFirst { it.items.isNotEmpty() }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (!television) Slate()
-                        Column(Modifier.weight(1f).testTag("home-scope")) {
-                            Heading("Home")
-                            if (page.library.isNotEmpty() && page.library != "all") {
-                                Label(store.libraryTitle(page.library), muted = true, size = 14)
-                            }
+                    Column(Modifier.padding(start = 6.dp).testTag("home-scope")) {
+                        Heading("Home")
+                        if (page.library.isNotEmpty() && page.library != "all") {
+                            Label(store.libraryTitle(page.library), muted = true, size = 14)
                         }
-                        Action("Browse libraries", Modifier.focusProperties {
-                            if (television) left = sidebarFocus
-                            if (first >= 0) down = firstCard
-                        },
-                            visible = if (television) "Browse libraries" else "Browse", icon = Symbol.LIBRARIES, initial = true) { navigate(Page("browse")) }
                     }
-                    if (rows.isEmpty() && error == null) Label("No titles on Home. Browse libraries to find titles.", muted = true)
+                    if (first < 0 && error == null) {
+                        if (rows.isEmpty()) Label("No titles on Home. Browse libraries to find titles.", muted = true)
+                        Action("Browse libraries", icon = Symbol.LIBRARIES, initial = true) { navigate(Page("browse")) }
+                    }
                     rows.forEachIndexed { index, (name, items, rowError, id) -> key(id) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Heading(name, small = true)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.padding(start = 6.dp)) { Heading(name, small = true) }
                             if (rowError != null) PageReadError(rowError, "Retry", actionDescription = "Retry $name", retry = refreshCatalog)
                             if (items.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
                                 val wide = id == "continue-watching"
                                 val width = when {
-                                    wide && maxWidth < 540.dp -> minOf(344.dp, maxWidth - 36.dp)
-                                    wide -> gridWidth(constraints.maxWidth, 272)
-                                    television -> gridWidth(constraints.maxWidth, 160)
+                                    wide && maxWidth < 540.dp -> minOf(252.dp, (maxWidth - 36.dp).coerceAtLeast(120.dp))
+                                    wide -> if (television) 226.dp else 304.dp
+                                    television -> 114.dp
                                     else -> 136.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
                                 }
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     items.forEachIndexed { position, item -> key(item.id) {
                                         PosterCard(item, width, wide = wide, focusKey = "$id:${item.id}",
-                                            modifier = if (index == first && position == 0) Modifier.focusRequester(firstCard) else Modifier
+                                            initial = index == first && position == 0,
+                                            modifier = if (television && position == 0) Modifier.focusProperties { left = sidebarFocus } else Modifier
                                         ) { navigate(Page("detail", page.library, item.id)) }
                                     } }
                                 }
@@ -406,7 +406,8 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     }
     val margin = with(LocalDensity.current) { 6.dp.toPx() }
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { NearestVisibleFocus(margin) }) {
-        if (television) Row(base) { menu(); body(Modifier.weight(1f)) }
+        if (page.screen == "profile") body(base)
+        else if (television) Row(base) { menu(); body(Modifier.weight(1f)) }
         else Column(base.imePadding()) { body(Modifier.weight(1f)); menu() }
     }
 }
@@ -419,13 +420,15 @@ internal fun Label(text: String, modifier: Modifier = Modifier, muted: Boolean =
 
 @Composable
 private fun StatusLabel(text: String, modifier: Modifier = Modifier, muted: Boolean = true, size: Int = 14) {
-    Label(text, modifier.semantics { liveRegion = LiveRegionMode.Polite }, muted, size)
+    val colors = LocalScreenroomColors.current
+    BasicText(text, modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = BodyStyle.copy(color = if (muted) colors.accent else colors.error, fontSize = size.sp, lineHeight = (size + 6).sp))
 }
 
 @Composable
 internal fun Heading(text: String, small: Boolean = false) {
-    val size = if (small) 22 else 32
-    BasicText(text, Modifier.semantics { heading() }, style = BodyStyle.copy(color = LocalScreenroomColors.current.text, fontSize = size.sp, lineHeight = (size + 8).sp, fontWeight = FontWeight.SemiBold))
+    val size = if (LocalTelevision.current) { if (small) 18 else 26 } else if (small) 22 else 32
+    BasicText(text, Modifier.semantics { heading() }, style = BodyStyle.copy(color = LocalScreenroomColors.current.bright, fontSize = size.sp, lineHeight = (size + 6).sp, fontWeight = FontWeight.SemiBold))
 }
 
 @Composable
@@ -437,11 +440,14 @@ internal fun Action(label: String, modifier: Modifier = Modifier, selected: Bool
     val colors = LocalScreenroomColors.current
     val showFocus = keyboardNavigation() && focus
     val active = selected == true || checked == true
-    val ink = when { primary -> colors.background; !enabled -> colors.secondary; active -> colors.accent; else -> colors.text }
-    val shape = RoundedCornerShape(10.dp)
+    val ink = when {
+        !enabled -> colors.secondary
+        primary || active || showFocus -> colors.cream
+        quiet -> colors.secondary
+        else -> colors.bright
+    }
     Row(modifier.returnableFocus("action:$focusKey", enabled, initial).onFocusChanged { focus = it.isFocused }
-        .focusRing(showFocus).clip(shape)
-        .background(when { primary -> colors.cream; active -> colors.accent.copy(alpha = .12f); quiet && !showFocus -> Color.Transparent; else -> colors.raised })
+        .dotControl(showFocus, outlined = true, plated = !quiet, primary = primary)
         .semantics {
             contentDescription = label
             if (checked != null) toggleableState = if (checked) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off
@@ -451,16 +457,16 @@ internal fun Action(label: String, modifier: Modifier = Modifier, selected: Bool
         .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = if (primary) 24.dp else 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, ink, Modifier.size(20.dp))
-        if (checked != null) {
-            Box(Modifier.size(18.dp).border(1.dp, if (enabled) colors.text else colors.secondary, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
-                if (checked) Image(playerSymbols.getValue(PlayerSymbol.CHECK), null, Modifier.size(16.dp), alpha = if (enabled) 1f else .65f)
-            }
+        val text = when {
+            forward -> Modifier.weight(1f)
+            checked != null || selected != null -> Modifier.weight(1f, fill = false)
+            else -> Modifier
         }
-        val text = if (forward) Modifier.weight(1f) else Modifier
         if (visible.isNotEmpty()) BasicText(visible, if (hideChildSemantics) text.clearAndSetSemantics {} else text,
             style = BodyStyle.copy(color = ink, fontSize = if (primary) 17.sp else 15.sp,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium))
-        if (forward) Glyph(Symbol.RIGHT, colors.accent)
+        if (active) SelectionDot() else if (checked != null || selected != null) Spacer(Modifier.size(8.dp))
+        if (forward) Glyph(Symbol.RIGHT, colors.secondary)
     }
 }
 
@@ -487,8 +493,10 @@ private fun Poster(item: Title, width: Dp, decorative: Boolean = false, landscap
     }) {
         val artwork = item.artwork
         val fallback = if (landscape) item.labels(true).number ?: item.title else item.labels().heading
-        ArtImage(artwork, Modifier.fillMaxSize(), fallback, tint = posterTint(item.id))
-        item.progress?.let { progress -> Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color(0xaa101113))) { Box(Modifier.fillMaxWidth(progress / 100f).fillMaxHeight().background(LocalScreenroomColors.current.accent)) } }
+        ArtImage(artwork, Modifier.fillMaxSize(), fallback)
+        item.progress?.let { progress ->
+            DotLevel(progress / 100f, Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .72f)).padding(6.dp))
+        }
         if (item.watched) WatchedBadge()
     }
 }
@@ -519,20 +527,22 @@ private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, in
         .testTag(catalogItemTestTag(item.id))
         .semantics { testTagsAsResourceId = true; contentDescription = item.accessibility(seasonContext) }
         .clickable(role = Role.Button, onClick = open)
-    val secondary = listOfNotNull(labels.number, labels.subtitle.takeUnless { it == "0" && item.kind == "Movie" }).joinToString(" · ")
+    val secondary = if (!wide && item.kind in setOf("Movie", "Series"))
+        listOfNotNull(item.year.takeIf { it > 0u }?.toString(), item.kind).joinToString(" · ")
+    else listOfNotNull(labels.number, labels.subtitle.takeUnless { it == "0" && item.kind == "Movie" }).joinToString(" · ")
     if (wide) {
         ContinueCard(item, labels.primary, secondary, width, card.focusRing(show))
         return
     }
-    Column(card, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(card, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.focusRing(show).clearAndSetSemantics {}) { Poster(item, width, decorative = true, landscape = seasonContext) }
         Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (labels.primary.isNotEmpty()) BasicText(labels.primary,
-                style = BodyStyle.copy(color = colors.text, fontSize = if (tv) 17.sp else 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+                style = BodyStyle.copy(color = if (show) colors.cream else colors.text, fontSize = if (tv) 14.sp else 15.sp, lineHeight = if (tv) 17.sp else 21.sp, fontWeight = FontWeight.SemiBold),
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (secondary.isNotBlank()) BasicText(secondary,
                 style = BodyStyle.copy(color = if (seasonContext) colors.text else colors.secondary,
-                    fontSize = if (tv) 15.sp else 14.sp, lineHeight = 20.sp),
+                    fontSize = if (tv) 12.sp else 14.sp, lineHeight = if (tv) 15.sp else 20.sp),
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -541,30 +551,28 @@ private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, in
 @Composable
 private fun ContinueCard(item: Title, title: String, subtitle: String, width: Dp, modifier: Modifier) {
     val colors = LocalScreenroomColors.current
-    val tint = posterTint(item.id)
-    val base = androidx.compose.ui.graphics.lerp(colors.surface, tint, .2f)
-    Box(modifier.clip(RoundedCornerShape(12.dp)).background(base)) {
+    val tv = LocalTelevision.current
+    val shape = RoundedCornerShape(12.dp)
+    Box(modifier.clip(shape).background(colors.surface).border(1.dp, colors.line, shape)) {
         Box(Modifier.matchParentSize().clearAndSetSemantics {}) {
-            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.42f)) {
-                ArtImage(item.artwork, Modifier.matchParentSize(), "", tint = tint)
-                Box(Modifier.matchParentSize().background(Brush.horizontalGradient(0f to base, .35f to Color.Transparent)))
+            if (item.artwork != null) {
+                ArtImage(item.artwork, Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.35f), "")
             }
             if (item.watched) WatchedBadge()
         }
-        Column(Modifier.fillMaxWidth(.62f).heightIn(min = width * .56f).padding(16.dp).clearAndSetSemantics {},
+        Column(Modifier.fillMaxWidth(if (item.artwork == null) 1f else .65f).heightIn(min = width * .525f)
+            .padding(if (tv) 10.dp else 14.dp).clearAndSetSemantics {},
             verticalArrangement = Arrangement.SpaceBetween) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                BasicText(title.ifBlank { "Episode" }, style = BodyStyle.copy(color = colors.text, fontWeight = FontWeight.SemiBold,
-                    fontSize = 18.sp, lineHeight = 22.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) BasicText(subtitle, style = BodyStyle.copy(color = colors.secondary, fontSize = 14.sp,
-                    lineHeight = 19.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                BasicText(title.ifBlank { "Episode" }, style = BodyStyle.copy(color = colors.bright, fontWeight = FontWeight.SemiBold,
+                    fontSize = if (tv) 15.sp else 17.sp, lineHeight = if (tv) 18.sp else 21.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) BasicText(subtitle, style = BodyStyle.copy(color = colors.secondary,
+                    fontSize = if (tv) 12.sp else 14.sp, lineHeight = if (tv) 15.sp else 19.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             item.progress?.let { progress ->
-                Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Label("$progress% complete", size = 13)
-                    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(colors.background)) {
-                        Box(Modifier.fillMaxWidth(progress / 100f).fillMaxHeight().background(colors.accent))
-                    }
+                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Label("$progress% complete", size = if (tv) 12 else 13, muted = true)
+                    DotLevel(progress / 100f)
                 }
             }
         }
@@ -580,10 +588,14 @@ private fun gridWidth(available: Int, cell: Int) = with(LocalDensity.current) {
 
 @Composable
 private fun PosterGrid(items: List<Title>, tv: Boolean, entryFocus: Boolean = true, season: Title? = null, open: (Title) -> Unit) {
+    val sidebar = LocalFocusReturn.current?.sidebar
+    val grid = if (tv && sidebar != null) Modifier.focusProperties {
+        onExit = { if (requestedFocusDirection == FocusDirection.Left) sidebar.requestFocus() }
+    }.focusGroup() else Modifier
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = if (season?.kind == "Season") gridWidth(constraints.maxWidth, if (tv) 220 else 192)
-            else minOf(188.dp, gridWidth(constraints.maxWidth, if (tv) 160 else 138))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            else minOf(188.dp, gridWidth(constraints.maxWidth, if (tv) 134 else 138))
+        FlowRow(grid.testTag("poster-grid"), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items.forEachIndexed { index, item -> key(item.id) {
                 val shortEpisode = episodeSeasonContext(item.kind, item.parent, season?.kind, season?.id)
                 PosterCard(item, width, initial = entryFocus && index == 0, seasonContext = shortEpisode) { open(item) }
@@ -698,12 +710,11 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
                     settingsFocus.requestFocus()
                 } else false
             }
-            .focusRing(focused && keyboardNavigation())
-            .border(1.dp, if (focused) colors.accent else colors.line, RoundedCornerShape(10.dp))
-            .background(colors.raised, RoundedCornerShape(10.dp)).padding(14.dp).semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,
+            .border(1.dp, if (focused) colors.cream else colors.line, RoundedCornerShape(16.dp))
+            .background(colors.surface, RoundedCornerShape(16.dp)).padding(14.dp).semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (tv) settingsFocus.requestFocus() }),
-            textStyle = BodyStyle.copy(color = colors.text), cursorBrush = SolidColor(colors.accent),
+            textStyle = BodyStyle.copy(color = colors.bright), cursorBrush = SolidColor(colors.cream),
             decorationBox = { field ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Glyph(Symbol.SEARCH, colors.secondary)
@@ -714,7 +725,8 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
                 }
             })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("Search settings", Modifier.focusRequester(settingsFocus).semantics { stateDescription = if (settings) "Expanded" else "Collapsed" }, selected = settings, icon = Symbol.FILTER) {
+            Action("Search settings", Modifier.focusRequester(settingsFocus).semantics { stateDescription = if (settings) "Expanded" else "Collapsed" },
+                visible = if (settings) "Hide filters" else "Filters", selected = settings, icon = Symbol.FILTER) {
                 keyboard?.hide()
                 toggleSettings()
             }
@@ -772,6 +784,68 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
 @Composable
 private fun Choice(name: String, checked: Boolean, enabled: Boolean = true, click: () -> Unit) {
     Action(name, enabled = enabled, checked = checked, hideChildSemantics = true, click = click)
+}
+
+@Composable
+private fun ProfileSettings(back: () -> Unit, onReplacing: () -> Unit, onChanged: () -> Unit) {
+    val backFocus = remember { FocusRequester() }
+    val panel = remember {
+        movableContentOf { replacing: () -> Unit, changed: () -> Unit -> JellyfinSettings(replacing, changed) }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max = 1160.dp)) {
+        val split = maxWidth >= 820.dp
+        val categories: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Heading("Settings")
+                SettingsRow("Back", Symbol.BACK, Modifier.focusRequester(backFocus), initial = true, click = back)
+                SettingsRow("Profile", Symbol.PROFILE, chosen = true)
+            }
+        }
+        val profile: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier.onPreviewKeyEvent {
+                split && it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft && backFocus.requestFocus()
+            }.focusGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                panel(onReplacing, onChanged)
+            }
+        }
+        if (split) {
+            val categoryWidth = minOf(360.dp, maxWidth * .29f)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(maxWidth * .055f)) {
+                categories(Modifier.width(categoryWidth))
+                profile(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                categories(Modifier.fillMaxWidth())
+                profile(Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    title: String, icon: Symbol, modifier: Modifier = Modifier, value: String = "", chosen: Boolean = false,
+    enabled: Boolean = true, initial: Boolean = false, focusKey: String = title, click: (() -> Unit)? = null,
+) {
+    val colors = LocalScreenroomColors.current
+    var focused by remember { mutableStateOf(false) }
+    val show = keyboardNavigation() && focused
+    val ink = if (show || chosen) colors.cream else colors.text
+    val base = modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) {
+        if (chosen) selected = true
+    }
+    val row = if (click == null) base else base.returnableFocus("settings:$focusKey", enabled, initial)
+        .onFocusChanged { focused = it.isFocused }.dotControl(show, RoundedCornerShape(10.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = click)
+    Row(row.padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(icon, ink, Modifier.size(21.dp))
+        BasicText(title, Modifier.weight(1f), style = BodyStyle.copy(color = ink))
+        if (value.isNotEmpty()) BasicText(value, Modifier.widthIn(max = 132.dp),
+            style = BodyStyle.copy(color = colors.accent, fontSize = 14.sp, lineHeight = 19.sp, textAlign = TextAlign.End))
+        if (chosen) SelectionDot()
+    }
 }
 
 @Composable
@@ -851,36 +925,50 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
         }
     }
     LaunchedEffect(store) { load() }
-    Heading("Jellyfin profile", small = true)
-    Label("Choose where to save watch progress. Linking a profile does not sign you in.", muted = true)
-     if (busy) StatusLabel(if (changing) "Updating profile…" else "Loading Jellyfin profiles…")
+    val inset = Modifier.padding(horizontal = 12.dp)
+    Box(inset) { Heading("Jellyfin profile", small = true) }
+    Label("Link a profile to resume across devices. This doesn’t sign you in.", inset, muted = true, size = 14)
+    if (busy) StatusLabel(if (changing) "Updating profile…" else "Loading Jellyfin profiles…", inset)
     if (error.isNotEmpty()) {
-         StatusLabel(error, muted = false)
-         Action(if (changing) "Check profile" else "Retry", enabled = !busy) { scope.launch { load() } }
+        StatusLabel(error, inset, muted = false)
+        SettingsRow("Check linked profile", Symbol.REFRESH, enabled = !busy) { scope.launch { load() } }
     }
-     if (status.isNotEmpty()) StatusLabel(status)
+    if (status.isNotEmpty()) StatusLabel(status, inset)
     if (sources.isNotEmpty()) {
-         Heading("Jellyfin server", small = true)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            sources.forEach { entry -> Action(entry.displayName, selected = entry.id == source, enabled = !busy,
-                focusKey = "server:${entry.id}") { scope.launch { load(entry.id) } } }
+        val group = inset.padding(top = 14.dp).semantics { heading() }
+        Label("Server", group, muted = true, size = 14)
+        sources.forEach { entry -> key("server:${entry.id}") {
+            if (entry.id == source) SettingsRow(entry.displayName, Symbol.SERVER, Modifier.semantics { this.selected = true }, value = "Current")
+            else SettingsRow(entry.displayName, Symbol.SERVER, value = "Switch", enabled = !busy,
+                focusKey = "server:${entry.id}") { scope.launch { load(entry.id) } }
+        } }
+        if (known) {
+            Label("Profiles", group, muted = true, size = 14)
+            if (link == null) StatusLabel("No profile linked.", inset)
+            else if (profiles.none { it.id == link?.jellyfinUserId }) StatusLabel("Linked profile is no longer available.", inset)
+            if (profiles.isEmpty()) Label("No enabled profiles are available.", inset)
+            profiles.forEach { entry -> key("profile:${entry.id}") {
+                val linked = entry.id == link?.jellyfinUserId
+                val chosen = selected == entry.id
+                SettingsRow(entry.displayName, Symbol.PROFILE, value = when {
+                    linked -> "Linked"
+                    chosen -> "Selected"
+                    else -> ""
+                }, chosen = chosen, enabled = !busy, focusKey = "profile:${entry.id}") { selected = entry.id }
+                if (chosen && !linked) SettingsRow("Link profile", Symbol.FILTER, value = entry.displayName, enabled = !busy) {
+                    change(entry.id)
+                }
+            } }
+            if (link != null) {
+                Spacer(inset.fillMaxWidth().height(1.dp).background(LocalScreenroomColors.current.line))
+                SettingsRow("Unlink profile", Symbol.CLOSE, enabled = !busy) { change(null) }
+            }
         }
-         Label("Current profile: " + if (!known) "Unknown" else if (link == null) "None linked" else profiles.firstOrNull { it.id == link?.jellyfinUserId }?.displayName ?: "Linked profile is no longer available")
-        Heading("Available profiles", small = true)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            profiles.forEach { entry -> Action(entry.displayName, selected = entry.id == selected, enabled = !busy && known,
-                focusKey = "profile:${entry.id}", icon = Symbol.PROFILE) { selected = entry.id } }
-        }
-        if (known && profiles.isEmpty()) Label("No enabled profiles are available.")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action("Save profile", enabled = !busy && known && profiles.any { it.id == selected }) { change(selected) }
-            Action("Unlink profile", enabled = !busy && known && link != null) { change(null) }
-        }
-     } else if (!busy && error.isEmpty()) Label("No Jellyfin servers are available.")
+    } else if (!busy && error.isEmpty()) Label("No Jellyfin servers are available.", inset)
 }
 
 @Composable
-private fun ArtImage(art: Art?, modifier: Modifier, fallback: String, portrait: Boolean = false, tint: Color = posterTint(fallback)) {
+private fun ArtImage(art: Art?, modifier: Modifier, fallback: String, portrait: Boolean = false) {
     val store = LocalCore.current
     val window = LocalWindowInfo.current.containerSize
     var nearby by remember { mutableStateOf(false) }
@@ -904,24 +992,16 @@ private fun ArtImage(art: Art?, modifier: Modifier, fallback: String, portrait: 
         }
     }
     val colors = LocalScreenroomColors.current
-    val light = androidx.compose.ui.graphics.lerp(colors.background, tint, .6f)
-    val dark = androidx.compose.ui.graphics.lerp(colors.background, tint, .14f)
-    val stripe = Color.White.copy(alpha = .05f)
-    Box(frame.clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(listOf(light, dark)))
-        .background(Brush.linearGradient(.15f to Color.Transparent, .15f to stripe, .26f to stripe, .26f to Color.Transparent,
-            .31f to Color.Transparent, .31f to stripe, .42f to stripe, .42f to Color.Transparent)).clearAndSetSemantics {
+    Box(frame.clip(RoundedCornerShape(10.dp)).background(colors.surface).clearAndSetSemantics {
         if (art != null && art.label.isNotBlank()) contentDescription = "Artwork unavailable: ${art.label}"
     }.padding(12.dp), contentAlignment = Alignment.Center) {
         val text = if (portrait) fallback.split(' ').take(2).joinToString("") { it.take(1) } else fallback
-        BasicText(text, style = BodyStyle.copy(color = LocalScreenroomColors.current.cream,
-            fontSize = if (portrait) 28.sp else 19.sp, fontWeight = FontWeight.SemiBold,
-            lineHeight = if (portrait) 32.sp else 24.sp, textAlign = TextAlign.Center),
+        BasicText(text, style = BodyStyle.copy(color = colors.secondary,
+            fontSize = if (portrait) 28.sp else 15.sp, fontWeight = FontWeight.SemiBold,
+            lineHeight = if (portrait) 32.sp else 20.sp, textAlign = TextAlign.Center),
             maxLines = 5, overflow = TextOverflow.Ellipsis)
     }
 }
-
-private val posterTints = listOf(Color(0xff5593af), Color(0xffb76b54), Color(0xff9370b2), Color(0xff679b84), Color(0xffad7a59), Color(0xff657ac2), Color(0xffad5b7a))
-private fun posterTint(id: String) = posterTints[(id.hashCode().toUInt() % posterTints.size.toUInt()).toInt()]
 
 @Composable
 private fun ProviderInfo(item: Title, initial: Boolean, info: Boolean, toggle: () -> Unit) {

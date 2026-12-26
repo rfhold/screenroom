@@ -103,6 +103,12 @@ private final class MediaProbe {
 struct NativePlaybackTests {
     @MainActor
     static func main() async throws {
+        precondition(DotLevel.lit(0, fraction: 0.5) == 0)
+        precondition(DotLevel.lit(20, fraction: 0) == 0)
+        precondition(DotLevel.lit(20, fraction: 0.001) == 1)
+        precondition(DotLevel.lit(20, fraction: 0.4) == 8)
+        precondition(DotLevel.lit(20, fraction: 0.999) == 19)
+        precondition(DotLevel.lit(20, fraction: 1) == 20)
         await preparationDiagnosticChecks()
         await seekDiagnosticChecks()
         await presentationChecks()

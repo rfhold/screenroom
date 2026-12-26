@@ -17,7 +17,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Brush
@@ -154,7 +153,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
             onRelease = { it.player = null; it.keepScreenOn = false })
         if (playback.busy || playback.buffering) Column(Modifier.align(Alignment.Center).testTag("playback-progress").background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            CircularProgressIndicator(Modifier.size(32.dp), color = colors.accent, strokeWidth = 3.dp)
+            DotActivity()
             Label(
                 when {
                     !playback.active -> playback.message
@@ -166,7 +165,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
         }
         if (playerMessageOnStage(playback.message, playback.canControl) && !playback.busy) BasicText(playback.message,
             Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(24.dp).background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp)).padding(12.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, style = TextStyle(color = Color.White, fontSize = 15.sp))
+                .semantics { liveRegion = LiveRegionMode.Polite }, style = TextStyle(color = colors.error, fontSize = 15.sp))
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .92f), Color.Black.copy(alpha = .65f))))
@@ -175,7 +174,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 .chromeFocus(chrome, "header", keyboard || television), verticalAlignment = Alignment.CenterVertically) {
                 PlayerButton(PlayerSymbol.BACK, if (presentation.fullscreen) "Exit fullscreen" else "Back to details", television,
                     Modifier.focusRequester(backFocus), enabled = chrome.visible, click = ::back)
-                BasicText(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.text, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
+                BasicText(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.bright, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -245,16 +244,15 @@ private fun PlayerButton(symbol: PlayerSymbol, label: String, television: Boolea
     TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { PlayerText(label, 12) } }, state = rememberTooltipState()) {
         Box(modifier.size(LocalPlayerControlSize.current ?: if (television) 56.dp else 48.dp).onFocusChanged { focused = it.isFocused }
-            .focusRing(show).clip(RoundedCornerShape(10.dp))
-            .background(when { primary && enabled -> colors.cream; selected || show -> colors.raised; else -> Color.Transparent })
+            .dotControl(show, androidx.compose.foundation.shape.CircleShape, outlined = true, primary = primary && enabled)
             .semantics { contentDescription = label; this.selected = selected }
             .clickable(enabled = enabled, role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
             Image(playerSymbols.getValue(symbol), null, Modifier.size(if (television) 28.dp else 24.dp),
                 alpha = if (enabled) 1f else .5f, colorFilter = ColorFilter.tint(when {
-                    primary && enabled -> colors.background
-                    selected -> colors.accent
-                    else -> colors.text
+                    primary || selected || show -> colors.cream
+                    else -> colors.bright
                 }))
+            if (selected) SelectionDot(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp))
         }
     }
 }
@@ -287,8 +285,9 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
                     var focused by remember { mutableStateOf(false) }
                     Slider(playback.volume, { playback.changeVolume(it); chrome.reveal() }, enabled = playback.canControl,
                         modifier = Modifier.padding(horizontal = 16.dp).onFocusChanged { focused = it.isFocused }
-                            .focusRing(focused && keyboardNavigation()).sliderNavigation()
-                            .semantics { contentDescription = "Volume" }, colors = playerSlider())
+                            .dotControl(focused && keyboardNavigation(), outlined = true).sliderNavigation()
+                            .semantics { contentDescription = "Volume" }, colors = playerSlider(),
+                        track = { DotLevel(it.value) })
                 }
                 PlayerMenu.TRACKS -> Unit
                 PlayerMenu.SETTINGS -> {
@@ -338,14 +337,12 @@ private fun TrackMenuChoices(playback: NativePlayback) {
 @Composable
 private fun MenuChoice(label: String, enabled: Boolean = true, selected: Boolean = false, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val colors = LocalScreenroomColors.current
     DropdownMenuItem(text = { PlayerText(label, 16) }, onClick = click, enabled = enabled,
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
-            .focusRing(keyboardNavigation() && focused)
-            .background(if (selected) colors.raised else Color.Transparent, RoundedCornerShape(10.dp))
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
+            .dotControl(keyboardNavigation() && focused, RoundedCornerShape(10.dp))
             .alpha(if (enabled) 1f else .6f)
             .semantics { this.selected = selected },
-        trailingIcon = { if (selected) Image(playerSymbols.getValue(PlayerSymbol.CHECK), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(colors.accent)) })
+        trailingIcon = { if (selected) SelectionDot() })
 }
 
 private tailrec fun Context.activity(): Activity? = when (this) {
@@ -396,11 +393,12 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
         },
         enabled = playback.canControl && duration != null && duration > 0 && chrome.visible,
         colors = playerSlider(),
+        track = { DotLevel(it.value) },
         modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
             contentDescription = "Playback position"
             stateDescription = playbackTime(position)
         }
-            .onFocusChanged { focused = it.isFocused }.focusRing(focused && keyboardNavigation()).sliderNavigation()
+            .onFocusChanged { focused = it.isFocused }.dotControl(focused && keyboardNavigation(), outlined = true).sliderNavigation()
             .onPreviewKeyEvent {
                 if (!television || it.type != KeyEventType.KeyDown) false
                 else when (it.key) {

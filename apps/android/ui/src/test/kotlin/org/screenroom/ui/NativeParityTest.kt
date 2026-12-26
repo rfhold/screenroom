@@ -6,6 +6,16 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class NativeParityTest {
+    @Test fun dotProgressDistinguishesStartedAndCompletePlayback() {
+        assertEquals(0, litDots(0, .5f))
+        assertEquals(0, litDots(20, 0f))
+        assertEquals(0, litDots(20, Float.NaN))
+        assertEquals(1, litDots(20, .001f))
+        assertEquals(8, litDots(20, .4f))
+        assertEquals(19, litDots(20, .999f))
+        assertEquals(20, litDots(20, 1f))
+    }
+
     @Test fun episodeLabelsRespectOnlyExplicitSeasonContext() {
         assertEquals(CardLabels("Series", "S05:E09", "Actual title"), cardLabels("Episode", "Actual title", "Series · S05E09", 2020u))
         assertEquals(CardLabels("", "E09", "Actual title"), cardLabels("Episode", "Actual title", "Series · S5 E9 · 45m", 2020u, true))

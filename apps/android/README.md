@@ -26,23 +26,24 @@ Unknown episode numbers stay absent. The core supplies episode artwork and the s
 Artwork reads share URLs and limit active work to eight requests.
 Cancellation detaches individual consumers and preserves reads that other consumers still need.
 
-Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Profile in a bottom bar. Libraries expands the list of destinations.
-TV uses a 72 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
-Its 48 dp navigation rows keep destination selection separate from remote-focus outlines.
+Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Settings in a bottom bar. Libraries expands the list of destinations.
+TV uses an 80 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
+A warm dot marks the current destination. On a black background, focused controls show fading dots, focused posters have a warm outline, and blue dots show playback progress.
 Libraries can scroll within the sidebar while Refresh remains below navigation. Playback settings contain subtitle controls.
-Left from the Home entry control enters the sidebar. Right returns to the last focused content control and collapses the sidebar without activating a destination.
+Left from the first card in a Home row or the left edge of a poster grid enters the sidebar. Right returns to the last focused content control and collapses the sidebar without activating a destination.
 The sidebar returns to its top whenever it expands or collapses.
 Library grids lead through shows, seasons, episodes, and title details. Breadcrumbs and Android Back retain navigation context.
 Library, children, and search grids request 100 items initially. **Load more** appears when another page is available.
 Continuation pages preserve API order and suppress duplicate stable IDs. Page errors preserve loaded cards and the retry token.
 Repeated-token guards, bounded traversal, cancellation, and request identity checks protect continuation state.
-The Jellyfin profile page lists sources, eligible profiles, and the current server link for the selected local UUID.
-**Save profile** and **Unlink profile** each issue one mutation, invalidate reads, and reread the link.
-After an uncertain change, **Check profile** reads the current link without resubmitting the change.
-An unknown link state disables both profile actions. These controls provide no sign-in or operator interface.
+**Settings** replaces the catalog and shows Back and Profile beside the Jellyfin settings on wide screens. On narrow screens the sections stack.
+**Linked** identifies the current profile for the selected server and local UUID. Choosing another profile moves the dot and reveals **Link profile**.
+**Link profile** and **Unlink profile** each send one change, invalidate reads, and reread the link.
+After an uncertain change, **Check linked profile** reads the current link without resubmitting the change.
+Both profile actions remain hidden while the link state is unknown. These controls provide no sign-in or operator interface.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
 Search uses the current library and a 350 ms debounce.
-The **Search settings** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to the settings button.
+The **Filters** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to Filters.
 Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
 Title details preserve server rating provider/scale, provider identities/statuses/valid links, runtime notes, and metadata snapshot disclosures.
 Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Missing ratings remain distinct from missing metadata dates.

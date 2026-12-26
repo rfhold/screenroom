@@ -19,7 +19,7 @@ const defaultCategory = category();
 assert.equal(defaultCategory.status, 0);
 assert.equal(defaultCategory.stdout.split('\n')[0], 'all');
 const methods = {};
-for (const [name, count] of [['happy-path', 1], ['retry', 1], ['regression', 3], ['all', 5]]) {
+for (const [name, count] of [['happy-path', 1], ['retry', 1], ['regression', 4], ['all', 6]]) {
     const result = category(name);
     assert.equal(result.status, 0);
     methods[name] = result.stdout.trimEnd().split('\n').slice(1);
@@ -27,6 +27,7 @@ for (const [name, count] of [['happy-path', 1], ['retry', 1], ['regression', 3],
 }
 assert.deepEqual(new Set(methods.all), new Set([...methods['happy-path'], ...methods.retry, ...methods.regression]));
 assert.equal(methods.all.length, new Set(methods.all).size);
+assert.ok(methods.regression.includes('testProfileSettingsNavigation'));
 const playback = spawnSync('/bin/bash', ['-c', `${mapping}; printf "%s\\n" "$apple_test_class"`, 'playback-test', apple], {
     env: { ...env, SCREENROOM_E2E_JOURNEY: 'playback', E2E_CATEGORY: 'happy-path' }, encoding: 'utf8',
 });
@@ -70,12 +71,13 @@ function snapshots() {
             }
         }
     }
-    visit(runsRoot);
+    if (existsSync(runsRoot)) visit(runsRoot);
     return hashes;
 }
 
 const before = snapshots();
-const runs = new Set(readdirSync(runsRoot));
+const runNames = () => new Set(existsSync(runsRoot) ? readdirSync(runsRoot) : []);
+const runs = runNames();
 const directory = mkdtempSync(join(apple, 'build/category-contract-'));
 const marker = join(directory, 'external-called');
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
@@ -124,5 +126,5 @@ try {
     rmSync(directory, { recursive: true });
 }
 assert.deepEqual(snapshots(), before, 'Invalid category changed capture artifacts');
-assert.deepEqual(new Set(readdirSync(runsRoot)), runs, 'Invalid category created a run directory');
+assert.deepEqual(runNames(), runs, 'Invalid category created a run directory');
 console.log(`Category defaults/mapping/negative side-effect checks passed; preserved ${before.size} capture artifacts`);

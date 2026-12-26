@@ -1333,7 +1333,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             "This format doesn’t play on this device.", "The server can’t provide a format this device can play.",
             "This title or its source is unavailable.", "This video won’t play.",
             "Playback is unavailable, or Screenroom couldn’t confirm your watch progress.",
-            "Choose a Jellyfin profile in the sidebar", "Your Jellyfin profile changed.",
+            "Link a Jellyfin profile in Settings", "Your Jellyfin profile changed.",
             "The playback session expired.", "All playback slots are in use."
         ]
         return status.exists && prefixes.contains(where: { status.label.hasPrefix($0) })

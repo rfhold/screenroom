@@ -29,6 +29,34 @@ final class HomeE2ETests: XCTestCase {
     }
 
     @MainActor
+    func testProfileSettingsNavigation() throws {
+        let app = try configuredApp()
+        app.launch()
+        assertHeading(app, "Home")
+        activate(app.buttons["menu.Settings"])
+        assertHeading(app, "Settings")
+        XCTAssertFalse(app.buttons["sidebar.toggle"].exists)
+        XCTAssertTrue(app.staticTexts["Jellyfin profile"].exists)
+        let choices = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'settings.profile.'"))
+        XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 10), "Requires an eligible profile")
+        let profiles = choices.allElementsBoundByIndex
+        let linked = profiles.first { $0.label.contains("Linked") }?.identifier
+        if let candidate = profiles.first(where: { !$0.isSelected && $0.identifier != linked }) {
+            let id = candidate.identifier
+            activate(candidate)
+            XCTAssertTrue(app.buttons["settings.link"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons[id].isSelected)
+            if let linked { XCTAssertTrue(app.buttons[linked].label.contains("Linked")) }
+        }
+        #if os(tvOS)
+        XCUIRemote.shared.press(.left)
+        XCTAssertTrue(app.buttons["settings.back"].hasFocus)
+        #endif
+        activate(app.buttons["settings.back"])
+        assertHeading(app, "Home")
+    }
+
+    @MainActor
     private func journey(captures: Bool) throws {
         let app = try configuredApp(showcase: captures)
         app.launch()
@@ -42,11 +70,12 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["Log out"].exists)
         XCTAssertFalse(app.buttons["Continue"].exists)
         if captures { capture(app, "sidebar") }
-        let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.' AND identifier != 'menu.Home' AND identifier != 'menu.Search titles' AND identifier != 'menu.Jellyfin profile' AND identifier != 'menu.All libraries'"))
+        let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.library.'"))
         XCTAssertTrue(libraries.firstMatch.waitForExistence(timeout: 10), "This journey requires an indexed real library; use empty-state tests before setup")
         var libraryTitle = ""
         let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label MATCHES %@", ".+, [0-9]{1,4}(, (Watched|Playback progress [0-9]+%))*")).firstMatch
         for library in libraries.allElementsBoundByIndex.prefix(8) {
+            if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
             libraryTitle = library.label
             activate(library)
             assertHeading(app, libraryTitle)
@@ -130,9 +159,10 @@ final class HomeE2ETests: XCTestCase {
         assertStatus(app, "Enter a title to search All libraries.")
         XCTAssertFalse(app.buttons["search.clear"].exists)
         if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
-        let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.' AND identifier != 'menu.Home' AND identifier != 'menu.Search titles' AND identifier != 'menu.Jellyfin profile' AND identifier != 'menu.All libraries'"))
+        let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.library.'"))
         var seriesID = ""
         discovery: for library in libraries.allElementsBoundByIndex.prefix(8) {
+            if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
             activate(library)
             waitForPage(app)
             let candidates = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.'")).allElementsBoundByIndex.prefix(3).map(\.identifier)
@@ -146,7 +176,7 @@ final class HomeE2ETests: XCTestCase {
                     seriesID = String(candidate.dropFirst(5))
                     break discovery
                 }
-                activate(library)
+                activate(app.buttons["breadcrumb.root"])
                 waitForPage(app)
             }
         }
@@ -300,7 +330,12 @@ final class HomeE2ETests: XCTestCase {
     }
     @MainActor private func capture(_ app: XCUIApplication, _ flow: String) {
         let toggle = app.buttons["sidebar.toggle"]
+        #if os(tvOS)
+        XCTAssertTrue(toggle.isEnabled)
+        if flow == "home" || flow == "sidebar" { XCTAssertTrue(toggle.hasFocus) }
+        #else
         XCTAssertTrue(toggle.isHittable)
+        #endif
         XCTAssertTrue(app.windows.firstMatch.frame.contains(toggle.frame))
         #if os(macOS)
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -370,7 +405,8 @@ final class HomeE2ETests: XCTestCase {
             guard let context = CGContext(data: bytes.baseAddress, width: crop.width, height: crop.height, bitsPerComponent: 8, bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
             context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
             let data = bytes.bindMemory(to: UInt8.self)
-            return stride(from: 0, to: data.count, by: 4).filter { data[$0] > 180 && data[$0 + 1] > 180 && data[$0 + 2] > 180 }.count >= 8
+            // Inactive navigation glyphs use the muted foreground (#959AA2).
+            return stride(from: 0, to: data.count, by: 4).filter { data[$0] > 135 && data[$0 + 1] > 135 && data[$0 + 2] > 135 }.count >= 8
         }
     }
     #endif
