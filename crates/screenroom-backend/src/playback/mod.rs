@@ -319,6 +319,15 @@ async fn lock_user(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Str
     revision.ok_or(Error::Stale)
 }
 
+/// For local records that the player repeats anyway: a database crash may lose the
+/// last moments, and nothing waits on slow storage while holding the session.
+async fn skip_disk_wait(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+    sqlx::query("SET LOCAL synchronous_commit=off")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn locked_session(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Session> {
     sqlx::query_as("SELECT * FROM playback.sessions WHERE id=$1 FOR UPDATE")
         .bind(id)
@@ -533,6 +542,7 @@ impl PlaybackRepository {
             .await?
             .ok_or(Error::NotFound)?;
         let mut tx = self.pool.begin().await?;
+        skip_disk_wait(&mut tx).await?;
         let binding = lock_user(&mut tx, user).await?;
         let session = locked_session(&mut tx, session_id).await?;
         require_fences(&mut tx, &session, &binding).await?;
@@ -770,6 +780,7 @@ impl PlaybackRepository {
         recorded: bool,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        skip_disk_wait(&mut tx).await?;
         let revision = lock_user(&mut tx, operation.user_id).await?;
         let session = locked_session(&mut tx, operation.session_id).await?;
         require_fences(&mut tx, &session, &revision).await?;
@@ -818,6 +829,9 @@ impl PlaybackRepository {
             return Err(Error::Invalid("event sequence"));
         }
         let mut tx = self.pool.begin().await?;
+        if matches!(mutation, Mutation::Event { .. }) && !personal_effect {
+            skip_disk_wait(&mut tx).await?;
+        }
         let revision = lock_user(&mut tx, authority.user_id).await?;
         let session = locked_session(&mut tx, authority.session_id).await?;
         check_control(&session, authority)?;
@@ -1225,6 +1239,10 @@ impl PlaybackRepository {
     }
 
     /// Reuse at least every five seconds during streaming. Does not renew the lease.
+    /// Whether this capability may read this resource right now. It runs for every
+    /// request and again while media flows, so it reads one snapshot and takes no
+    /// locks: a lock would be gone before any byte is sent, and would wait for
+    /// whoever else holds the session.
     pub async fn media(
         &self,
         session_id: Uuid,
@@ -1232,14 +1250,23 @@ impl PlaybackRepository {
         capability: &str,
         resource: Uuid,
     ) -> Result<(Session, Resource)> {
-        let user: Uuid = sqlx::query_scalar("SELECT user_id FROM playback.sessions WHERE id=$1")
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let session: Session = sqlx::query_as("SELECT * FROM playback.sessions WHERE id=$1")
             .bind(session_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::NotFound)?;
-        let mut tx = self.pool.begin().await?;
-        let binding = lock_user(&mut tx, user).await?;
-        let session = locked_session(&mut tx, session_id).await?;
+        // The same value as playback.lock_user, without the lock.
+        let binding: Option<String> = sqlx::query_scalar(
+            "SELECT updated_at::text FROM identity.users WHERE id=$1 AND state='enabled'",
+        )
+        .bind(session.user_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let binding = binding.ok_or(Error::Stale)?;
         require_fences(&mut tx, &session, &binding).await?;
         if !["ready", "playing", "paused"].contains(&session.state.as_str())
             || session.transport_revision != i64::from(revision)

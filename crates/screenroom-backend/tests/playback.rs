@@ -1485,6 +1485,27 @@ async fn media_revision_resource_bindings_and_stop_revoke_before_io() {
         .media(created.session.id, 1, "owned-media", resource.id)
         .await
         .unwrap();
+    // Someone else holding the session and its user must not hold up the picture.
+    let mut busy = f.pool.begin().await.unwrap();
+    let _: Option<String> = sqlx::query_scalar("SELECT playback.lock_user($1)")
+        .bind(f.user)
+        .fetch_one(&mut *busy)
+        .await
+        .unwrap();
+    sqlx::query("SELECT FROM playback.sessions WHERE id=$1 FOR UPDATE")
+        .bind(created.session.id)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.repo
+            .media(created.session.id, 1, "owned-media", resource.id),
+    )
+    .await
+    .expect("media check waited for a lock")
+    .unwrap();
+    busy.rollback().await.unwrap();
     let auth = authority(&f, &created.session);
     let update = new(f
         .repo
