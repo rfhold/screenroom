@@ -528,14 +528,22 @@ async fn media_inner(
             // stops reading. Its periodic fence runs during upstream and downstream stalls.
             tokio::spawn(async move {
                 let _permit = permit;
+                // The headers above were fenced on their own; the body starts with a new check.
+                let mut guard = StreamGuard::new(fence);
                 loop {
                     media_stage(&diagnostic, "stream_body");
-                    let chunk = checked(fence.clone(), upstream.next_chunk()).await;
+                    let chunk = guard
+                        .run(async {
+                            upstream.next_chunk().await.map_err(|error| {
+                                media_provider_failure(&diagnostic, &error.failure);
+                            })
+                        })
+                        .await;
                     match chunk {
                         Ok(Some(chunk)) => {
                             media_stage(&diagnostic, "stream_downstream");
                             let send = tx.send(Ok(bytes::Bytes::from(chunk)));
-                            if let Err(status) = checked_local(fence.clone(), send).await {
+                            if let Err(status) = guard.run(send).await {
                                 diagnostic.lock().expect("media diagnostic").log(status);
                                 break;
                             }
@@ -691,12 +699,48 @@ impl StreamFence for MediaFence {
     }
 }
 
+/// The longest a stalled stream goes without a check.
+const STALL_CHECK: Duration = Duration::from_secs(4);
+/// The longest a flowing stream goes without a check. Each one takes the user's database lock,
+/// so a check per chunk would hold a 4K original below its own bitrate.
+const FLOW_CHECK: Duration = Duration::from_secs(1);
+
+/// Fences one long response across all of its chunks.
+pub(crate) struct StreamGuard<F: ?Sized> {
+    checked: Option<tokio::time::Instant>,
+    fence: Arc<F>,
+}
+
+impl<F: StreamFence + ?Sized> StreamGuard<F> {
+    pub(crate) fn new(fence: Arc<F>) -> Self {
+        Self {
+            checked: None,
+            fence,
+        }
+    }
+
+    pub(crate) async fn run<T, E>(
+        &mut self,
+        future: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, StatusCode> {
+        let checked = match self.checked.filter(|at| at.elapsed() < FLOW_CHECK) {
+            Some(at) => at,
+            None => {
+                let now = tokio::time::Instant::now();
+                check_fence(self.fence.as_ref()).await?;
+                *self.checked.insert(now)
+            }
+        };
+        let interval = tokio::time::interval_at(checked + STALL_CHECK, STALL_CHECK);
+        watched(self.fence.clone(), future, interval).await
+    }
+}
+
 pub(crate) async fn checked_local<T, E, F: StreamFence + ?Sized>(
     fence: Arc<F>,
     future: impl Future<Output = Result<T, E>>,
 ) -> Result<T, StatusCode> {
-    let period = Duration::from_secs(4);
-    let interval = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    let interval = tokio::time::interval_at(tokio::time::Instant::now() + STALL_CHECK, STALL_CHECK);
     checked_local_with_ticks(fence, future, interval).await
 }
 
@@ -722,10 +766,19 @@ async fn check_fence<F: StreamFence + ?Sized>(fence: &F) -> Result<(), StatusCod
 async fn checked_local_with_ticks<T, E, F: StreamFence + ?Sized>(
     fence: Arc<F>,
     future: impl Future<Output = Result<T, E>>,
+    ticks: impl FenceTicks,
+) -> Result<T, StatusCode> {
+    check_fence(fence.as_ref()).await?;
+    watched(fence, future, ticks).await
+}
+
+/// Repeats the check while the work stalls; the caller made the first one.
+async fn watched<T, E, F: StreamFence + ?Sized>(
+    fence: Arc<F>,
+    future: impl Future<Output = Result<T, E>>,
     mut ticks: impl FenceTicks,
 ) -> Result<T, StatusCode> {
     tokio::pin!(future);
-    check_fence(fence.as_ref()).await?;
     let mut checking = None;
     let mut completed = None;
     loop {
@@ -751,6 +804,70 @@ async fn checked_local_with_ticks<T, E, F: StreamFence + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct CountingFence {
+        checks: std::sync::atomic::AtomicUsize,
+        revoked: std::sync::atomic::AtomicBool,
+    }
+    impl StreamFence for CountingFence {
+        fn check(
+            &self,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), StatusCode>> + Send + '_>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.checks.fetch_add(1, SeqCst);
+            let result = if self.revoked.load(SeqCst) {
+                Err(StatusCode::NOT_FOUND)
+            } else {
+                Ok(())
+            };
+            Box::pin(std::future::ready(result))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flowing_stream_is_fenced_every_second_and_ends_after_revocation() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let fence = Arc::new(CountingFence::default());
+        let mut guard = StreamGuard::new(fence.clone());
+        for _ in 0..1000 {
+            guard
+                .run(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    Ok::<_, ()>(())
+                })
+                .await
+                .unwrap();
+        }
+        assert!((5..=6).contains(&fence.checks.load(SeqCst)));
+        fence.revoked.store(true, SeqCst);
+        let revoked = tokio::time::Instant::now();
+        let status = loop {
+            let chunk = async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                Ok::<_, ()>(())
+            };
+            if let Err(status) = guard.run(chunk).await {
+                break status;
+            }
+        };
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(revoked.elapsed() <= FLOW_CHECK + Duration::from_millis(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_stream_ends_within_four_seconds_of_its_last_check() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let fence = Arc::new(CountingFence::default());
+        let mut guard = StreamGuard::new(fence.clone());
+        guard.run(async { Ok::<_, ()>(()) }).await.unwrap();
+        let checked = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        fence.revoked.store(true, SeqCst);
+        let result = guard.run(std::future::pending::<Result<(), ()>>()).await;
+        assert_eq!(result, Err(StatusCode::NOT_FOUND));
+        assert!(checked.elapsed() <= STALL_CHECK + Duration::from_millis(5));
+    }
 
     #[test]
     fn media_failure_diagnostics_preserve_stage_and_never_format_private_errors() {
