@@ -82,7 +82,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
   async function close() {
     if (!clicked || closed) return;
     await reveal(page);
-    await button('Close player').click();
+    await button('Back to details').click();
     closed = true;
     await expect(page).toHaveURL(url => url.pathname === detailPath);
     await expect(page.locator('video')).toHaveCount(0);
@@ -268,7 +268,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
     expect(unsafe).toEqual([]);
     expect(errors).toEqual([]);
     await row('stop', 'Provider stop confirmation', 'not-observed', 'Normal UI Close and local media teardown observed; provider-side stop confirmation is not exposed in completed title UI.');
-    await row('stop-control', 'Dedicated Stop control', 'unavailable', 'This player exposes Close player and Back to details to end playback, not a dedicated Stop button.');
+    await row('stop-control', 'Dedicated Stop control', 'unavailable', 'This player exposes Back to details to end playback, not a dedicated Stop button.');
     await saveViewport(directory, selection, profile, states, blocked);
   } finally {
     // Close only this test's owned player, before Playwright tears down its context.

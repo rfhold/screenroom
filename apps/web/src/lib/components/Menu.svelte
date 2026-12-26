@@ -25,7 +25,7 @@
   });
   const destinations = $derived([
     { name: 'home', label: 'Home', href: '/', current: location.screen === 'home' },
-    { name: 'search', label: maintenance ? 'Search titles' : 'Search', href: searchHref, current: location.screen === 'search' },
+    { name: 'search', label: 'Search', href: searchHref, current: location.screen === 'search' },
     { name: 'libraries', label: 'Libraries', href: libraryHref({ id: 'all', title: '' }, location.sourceId), current: location.screen === 'browse' }
   ] as const);
   function openProfile() {
@@ -45,7 +45,7 @@
   <nav aria-label="Main menu">
     <div class="destinations" data-destinations>
       {#each destinations as destination}
-        <a href={destination.href} aria-current={destination.current ? 'page' : undefined}>
+        <a class="dot-focus" href={destination.href} aria-current={destination.current ? 'page' : undefined}>
           <Icon name={destination.name} size={24} /><span>{destination.label}</span>
         </a>
       {/each}
@@ -57,7 +57,7 @@
       {#if libraries.length > 1}
         <h2>My libraries</h2>
         {#each libraries.filter(library => library.id !== 'all') as library (library.id)}
-          <a href={libraryHref(library, location.sourceId)} aria-label={library.title}
+          <a class="dot-focus" href={libraryHref(library, location.sourceId)} aria-label={library.title}
             aria-current={location.screen === 'browse' && location.library.id === library.id ? 'page' : undefined}>
             {library.title}
           </a>
@@ -65,13 +65,13 @@
       {/if}
       {#if !maintenance}<button onclick={refresh}><Icon name="refresh" />Refresh</button>{/if}
     </div>
-    <a class="maintenance" href="/maintenance" aria-label="Maintenance" aria-current={maintenance ? 'page' : undefined} title="Maintenance">
+    <a class="maintenance dot-focus" href="/maintenance" aria-label="Maintenance" aria-current={maintenance ? 'page' : undefined} title="Maintenance">
       <Icon name="maintenance" /><span>Maintenance</span>
     </a>
   </nav>
 </aside>
 
-<JellyfinProfile open={!!profile} onChanged={refresh} {maintenance} onClose={() => history.back()} />
+<JellyfinProfile open={!!profile} onChanged={refresh} onClose={() => history.back()} />
 
 <style>
   aside {
@@ -86,7 +86,6 @@
     overflow-y: auto;
     scrollbar-width: thin;
     padding: 1.5rem .625rem 1rem;
-    background: var(--surface);
     border-right: 1px solid var(--border);
   }
   aside.expanded { width: 16.5rem; padding-inline: 1rem; }
@@ -105,21 +104,24 @@
     min-height: 44px;
     border: 0;
     padding: .625rem .25rem;
+    position: relative;
     color: var(--muted);
     background: transparent;
     line-height: 1.3;
     text-decoration: none;
     border-radius: .75rem;
-    font-size: .8125rem;
+    font-size: .875rem;
     font-weight: 500;
   }
   .destinations > *, .maintenance { flex-direction: column; text-align: center; }
   .maintenance { margin-top: auto; }
   .maintenance span { display: none; }
   nav a:hover, aside button:hover:enabled { background: var(--raised); color: var(--text); }
-  nav a[aria-current] { color: var(--accent); font-weight: 700; background: #ff795b15; }
+  nav a:focus-visible, aside button:focus-visible { background: linear-gradient(90deg, transparent, var(--raised) 90%), var(--dots), var(--raised); color: var(--text); }
+  nav a[aria-current] { color: var(--you); }
+  nav a[aria-current]::before { content: ''; position: absolute; left: 0; top: .625rem; bottom: .625rem; width: 3px; border-radius: 2px; background: var(--you); }
   #sidebar-content { border-top: 1px solid var(--border); padding-top: 1rem; }
-  #sidebar-content h2 { margin: .5rem .75rem; color: var(--muted); font-size: .8125rem; letter-spacing: 0; }
+  #sidebar-content h2 { margin: .5rem .75rem; color: var(--muted); font-size: .875rem; letter-spacing: 0; }
   #sidebar-content a { color: var(--text); }
   #sidebar-content button { width: 100%; margin-top: .75rem; }
   .expanded nav a, .expanded nav button {
@@ -163,7 +165,7 @@
       right: 0;
       min-height: var(--bar);
       padding: .375rem .5rem calc(.375rem + env(safe-area-inset-bottom));
-      background: var(--surface);
+      background: #000;
       border-top: 1px solid var(--border);
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: .25rem;
@@ -177,5 +179,6 @@
       text-align: center;
     }
     .destinations > :focus-visible { outline-offset: -2px; }
+    .destinations > [aria-current]::before { inset: 0 30% auto; width: auto; height: 3px; }
   }
 </style>

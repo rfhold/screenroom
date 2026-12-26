@@ -323,7 +323,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     await page.getByRole('dialog').waitFor();
     if (mode === 'hls') {
-      await page.getByRole('button', { name: 'Close player', exact: true }).click();
+      await page.getByRole('button', { name: 'Back to details', exact: true }).click();
       await page.waitForFunction(() => !document.querySelector('dialog'));
       assert.equal(await page.getByRole('button', { name: 'Play', exact: true }).evaluate(button => button === document.activeElement), true);
       assert.equal(await page.evaluate(() => document.body.style.overflow), 'auto');

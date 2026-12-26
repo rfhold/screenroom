@@ -9,22 +9,23 @@
 <nav aria-label="Breadcrumb">
   <button class="icon-button" aria-label="Back" title="Back" data-entry={location.title?.kind === 'Collection' ? '' : undefined} onclick={onBack}><Icon name="back" /></button>
   <ol>
-    <li><a href={libraryHref({ id: 'all', title: '' }, location.sourceId)}>Libraries</a></li>
+    <li><a class="dot-focus" href={libraryHref({ id: 'all', title: '' }, location.sourceId)}>Libraries</a></li>
     {#if location.library.id !== 'all' && !location.notFound && (location.path.length || location.title)}
-      <li><a href={libraryHref(location.library, location.sourceId)}>{location.library.title}</a></li>
+      <li><a class="dot-focus" href={libraryHref(location.library, location.sourceId)}>{location.library.title}</a></li>
     {/if}
     {#each ancestors as item, index}
-      <li><a href={href(browse, { path: location.path.slice(0, index + 1) })}>{item.title}</a></li>
+      <li><a class="dot-focus" href={href(browse, { path: location.path.slice(0, index + 1) })}>{item.title}</a></li>
     {/each}
   </ol>
 </nav>
 
 <style>
-  nav { display: flex; align-items: start; gap: 1rem; margin-bottom: 1.5rem; }
+  nav { display: flex; align-items: start; gap: .5rem; margin: -.5rem 0 .75rem -.75rem; }
   ol { display: flex; flex-wrap: wrap; column-gap: .75rem; padding: 0; margin: 0; list-style: none; font-size: .9375rem; }
   li { display: flex; align-items: center; gap: .75rem; min-width: 0; }
   li + li::before { content: ''; width: 5px; height: 5px; border-top: 1px solid var(--muted); border-right: 1px solid var(--muted); transform: rotate(45deg); align-self: center; flex: none; margin-right: 2px; }
   a { color: var(--muted); text-decoration: none; display: flex; align-items: center; min-height: 44px; }
+  a { padding-inline: .5rem; margin-inline: -.5rem; border-radius: .5rem; }
   a:hover { color: var(--text); text-decoration: underline; }
   @media (max-width: 44rem) {
     nav { margin-bottom: 1rem; }

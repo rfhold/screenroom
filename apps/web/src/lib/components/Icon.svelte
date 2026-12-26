@@ -1,5 +1,5 @@
 <script module lang="ts">
-  const paths = {
+  export const paths = {
     home: 'M3 10 12 2.75 21 10v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z',
     search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
     libraries: 'M4 4v16M9 4v16M14 5l3.5-1 4 15-3.5 1Z',
@@ -25,7 +25,7 @@
   let { name, size = 22 }: { name: keyof typeof paths; size?: number } = $props();
 </script>
 
-<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={name === 'play' ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={name === 'play' ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
   <path d={paths[name]} />
 </svg>
 

@@ -58,5 +58,5 @@
   dialog[open] { display: flex; flex-direction: column; }
   .viewport { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: #000; }
   dialog::backdrop { background: #000; }
-  p { position: absolute; z-index: 4; top: 80px; margin: 0 20px; padding: 12px; border-radius: 8px; background: #171717; color: var(--muted, #a0a0a0); font-size: 13px; }
+  p { position: absolute; z-index: 4; top: 80px; margin: 0 20px; padding: 12px; border-radius: 8px; background: var(--surface, #09090b); border: 1px solid var(--border, #1c1d20); color: var(--soft, #c4c7cd); font-size: .9375rem; }
 </style>

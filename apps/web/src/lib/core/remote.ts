@@ -12,13 +12,16 @@ export function remoteKey(event: KeyboardEvent) {
   return key;
 }
 
+const smooth = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+
 export function focusControl(element: HTMLElement) {
   element.focus({ preventScroll: true });
-  element.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  element.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: smooth() });
 }
 
 function visible(element: HTMLElement) {
-  return !element.closest('[inert], [hidden]') && element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
+  // Links in closed details still have a box but cannot take focus.
+  return !element.closest('[inert], [hidden], details:not([open]) > :not(summary)') && element.getClientRects().length && getComputedStyle(element).visibility === 'visible';
 }
 
 export function returnToContent(root: HTMLElement) {
@@ -39,7 +42,10 @@ function neighbor(from: HTMLElement, candidates: HTMLElement[], key: string) {
   for (const candidate of candidates) {
     if (candidate === from || !visible(candidate)) continue;
     const rect = candidate.getBoundingClientRect();
-    const distance = key === 'ArrowUp' ? start.top - rect.bottom
+    // A button at the end of a field, such as Clear search, is the next step right of it.
+    const inside = key === 'ArrowRight' && rect.left > start.left && rect.right <= start.right
+      || key === 'ArrowLeft' && start.left > rect.left && start.right <= rect.right;
+    const distance = horizontal && inside ? 0 : key === 'ArrowUp' ? start.top - rect.bottom
       : key === 'ArrowDown' ? rect.top - start.bottom
       : key === 'ArrowLeft' ? start.left - rect.right : rect.left - start.right;
     if (distance < -1) continue;
@@ -52,6 +58,23 @@ function neighbor(from: HTMLElement, candidates: HTMLElement[], key: string) {
     if (cost < score) { best = candidate; score = cost; }
   }
   return best;
+}
+
+// Read a region that is larger than its frame or the window before leaving it.
+function scrollRegion(region: HTMLElement, key: string, horizontal: boolean) {
+  const direction = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1;
+  const behavior = smooth();
+  const [offset, frame, size] = horizontal
+    ? [region.scrollLeft, region.clientWidth, region.scrollWidth] : [region.scrollTop, region.clientHeight, region.scrollHeight];
+  if (direction < 0 ? offset > 1 : offset + frame < size - 1) {
+    const step = direction * frame * .6;
+    region.scrollBy({ [horizontal ? 'left' : 'top']: step, behavior });
+    return true;
+  }
+  const rect = region.getBoundingClientRect();
+  if (horizontal || rect.height <= innerHeight * .8 || (direction < 0 ? rect.top >= 0 : rect.bottom <= innerHeight)) return false;
+  scrollBy({ top: direction * innerHeight * .6, behavior });
+  return true;
 }
 
 export function moveFocus(key: string, root: HTMLElement) {
@@ -67,10 +90,7 @@ export function moveFocus(key: string, root: HTMLElement) {
     (horizontal && !['checkbox', 'radio', 'search'].includes(active.type)) ||
     (!horizontal && ['date', 'number', 'time'].includes(active.type))
   )) return false;
-  if (!horizontal && active instanceof HTMLElement && active.matches('[role="region"][tabindex="0"]')) {
-    const scrollable = key === 'ArrowUp' ? active.scrollTop > 0 : active.scrollTop + active.clientHeight < active.scrollHeight - 1;
-    if (scrollable) return false;
-  }
+  if (active instanceof HTMLElement && active.matches('[role="region"][tabindex="0"]') && scrollRegion(active, key, horizontal)) return true;
   const candidates = Array.from(root.querySelectorAll<HTMLElement>(controls));
   if (!(active instanceof HTMLElement) || !active.matches(controls) || !root.contains(active)) {
     const first = candidates.find(el => el.matches('[data-entry], .card') && visible(el))

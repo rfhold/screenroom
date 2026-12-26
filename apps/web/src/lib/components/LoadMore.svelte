@@ -31,4 +31,4 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if more || pending}<button aria-disabled={loading} onclick={request}>{loading ? 'Loading…' : error ? 'Retry' : 'Load more'}</button>{/if}
 </div>
-<style>.pagination { margin: 24px 0; }</style>
+<style>.pagination { margin: 1.5rem 0; }</style>

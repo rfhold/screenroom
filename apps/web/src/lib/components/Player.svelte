@@ -8,6 +8,8 @@
   import { focusControl, moveFocus, remoteKey, selectControl } from '../core/remote';
   import { observeFirstFrame } from '../core/telemetry';
   import PlayerIcon from './PlayerIcon.svelte';
+  import Activity from './Activity.svelte';
+  import DotIcon from './DotIcon.svelte';
   import type { SourceLibraryScope, PlaybackTransport, PlaybackSession } from '../../../../../target/client-core/wasm/screenroom_client_core';
   let { itemId, title, context, onClose, beginning = false, fullscreen = false, fullscreenSupported = false, onFullscreen }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean; fullscreen?: boolean; fullscreenSupported?: boolean; onFullscreen?: () => void } = $props();
   let video: HTMLVideoElement;
@@ -135,6 +137,7 @@
   const offset = $derived(session?.transport ? seconds(session.transport.timeline_offset_ms) : 0);
   const duration = $derived(session?.transport?.duration_ms ? seconds(session.transport.duration_ms) : mediaDuration + offset);
   const logicalTime = $derived(Math.min(duration || Infinity, Math.max(0, currentTime + offset)));
+  const played = $derived(duration > offset ? (logicalTime - offset) / (duration - offset) * 100 : 0);
   const disabled = $derived(!ready || busy || blocked || !session?.transport);
   const unavailable = $derived(!busy && (!session?.transport || blocked));
   function syncMedia() {
@@ -288,7 +291,6 @@
   <header class:hidden={!controlsVisible} inert={!controlsVisible}>
     <button class="icon" data-player-back onclick={() => { dismissMenu(); onClose(); }} aria-label="Back to details" title="Back to details"><PlayerIcon name="back" /></button>
     <h1 title={title}>{title}</h1>
-    <button class="icon" onclick={() => { dismissMenu(); onClose(); }} aria-label="Close player" title="Close player"><PlayerIcon name="close" /></button>
   </header>
   <div class="stage">
   <video bind:this={video} crossorigin="anonymous" preload="metadata" playsinline aria-label={`${title} video`}
@@ -305,6 +307,7 @@
   {#if !ready || unavailable}
     <div class="state" role="status">
       <div class="state-content">
+        {#if unavailable}<DotIcon name="warning" size={96} tone="#ff7a69" />{:else}<Activity />{/if}
         <h2>{unavailable ? session ? 'Playback stopped' : 'Unable to start playback' : 'Preparing playback'}</h2>
         {#if unavailable}
           <p>{status}</p>
@@ -320,7 +323,7 @@
   <div class="controls" class:hidden={!controlsVisible} inert={!controlsVisible} aria-label="Playback controls">
     {#if autoplayBlocked}<p class="hint" role="status">Press Play to begin.</p>{/if}
     <div class="timeline">
-      <input bind:this={timeline} aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={() => { scrubbing = true; }} oninput={event => seek(Number(event.currentTarget.value))} />
+      <span class="slider position"><span class="level"><span style:width={`${played}%`}></span></span><input bind:this={timeline} aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={() => { scrubbing = true; }} oninput={event => seek(Number(event.currentTarget.value))} /></span>
       <span class="time" aria-label="Playback time">{formatTime(logicalTime)} <span>/ {formatTime(duration)}</span></span>
     </div>
     <div class="toolbar">
@@ -328,7 +331,7 @@
       <button class="icon" disabled={disabled} onclick={() => seek(logicalTime - 30)} aria-label="Back 30 seconds" title="Back 30 seconds"><PlayerIcon name="rewind" /></button>
       <button class="icon" disabled={disabled} onclick={() => seek(logicalTime + 30)} aria-label="Forward 30 seconds" title="Forward 30 seconds"><PlayerIcon name="forward" /></button>
       <button bind:this={muteButton} class="icon" disabled={disabled} onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'} title={muted || volume === 0 ? 'Unmute' : 'Mute'}><PlayerIcon name={muted || volume === 0 ? 'muted' : 'volume'} /></button>
-      <input bind:this={volumeSlider} data-vertical class="volume" aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} />
+      <span class="slider volume"><span class="level warm"><span style:width={`${muted ? 0 : volume * 100}%`}></span></span><input bind:this={volumeSlider} data-vertical aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} /></span>
       <div class="spacer"></div>
       <button bind:this={settingsButton} class="icon" aria-label="Playback settings" title="Playback settings" aria-expanded={detailsOpen} aria-controls="player-settings" onclick={toggleSettings}><PlayerIcon name="settings" /></button>
       <button class="icon" disabled={!fullscreenSupported} aria-label={!fullscreenSupported ? 'Fullscreen unavailable' : fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreenSupported ? fullscreen ? 'Exit fullscreen' : 'Fullscreen' : 'Fullscreen unavailable'} onclick={() => { dismissMenu(); onFullscreen?.(); }}><PlayerIcon name={fullscreen ? 'shrink' : 'fullscreen'} /></button>
@@ -337,7 +340,7 @@
   <div bind:this={settingsPanel} class="settings" id="player-settings" role="region" tabindex="-1" aria-label="Playback settings">
   <h2>Playback settings</h2>
   <label class="compact-volume">Volume
-    <input aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} />
+    <span class="slider"><span class="level warm"><span style:width={`${muted ? 0 : volume * 100}%`}></span></span><input aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} /></span>
   </label>
   {#if session?.tracks.some(t => t.kind === 'audio')}
     <label>Audio<select aria-label="Audio" disabled={busy || blocked} value={session.tracks.find(t => t.kind === 'audio' && t.selected)?.id ?? ''} onchange={e => track('audio', e.currentTarget.value)}>
@@ -362,44 +365,41 @@
 
 <style>
   section { position: relative; flex: 1; min-height: 0; min-width: 0; background: #000; color: #fff; overflow: hidden; }
-  header { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: max(16px, env(safe-area-inset-top)) 24px 32px; background: linear-gradient(#000d, #0009 55%, transparent); }
+  header { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: max(16px, env(safe-area-inset-top)) var(--gutter, 24px) 32px; background: linear-gradient(#000d, #0009 55%, transparent); }
   h1 { flex: 1; min-width: 0; margin: 0; font-size: clamp(1rem, 1.4vw, 1.375rem); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.015em; }
   header, .controls { transition: opacity .2s ease, visibility .2s; }
   .hidden { opacity: 0; visibility: hidden; pointer-events: none; }
   .stage, video { position: absolute; inset: 0; width: 100%; height: 100%; }
   video { display: block; object-fit: contain; background: #000; }
   .state { position: absolute; inset: 80px 20px 140px; display: grid; place-items: center; text-align: center; overflow: auto; }
-  .state-content { max-width: 420px; margin: auto; }
-  h2 { margin: 12px 0; font-size: 20px; font-weight: 500; }
-  p { color: var(--muted, #a0a0a0); font-size: 14px; line-height: 1.6; }
+  .state-content { display: grid; justify-items: center; max-width: 420px; margin: auto; }
+  h2 { margin: 12px 0; font-size: 1.25rem; font-weight: 500; }
+  p { color: var(--muted, #a0a0a0); font-size: .9375rem; line-height: 1.6; }
   .state-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
-  .controls { position: absolute; z-index: 2; bottom: 0; left: 0; right: 0; padding: 40px 24px max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, #000b 36%, #000e); }
+  .controls { position: absolute; z-index: 2; bottom: 0; left: 0; right: 0; padding: 40px var(--gutter, 24px) max(16px, env(safe-area-inset-bottom)); background: linear-gradient(transparent, #000b 36%, #000e); }
   .timeline { display: flex; gap: 16px; align-items: center; }
-  .timeline input { flex: 1; min-width: 0; }
-  input[type=range] { accent-color: var(--accent); height: 44px; margin: 0; cursor: pointer; }
-  .time { font-size: .9375rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .position { flex: 1; }
+  .slider .level { --pitch: 6px; }
+  .time { font-size: 1rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .time span { color: var(--muted, #a0a0a0); }
   .toolbar { display: flex; align-items: center; gap: 8px; }
   .spacer { flex: 1; }
-  .volume { width: 90px; }
+  .volume { width: 96px; }
   .compact-volume { display: none; }
-  button, select { min-height: 44px; color: inherit; font: inherit; background: var(--surface, #171717); border: 1px solid var(--border, #ffffff1c); border-radius: 8px; padding: 8px 12px; }
-  button, summary { cursor: pointer; }
-  button:hover { background: #ffffff0c; }
-  button:disabled, input:disabled { opacity: .4; cursor: default; }
-  .icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 0; background: transparent; border-color: transparent; border-radius: 50%; }
-  .icon.play, .icon[aria-expanded="true"] { background: var(--cream); color: var(--background); }
-  .icon.play:hover:enabled, .icon[aria-expanded="true"]:hover { background: white; }
-  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 6px #0009; }
-  .settings { position: absolute; right: 24px; bottom: calc(100% - 24px); width: 360px; max-width: calc(100% - 48px); max-height: max(44px, calc(100dvh - 220px)); overflow: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 8px 32px #0008; }
+  button, select { min-height: 44px; }
+  .icon { display: grid; place-items: center; width: 48px; height: 48px; flex: none; padding: 0; background: transparent; border-color: transparent; border-radius: .625rem; }
+  .icon:hover:enabled { background: #ffffff1a; }
+  .icon.play, .icon[aria-expanded="true"] { color: var(--you); border-color: rgb(250 245 235 / .5); }
+  .icon:focus-visible { background: var(--dots), #111114; }
+  .settings { position: absolute; right: var(--gutter, 24px); bottom: calc(100% - 24px); width: 360px; max-width: calc(100% - 48px); max-height: max(44px, calc(100dvh - 220px)); overflow: auto; overscroll-behavior: contain; box-sizing: border-box; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 8px 32px #0008; }
   .settings h2 { margin: 0 0 20px; font-size: 1.125rem; font-weight: 600; }
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 16px; font-size: 1rem; }
   select { width: 100%; min-width: 0; text-overflow: ellipsis; }
   .settings p { overflow-wrap: anywhere; }
-  summary { min-height: 44px; padding-block: .625rem; color: var(--muted); font-size: .9375rem; }
-  details button { width: 100%; margin-top: 8px; font-size: 13px; }
-  .hint { margin: 0; font-size: 13px; }
-  @media (max-width: 600px) { header { padding-inline: 12px; gap: 8px; } .controls { padding-inline: 12px; } .timeline { gap: 8px; } .toolbar { gap: 0; } .volume { width: 64px; } .settings { right: 12px; max-width: calc(100% - 24px); } h2 { font-size: 18px; } }
+  summary { min-height: 44px; padding: .625rem; margin-inline: -.625rem; border-radius: .625rem; color: var(--muted); font-size: .9375rem; }
+  details button { width: 100%; margin-top: 8px; }
+  .hint { margin: 0; font-size: .9375rem; }
+  @media (max-width: 600px) { header { padding-inline: 12px; gap: 8px; } .controls { padding-inline: 12px; } .timeline { gap: 8px; } .toolbar { gap: 0; } .icon { width: 44px; height: 44px; } .volume { width: 60px; } .settings { right: 12px; max-width: calc(100% - 24px); } h2 { font-size: 18px; } }
   @media (max-width: 360px) { .volume { display: none; } .compact-volume { display: grid; } .time { font-size: 11px; } }
   @media (max-height: 420px) { header { padding-top: 4px; padding-bottom: 8px; } .controls { padding-top: 8px; padding-bottom: 4px; } .settings { bottom: 100%; max-height: calc(100dvh - 148px); padding: 12px; } .state { inset: 56px 16px 104px; } .state-content h2 { margin: 4px; font-size: 16px; } .state-content p { margin: 4px; } .state-actions { margin-top: 8px; } }
   @media (prefers-reduced-motion: reduce) { header, .controls { transition: none; } }

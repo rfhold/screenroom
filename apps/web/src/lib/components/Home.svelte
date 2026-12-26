@@ -6,7 +6,6 @@
   import { rememberView, restoreView, returning, viewReady, clearViews, savePages, savedPages } from '../core/view-history';
   import { registerPlayback } from '../core/playback-lifecycle';
   import { focusControl, moveFocus, remoteKey, returnToContent, selectControl } from '../core/remote';
-  import { coverColor } from '../core/cover';
   import { numberedChildren } from '../core/card-labels';
   import Maintenance from './Maintenance.svelte';
   import type { Item, Library } from '../core/models';
@@ -25,6 +24,8 @@
   import Breadcrumbs from './Breadcrumbs.svelte';
   import Shelf from './Shelf.svelte';
   import Icon from './Icon.svelte';
+  import DotIcon from './DotIcon.svelte';
+  import Waiting from './Waiting.svelte';
   import { progressError } from '../core/jellyfin.mjs';
   let location = $state<Location>(readLocation(page.url));
   let expanded = $state(false);
@@ -55,6 +56,8 @@
   let keyboard = false;
   let beginning = $state(false);
   const current = $derived(location.path.at(-1));
+  const loadingShape = $derived(page.url.pathname === '/' ? 'shelves' : /^\/(titles|play)\//.test(page.url.pathname) ? 'detail'
+    : page.url.pathname === '/libraries' ? 'rows' : 'grid');
   const routeURL = $derived(page.url.origin + page.url.pathname + page.url.search);
   const loadFailure = $derived(page.url.pathname === '/' ? 'Unable to load Screenroom'
     : page.url.pathname === '/search' ? 'Unable to open Search'
@@ -79,6 +82,9 @@
         if (matchMedia('(max-width: 44rem)').matches) expanded = false;
         status = '';
         ready = false; location = readLocation(navigation.to.url);
+        const from = page.url.href;
+        // Without this a navigation that is dropped would leave the page loading for good.
+        void navigation.complete.catch(() => { if (!ready && page.url.href === from) version++; });
       }
     }
   });
@@ -307,9 +313,9 @@
      {#if status}<p role="status" class="status">{status}</p>{/if}
      {#if $settingsWarning}<p role="status" class="settings-warning">{$settingsWarning}</p>{/if}
      {#if location.screen === 'maintenance'}<Maintenance />
-     {:else if error}<section role="alert" class="notice"><Icon name="warning" size={36}/><h1>{loadFailure}</h1><p>{error}</p><button class="primary" onclick={() => { ready = false; version++; }}><Icon name="refresh" />Retry</button></section>
-     {:else if !ready}<p role="status" class="loading">Loading Screenroom…</p>
-      {:else if location.notFound}<section class="notice"><h1>Not found</h1><p>{page.url.pathname.startsWith('/libraries/') ? 'This library is unavailable.' : 'This title is unavailable in the current library.'}</p><a class="button primary" data-entry href="/libraries">Browse libraries</a></section>
+     {:else if error}<section role="alert" class="notice"><DotIcon name="warning" tone="#ff7a69" /><h1>{loadFailure}</h1><p>{error}</p><button class="primary" onclick={() => { ready = false; version++; }}><Icon name="refresh" />Retry</button></section>
+     {:else if !ready}<Waiting shape={loadingShape} label="Loading Screenroom…" />
+      {:else if location.notFound}<section class="notice"><DotIcon name="search" tone="#9599a2" /><h1>Not found</h1><p>{page.url.pathname.startsWith('/libraries/') ? 'This library is unavailable.' : 'This title is unavailable in the current library.'}</p><a class="button primary" data-entry href="/libraries">Browse libraries</a></section>
      {:else if location.screen === 'play' && location.title}
        {#if playing}
          <PlaybackScreen itemId={location.title.id} title={location.title.title} context={scope(location.library.id, location.sourceId)} {beginning} onClose={closePlayer} />
@@ -326,13 +332,12 @@
          <Detail item={current} />
          {#if items.length}<h2>{current.kind === 'Series' ? 'Seasons' : 'Episodes'}</h2>{/if}
        {:else}
-         <div class="page-header"><h1>{location.screen === 'home' ? 'Home' : location.library.id === 'all' ? 'Libraries' : location.library.title}</h1>
-           {#if location.screen === 'home' && libraries.length > 1}<a class="button browse" href={libraryHref(location.library, location.sourceId)}>Browse libraries<Icon name="right" size={18} /></a>{/if}
+         <div class="page-header" class:sr-only={location.screen === 'home'}><h1>{location.screen === 'home' ? 'Home' : location.library.id === 'all' ? 'Libraries' : location.library.title}</h1>
          </div>
        {/if}
       {#if location.screen === 'home'}
           {#if libraries.length <= 1 && !homeRows.some(row => row.items.length || row.readError)}
-           <section class="notice"><Icon name="libraries" size={36}/><h2>Your library starts here</h2><p>No libraries are available. Add your Jellyfin server to get started.</p><a class="button primary" data-entry href="/maintenance">Add server</a></section>
+           <section class="notice"><DotIcon name="libraries" /><h2>Your library starts here</h2><p>No libraries are available. Add your Jellyfin server to get started.</p><a class="button primary" data-entry href="/maintenance">Add server</a></section>
          {:else if !homeRows.some(row => row.items.length || row.readError)}
            <p>No titles to show on Home. Browse your libraries to find a title.</p>
          {/if}
@@ -346,7 +351,7 @@
          {:else}
            <ul class="library-list">
              {#each libraries.filter(library => library.id !== 'all') as library}
-               <li><a data-entry href={libraryHref(library, location.sourceId)} style:--tone={coverColor(library.id)}>{library.title}<Icon name="right" size={20}/></a></li>
+               <li><a class="dot-focus" data-entry href={libraryHref(library, location.sourceId)}>{library.title}<Icon name="right" size={20}/></a></li>
              {/each}
            </ul>
          {/if}
@@ -361,16 +366,17 @@
 
 <style>
   .shell { display: flex; min-height: 100svh; }
-  main { flex: 1; min-width: 0; padding: 2rem var(--gutter) calc(3rem + var(--bar)); }
-  .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; min-height: 44px; margin-bottom: 1.75rem; }
-  .browse { font-size: .875rem; }
-  .rows { display: grid; gap: 2.25rem; }
-  .notice, .loading { text-align: center; max-width: 32rem; margin: 12vh auto 0; color: var(--muted); }
+  main { flex: 1; min-width: 0; padding: 1.5rem var(--gutter) calc(3rem + var(--bar)); }
+  .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; min-height: 44px; margin-bottom: 1.25rem; }
+  .page-header.sr-only { position: absolute; min-height: 0; margin: 0; }
+  .rows { display: grid; gap: 1.5rem; }
+  .notice { display: grid; justify-items: center; text-align: center; max-width: 32rem; margin: 12vh auto 0; color: var(--muted); }
   .notice :is(h1, h2) { color: var(--text); margin-top: 1rem; }
   .notice p { margin: .75rem 0 1.5rem; }
-  .library-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); margin: 0; padding: 0; gap: var(--gap); list-style: none; }
-  .library-list a { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 100%; min-height: 7rem; padding: 1.5rem; color: var(--text); font-weight: 600; font-size: 1.125rem; text-decoration: none; background: var(--raised); background: linear-gradient(120deg, color-mix(in srgb, var(--tone) 30%, var(--raised)), var(--surface)); border-radius: .875rem; }
-  .library-list a:hover { filter: brightness(1.15); }
+  .library-list { max-width: 60rem; margin: 0; padding: 0; list-style: none; }
+  .library-list a { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.75rem; padding: .75rem 1.25rem; color: var(--soft); font-size: 1.125rem; text-decoration: none; border-radius: .625rem; }
+  .library-list a:hover { background: var(--raised); color: var(--text); }
+  .library-list li + li { border-top: 1px solid var(--border); }
   .episodes { grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); }
   .status, .settings-warning { color: var(--muted); font-size: .9375rem; margin: 0 0 1.25rem; }
   .skip-link { position: fixed; top: 8px; left: 16px; padding: 10px; background: var(--surface); color: var(--text); transform: translateY(-200%); z-index: 4; }
@@ -379,8 +385,6 @@
     .shell { flex-direction: column; }
     main { padding-top: 1rem; }
     .page-header { margin-bottom: 1rem; }
-    .browse { padding-inline: .625rem; }
     .rows { gap: 1.75rem; }
-    .library-list a { min-height: 5rem; padding: 1rem; }
   }
 </style>

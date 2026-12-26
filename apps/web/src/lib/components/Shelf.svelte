@@ -57,7 +57,7 @@
 <style>
   section { min-width: 0; container-type: inline-size; }
   header, .steps, .row-error { display: flex; align-items: center; }
-  header { gap: .75rem; justify-content: space-between; min-height: 44px; margin-bottom: .875rem; }
+  header { gap: .75rem; justify-content: space-between; min-height: 44px; margin-bottom: .5rem; }
   h2 { margin: 0; }
   .steps { gap: .5rem; }
   .steps button[aria-disabled='true'] { opacity: .45; cursor: default; }
@@ -66,17 +66,15 @@
   .poster-row {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: clamp(8.75rem, 35cqw, 11rem);
+    grid-auto-columns: var(--card);
     gap: var(--gap);
     overflow-x: auto;
     padding: .5rem var(--gutter);
     margin: -.5rem calc(-1 * var(--gutter));
     scroll-padding-inline: var(--gutter);
-    scroll-snap-type: x proximity;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
-  .poster-row :global(.card) { scroll-snap-align: start; }
   .wide { grid-auto-columns: min(22rem, 85cqw); }
   @media (pointer: coarse) {
     .steps { display: none; }

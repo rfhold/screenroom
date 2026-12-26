@@ -14,6 +14,7 @@
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
   import { IncrementalPages } from '../core/pagination';
   import LoadMore from './LoadMore.svelte';
+  import Waiting from './Waiting.svelte';
   import { OwnedReads } from '../core/owned-reads';
 
   let { location: route, libraries, capabilities, operation, refreshVersion = 0, onReadComplete, onRetry }: { location: Location; libraries: Library[]; capabilities: SearchCapabilities; operation: MetadataOperation; refreshVersion?: number; onReadComplete: (error?: string) => void; onRetry: () => void } = $props();
@@ -205,11 +206,10 @@
             </select>
           </label>
         {/if}
-        <label>Catalog
+        {#if capabilities.sources.length > 1}<label>Catalog
           <select id="catalog-source" value={location.source} onchange={(event) => navigate({ source: event.currentTarget.value as Source })}>{#each capabilities?.sources ?? [] as source}<option value={source}>{sourceLabels[source] ?? source}</option>{/each}</select>
-        </label>
+        </label>{/if}
       </div>
-      <p class="muted">Some titles in the catalog may be unavailable to play.</p>
       <section aria-label="Media types; keep at least one selected">
         <h2>Media types</h2>
         <div class="controls">
@@ -237,22 +237,23 @@
   {:else if results.length === 0 && !more}{location.library.id === 'all' ? 'No matches.' : `No matches in ${location.library.title}.`} Try another search.
   {:else if results.length > 0}{results.length} loaded in {location.library.title}{/if}
 </div>
-{#if !searching && !error && location.query.trim() && searchStatus}<p role="status">{searchStatus}</p>{/if}
+{#if !searching && !error && location.query.trim() && searchStatus}<p role="status" class="muted">{searchStatus}</p>{/if}
+{#if searching && !error}<Waiting shape="grid" label="" />{/if}
 {#if resultsVisible}
   <div class="grid" aria-label="Search results">{#each results as item (item.id)}<PosterCard {item} href={itemHref(location, item)} />{/each}</div>
   <LoadMore {more} loading={loadingMore} error={pageError} load={loadMore} />
 {/if}
 
 <style>
-  .search-toolbar { margin-top: 1.75rem; max-width: 54rem; }
+  .search-toolbar { margin-top: 1rem; max-width: 54rem; }
   .query { display: flex; gap: .75rem; }
   .field { display: flex; align-items: center; position: relative; flex: 1; min-width: 0; color: var(--muted); }
   .field :global(> svg) { position: absolute; left: .875rem; pointer-events: none; }
   .field input[type='search'] { width: 100%; min-height: 52px; color: var(--text); padding: .75rem 3rem; font-size: 1.125rem; }
   .field input::-webkit-search-cancel-button { display: none; }
   .field .icon-button { position: absolute; right: .25rem; background: transparent; }
-  .settings[aria-expanded='true'] { background: var(--cream); color: var(--background); }
-  .result-status { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); margin: 1.25rem 0; font-size: .9375rem; }
+  .settings[aria-expanded='true'] { border-color: var(--you); }
+  .result-status { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); margin: 1rem 0; font-size: .9375rem; }
   .settings-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: 1.25rem; margin-top: 1rem; }
   .source-control { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--gap); }
   .source-control label { font-weight: 600; min-width: 0; }

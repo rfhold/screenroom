@@ -26,7 +26,7 @@ export const getItem = async (id, context) => { window.calls.push(['get', id, co
 const api = {
  list_libraries: async () => ({ libraries: [{ id: 'opaque-library', title: 'My library' }], next_page_token: '' }),
  get_search_capabilities: async () => ({ sources: ['all'], types: ['Movie', 'Series', 'Episode'], methods: ['text', 'fuzzy', 'semantic'], maximum_query_length: 160 }),
- get_home: async () => [{ title: 'Recent', items: catalog.slice(0, 3) }],
+ get_home: async () => [...window.watching ? [{ id: 'continue-watching', title: 'Continue watching', items: catalog.slice(0, 14).map(x => ({ ...x, id: x.id + '-watching', progress: 40 })) }] : [], { title: 'Recent', items: catalog.slice(0, 3) }],
  list_library_items: async (_context, page) => ({ items: catalog.slice(page.token ? 12 : 0, page.token ? 24 : 12), next_page_token: page.token ? '' : 'next' }),
  list_children: async id => ({ items: catalog.filter(x => x.parent === id), next_page_token: '' }),
  search: async request => { window.calls.push(['search', request]); return { items: catalog.slice(request.page.token ? 12 : 0, request.page.token ? 24 : 12), next_page_token: request.page.token ? '' : 'next', effective_methods: { text: true } }; },
@@ -37,7 +37,7 @@ export const client = async () => api;
 export const newClient = async () => api;
 `;
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) test(`native Kit routes, history snapshots and ephemeral playback ${viewport.width}`, { timeout: 90_000 }, async t => {
+async function serve(t) {
   const keys = ['SCREENROOM_WEB_OPERATOR_TARGET', 'SCREENROOM_WEB_OPERATOR_ORIGIN'];
   const environment = keys.map(key => [key, process.env[key]]);
   for (const key of keys) delete process.env[key];
@@ -51,7 +51,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
   await server.listen();
   t.after(() => server.close());
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  return `http://127.0.0.1:${server.httpServer.address().port}`;
+}
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) test(`native Kit routes, history snapshots and ephemeral playback ${viewport.width}`, { timeout: 90_000 }, async t => {
+  const origin = await serve(t);
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport });
@@ -75,6 +79,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   assert.deepEqual(await page.evaluate(() => window.calls.find(x => x[0] === 'create')[1].scope), { source_id: 'source', library_id: 'opaque-library' });
   await page.locator('dialog').evaluate(dialog => { const a = document.createElement('a'); a.href = location.href; a.textContent = 'Current route'; dialog.append(a); });
   await page.getByRole('link', { name: 'Current route' }).click();
+  // Back would otherwise race the router, which still handles this click.
+  await page.waitForTimeout(500);
   assert.equal(await page.getByRole('dialog').count(), 1);
   assert.equal(await page.evaluate(() => window.calls.filter(x => x[0] === 'create').length), 1);
   await page.evaluate(() => { window.slowRead = true; });
@@ -128,6 +134,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   await page.evaluate(async () => { const { revokePlayback } = await import('/src/lib/core/playback-lifecycle.ts'); revokePlayback(); });
   await last.click();
   await page.getByRole('heading', { name: 'Movie-23', exact: true }).waitFor();
+  await page.waitForTimeout(500);
   await page.goBack();
   await page.waitForFunction(count => window.calls.filter(x => x[0] === 'search').length > count, searches);
   await page.getByRole('link', { name: 'Maintenance', exact: true }).click();
@@ -135,4 +142,73 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   await page.reload();
   await page.getByText('Maintenance is unavailable on this connection.').waitFor();
   assert.deepEqual(errors, []);
+});
+
+for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 }]) test(`arrow keys reach every control and never lose focus ${viewport.width}`, { timeout: 120_000 }, async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport, reducedMotion: 'reduce' });
+  await page.addInitScript(() => { window.calls = []; window.watching = true; });
+  await page.addInitScript(() => {
+    const controls = 'a[href], button:enabled, input:enabled, select:enabled, summary, [tabindex="0"]';
+    window.controls = () => [...document.querySelectorAll(controls)].filter(e => e.checkVisibility() && !e.closest('[data-scroll-buttons], .skip-link, details:not([open]) > :not(summary)'));
+    window.focused = () => {
+      const active = document.activeElement, box = active.getBoundingClientRect();
+      const ring = [active, active.querySelector('.art')].some(e => e && getComputedStyle(e).outlineStyle !== 'none');
+      return { index: window.controls().indexOf(active), shown: ring && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth };
+    };
+  });
+  const walk = async (name, start) => {
+    await page.locator(start).first().waitFor();
+    await page.keyboard.press('ArrowRight');
+    const queue = [(await page.evaluate(() => window.focused())).index], edges = new Map();
+    while (queue.length) {
+      const from = queue.shift();
+      if (edges.has(from)) continue;
+      edges.set(from, []);
+      for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']) {
+        await page.evaluate(index => { const e = window.controls()[index]; e.focus(); if (e.type === 'search') e.setSelectionRange(99, 99); e.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, from);
+        await page.keyboard.press(key);
+        const now = await page.evaluate(() => window.focused());
+        assert.ok(now.index >= 0 && now.shown, `${name}: ${key} from control ${from} lost focus`);
+        edges.get(from).push(now.index); queue.push(now.index);
+      }
+    }
+    const missed = await page.evaluate(seen => window.controls().filter((_, index) => !seen.includes(index)).map(e => e.outerHTML.slice(0, 120)), [...edges.keys()]);
+    assert.deepEqual(missed, [], `${name}: controls out of reach`);
+    const home = new Set(await page.evaluate(() => window.controls().flatMap((e, index) => e.closest('aside') ? [index] : [])));
+    for (let size = 0; size !== home.size;) { size = home.size; for (const [from, to] of edges) if (to.some(index => home.has(index))) home.add(from); }
+    assert.deepEqual([...edges.keys()].filter(index => !home.has(index)), [], `${name}: controls that trap focus`);
+  };
+  await page.goto(origin); await walk('home', 'main .card');
+  await page.goto(`${origin}/libraries`); await walk('libraries', '.library-list a');
+  const everyTitle = () => page.waitForFunction(() => { scrollTo(0, document.body.scrollHeight); return document.querySelector('main a[href*="Movie-23"]'); });
+  await page.goto(`${origin}/libraries/opaque-library`); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('library', 'main .card');
+  for (const id of ['Show', 'Season', 'Movie-0']) {
+    await page.goto(`${origin}/titles/${id}?library=opaque-library`); await walk(id, 'article.detail');
+    await page.locator('main summary').press('Enter'); await walk(`${id} with details open`, 'main details a');
+    await page.locator('main details a').focus(); await page.keyboard.press('Escape');
+    assert.equal(await page.locator('main summary').evaluate(e => e === document.activeElement && !e.parentElement.open), true);
+  }
+  await page.goto(`${origin}/search`); await page.getByRole('searchbox').fill('movie'); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('search', 'main .card');
+  await page.getByRole('button', { name: 'Search settings' }).press('Enter'); await walk('search settings', '#search-settings');
+
+  // Mouse and wheel move the view, never the selection.
+  await page.setViewportSize({ width: viewport.width, height: 480 });
+  await page.goto(origin);
+  const shelf = page.locator('.poster-row').first();
+  await shelf.locator('.card').first().focus();
+  const offset = () => shelf.evaluate(e => e.scrollLeft);
+  await page.getByRole('button', { name: 'More titles in Continue watching' }).click();
+  await page.waitForFunction(() => document.querySelector('.poster-row').scrollLeft > 100);
+  const paged = await offset();
+  await shelf.locator('.card').first().focus();
+  await shelf.hover();
+  await page.mouse.wheel(300, 0);
+  await page.waitForFunction(() => document.querySelector('.poster-row').scrollLeft > 100);
+  await page.mouse.wheel(0, 400);
+  await page.waitForFunction(() => scrollY > 0);
+  assert.equal(await shelf.locator('.card').first().evaluate(e => e === document.activeElement), true);
+  assert.ok(paged > 100);
 });
