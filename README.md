@@ -30,7 +30,7 @@ The website remains separate from the Web SPA; historical showcase images are st
 
 The default local instance uses `http://127.0.0.1:50051`; an empty catalog is healthy before source setup.
 The operator API shares the trusted private edge. It does not authenticate administrators.
-Web Maintenance supports Jellyfin URL/API-key discovery, profile/library selection, Save, and Save and refresh through the shared operator capability.
+Web Maintenance connects a Jellyfin server and shows its libraries, sync state, recent runs, and logs. Syncs run in the background; **Sync now** starts one early.
 No native onboarding UI forms part of that target.
 
 Lifecycle changes, provider acquisition, credential operations, and macOS GUI automation require separate approval.

@@ -81,8 +81,8 @@ Canonical backend policies support full, incremental, reconcile, and poster-only
 Incremental Jellyfin uses timestamp polls with overlap and periodic complete reconciliation; optional notification hints do not form a journal.
 The operator RPC service exposes policies, progress, jobs, attempts, diagnostics, and terminal redrive.
 Its separate service is API-only and also supports managed connection discovery/save.
-Web Maintenance uses shared client RPCs for discovery, profile and library selection, Save, and Save and refresh.
-Canonical Refresh, Pause, Resume, and Retry use saved policies; Advanced settings expose policy and queue details.
+Web Maintenance uses shared client RPCs for discovery, profile and library selection, Save, sync status, sync logs, and Sync now.
+Policies, pause, resume, redrive, and queue details are available through the operator API only.
 Browser operation journals and old maintenance routes have no compatibility requirement.
 No native onboarding or operator UI forms part of this support.
 Per-operation transport observers report consumed provider/embedding/storage bodies, not wire bytes or proof of index success.

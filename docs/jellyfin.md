@@ -20,7 +20,7 @@ Open Maintenance, or enter `/?screen=maintenance`, then:
 3. Choose **Connect** for authenticated discovery.
 4. Select an enabled Jellyfin profile.
 5. Select 1–32 distinct supported libraries, with at most one collections library.
-6. Choose **Save**, or explicitly choose **Save and refresh**.
+6. Choose **Save**. The first sync starts by itself.
 
 Unsupported library choices remain visible but unavailable for selection.
 URL or key changes invalidate discovery, the profile selection, and library selections.
@@ -29,13 +29,11 @@ No key enters browser storage, exported records, URLs, or logs.
 The backend keeps private files, not encrypted-at-rest credentials.
 
 An ambiguous save offers **Retry save** with the exact same in-memory UUID and body.
-The app never retries save automatically. **Reload servers** checks current state without another save.
+The app never retries save automatically.
 Cancel or reload discards the in-memory request; neither proves that a submitted server mutation stopped.
 Older valid or corrupt browser journals receive no reads, replay, migration, export, or recovery prompts.
 
-Save selects the new source and saved policy, and the first sync starts by itself. Save and refresh also opens the admitted run.
-Subsequent Refresh uses that saved enabled policy; Advanced settings expose policy, history, and queue details.
-Without a saved policy, Refresh stays disabled; it never creates a configure-to-start chain.
+Later syncs also run by themselves; Maintenance shows their progress and can start one early.
 Native apps supply no setup UI. These controls add no authentication, edit, rotation, or replacement workflow.
 
 ## Backend setup contract

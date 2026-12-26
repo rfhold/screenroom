@@ -175,6 +175,7 @@ The same fence protects provider dispatch and long streams; signatures never ext
 Restart discards child references and keys; stop and transport replacement revoke old references through the durable fence.
 The adapter preserves guarded DNS, pinned addresses, TLS identity, configured base paths, no-proxy behavior, and redirect rejection.
 A flowing stream rechecks its fence at most once per second; a stalled stream rechecks within four seconds. A refused or late check ends the stream.
+Each check reads one database snapshot without locks, so it never waits for a heartbeat or a slow disk.
 Binary media streams use backpressure and output chunks at most 256 KiB; no whole-film buffer exists in the core or WASM.
 The adapter retains at most one upstream frame; the HTTP transport determines that frame's allocation size.
 Single byte ranges preserve `206`, `416`, content length, MIME type, and allowed validators.
@@ -251,7 +252,7 @@ Each action grants a one-use in-memory launch intent and navigates to `/play/[it
 The [shared presentation contract](#shared-player-presentation) governs the stable video stage, icon overlays, menus, and idle behavior.
 Loading and unavailable states show a concise message and relevant actions instead of an empty native video surface.
 The modal blocks catalog interaction and background scroll.
-**Back to details**, **Close player**, and Escape exit to the validated internal detail return URL.
+**Back to details** and Escape exit to the validated internal detail return URL.
 Browser Back restores the prior view after metadata is ready.
 The optional **Fullscreen** action uses the browser API; unsupported browsers expose a disabled unavailable action.
 The route preserves source/library scope in query parameters.

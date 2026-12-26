@@ -7,11 +7,10 @@ The [Jellyfin guide](jellyfin.md) owns managed connection setup and private cred
 
 ## Web Maintenance
 
-Web Maintenance supports [Jellyfin setup](jellyfin.md#web-setup), followed by canonical Refresh, Pause, Resume, and Retry controls.
-Advanced settings expose saved policies, narrowed scope, run/candidate history, jobs, attempts, redrive history, and queue diagnostics.
-These controls are optional: [background sync](indexing.md#background-sync) starts, resumes, and retries work by itself.
-Refresh uses an enabled saved policy; unsaved edits do not affect it.
-Without saved settings, Refresh stays disabled; Add server or explicit Save settings creates the policy, never a configure-to-start continuation.
+Web Maintenance lists each connected server with its libraries, poster counts, sync state, next run, and recent runs.
+[Background sync](indexing.md#background-sync) starts, resumes, and retries work by itself; **Sync now** starts a run early.
+Each run opens a log that can show everything, only problems, or only errors.
+[Jellyfin setup](jellyfin.md#web-setup) adds a server. Policies, pause, resume, redrive, and queue diagnostics are available through the operator API only.
 Native clients consume ordinary shared-core reads; they have no operator onboarding UI or direct Jellyfin HTTP.
 The operator service supplies an API only, with no standalone dashboard or frontend assets.
 
