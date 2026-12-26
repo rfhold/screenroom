@@ -1,11 +1,11 @@
 # Screenroom Web
 
-Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** opens the operator tools separately.
+Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** shows the connected servers and their syncs.
 Home shows a horizontal **Continue watching** row when available and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
-Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. In Search, Enter moves from the query to the first result.
+Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. Scrolling never moves the selection. In Search, Enter moves from the query to the first result.
 The Rust WASM client core reads metadata, artwork, credits, ratings, and search through the persistent backend's public gRPC-Web API.
 Managed Jellyfin connections supply real provider data through backend adapters; the app contains no catalog snapshots or image bundles.
-Tinted covers and initials stand in for missing or unavailable artwork. Cards near the viewport request artwork first.
+A plain cover with the title, or a dot icon beside a title, stands in for missing or unavailable artwork. Cards near the viewport request artwork first.
 Cards open details or browse children; Movie and Episode details expose gateway-backed **Play**.
 There are no accounts or client-owned provider connections.
 Watched snapshots remain separate from Continue Watching progress, Up Next, and addition order; none implies watched completion.
@@ -24,9 +24,9 @@ The [Jellyfin guide](../../docs/jellyfin.md#personal-playback-authorization) own
 
 **Play** and **Resume** request the live personal resume position. When partial progress is available, **Start over** requests the beginning.
 Each action grants a one-use in-memory launch intent and opens `/play/[itemId]` with source/library scope and a validated internal return path.
-**Back to details**, **Close player**, and Escape return to that detail URL; browser Back restores the prior view.
+**Back to details** and Escape return to that detail URL; browser Back restores the prior view.
 Direct entry, reload, and browser Forward show an explicit **Play** button without creating a session.
-The black stage preserves the video aspect ratio, with compact charcoal title and playback-control overlays.
+The black stage preserves the video aspect ratio, with compact title and playback-control overlays.
 Loading and unavailable states show a concise central message and relevant actions.
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
 Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
@@ -84,8 +84,9 @@ Validated localStorage settings use an origin/endpoint/user/namespace key; faile
 
 ## Maintenance
 
-Web Maintenance uses the shared Rust WASM client's typed operator capability.
-It provides Refresh, Pause, Resume and Retry, with policy settings, run history and queue details under Advanced settings.
+Maintenance shows each connected server, its libraries with saved and missing posters, and its sync: state, next run and last result.
+**Sync now** starts a sync. Progress updates every 3 seconds while one runs and every 30 seconds otherwise; a hidden page does not poll.
+Recent syncs form a row that differs by shape as well as colour. Choose one to open its log, then filter by problems or errors.
 Direct `/maintenance` entry does not depend on public catalog initialization.
 Native bindings expose the capability, but native apps supply no Maintenance UI.
 
@@ -95,16 +96,15 @@ Any caller that can reach the trusted private API endpoint has operator access. 
 
 Choose **Add server**, enter a backend-reachable Jellyfin URL and administrator API key, then choose **Connect**.
 Select an enabled profile and 1–32 distinct supported libraries, with at most one collections library.
-**Save** creates the connection and saved policy without jobs; **Save and refresh** also admits the initial run.
+**Save** creates the connection and starts its first sync.
 The [Jellyfin guide](../../docs/jellyfin.md#web-setup) owns the full procedure, destination security, private files, and first-add limits.
 URL/key changes invalidate discovery and selections; success, Cancel setup, and unmount clear the browser's key.
 The browser retains the key only in memory. Backend private key files provide no encryption at rest.
 
 An ambiguous save offers explicit **Retry save** with the same in-memory UUID and exact body; no automatic mutation retry exists.
-Index controls use the same explicit in-session request discipline. Reload reads server state without another mutation.
+Reload reads server state without another mutation.
 Page entry and reload never read or replay older valid or corrupt browser journals.
 There are no recovery tabs, UUID exports, old-origin migrations, or automatic configure-to-start continuations.
-Refresh requires a saved enabled policy; without one, use Add server or explicit Save settings in Advanced.
 The standalone dashboard and older maintenance APIs are not supported interfaces.
 The [operator API boundary](../../docs/client-api.md#operator-capability) owns typed errors, cancellation, exact integers, and request ambiguity.
 These instructions authorize no backend restart, provider work, worker activation, or runtime change.
@@ -170,8 +170,9 @@ These checks do not establish live provider, TLS, credential-volume, device, or 
 
 ### Isolated browser contracts
 
-The [indexing configuration](e2e/indexing.config.ts) selects onboarding, index controls, and public-WASM fault tests against controlled local responses.
-The [maintenance configuration](e2e/maintenance.config.ts) selects attachment and operator-boundary tests.
+The [indexing configuration](e2e/indexing.config.ts) selects server setup, telemetry, and public-WASM fault tests against controlled local responses.
+The [maintenance configuration](e2e/maintenance.config.ts) selects the sync page tests, including one against a production build.
+Until the client core provides the sync methods, [`e2e/sync-shim.ts`](e2e/sync-shim.ts) supplies them to these tests only.
 These suites use real shared WASM exports but isolated HTTP/wire test support, not a product mock adapter or attached Jellyfin dataset.
 Their source defines coverage; passing isolated checks does not establish attached real-source acceptance.
 The [testing guide](../../docs/testing.md) separates these layers from live installation, provider, and platform acceptance.
@@ -219,14 +220,18 @@ Each test declares its category through a Playwright tag. To add a category, ext
 
 ## Structure
 
-- [`src/lib/theme.css`](src/lib/theme.css) owns the isolated web theme.
+- [`src/lib/theme.css`](src/lib/theme.css) owns the dot theme: colours, the focus field, levels, sliders and buttons.
+- [`DotText.svelte`](src/lib/components/DotText.svelte), [`DotIcon.svelte`](src/lib/components/DotIcon.svelte), [`Activity.svelte`](src/lib/components/Activity.svelte) and [`Waiting.svelte`](src/lib/components/Waiting.svelte) draw dot numerals, large icons, running dots and loading blocks. Dots never cover posters or video.
+- [`src/lib/core/remote.ts`](src/lib/core/remote.ts) moves focus for arrow keys and remotes.
 - [`src/lib/components/Home.svelte`](src/lib/components/Home.svelte) owns the persistent shell and Home rows; neighboring components own the sidebar, breadcrumbs, search, details, and cards.
 - [`src/lib/core/navigation.ts`](src/lib/core/navigation.ts) validates URL state against server libraries and item records and builds real navigation links; the shell reads SvelteKit's reactive `page.url`.
 - [`src/lib/core/client.ts`](src/lib/core/client.ts) initializes WASM, maps server records, validates local settings, and owns reference-counted artwork object URLs.
 - [`src/lib/core/search.ts`](src/lib/core/search.ts) maps search controls to core RPC requests; it contains no search algorithm.
 - [`src/lib/components/RemoteImage.svelte`](src/lib/components/RemoteImage.svelte) loads artwork bytes through the core and releases object URLs on cleanup. The image cache retains only mounted consumers.
 - No catalog snapshots or artwork are bundled in the Web app. All images use core-loaded bytes and reference-counted blob URLs.
-- [`src/lib/components/MaintenanceConnections.svelte`](src/lib/components/MaintenanceConnections.svelte) owns private-key entry and managed setup through the shared operator client.
+- [`src/lib/components/Maintenance.svelte`](src/lib/components/Maintenance.svelte) owns polling and the page; `SyncJob`, `SyncLog` and `RunMark` beside it show one server's sync, its log and its past runs.
+- [`src/lib/core/sync.ts`](src/lib/core/sync.ts) is the only caller of the sync RPCs; [`src/lib/core/sync-view.ts`](src/lib/core/sync-view.ts) holds wording, polling delay and log filtering.
+- [`src/lib/components/AddServer.svelte`](src/lib/components/AddServer.svelte) owns private-key entry and managed setup through the shared operator client.
 - [`src/lib/core/operator-state.ts`](src/lib/core/operator-state.ts) retains exact in-memory request bodies for explicit same-session Retry.
 - [`src/lib/components/Player.svelte`](src/lib/components/Player.svelte) owns video/HLS, track controls, and anonymous gateway media.
 - [`src/lib/components/PlaybackScreen.svelte`](src/lib/components/PlaybackScreen.svelte) owns the viewport modal, focus, scroll lock, and fullscreen action.
@@ -248,7 +253,7 @@ Rendered screens receive no push updates; refresh or another read obtains curren
 See the [watched contract](../../docs/client-api.md#watched-state) for unknown values, source selection, and freshness.
 Backend acquisition requires separate [configuration and activation approval](../../docs/backend.md#watched-snapshots).
 
-Title details place the poster beside the title. On narrow screens the actions and synopsis span the full width below them. **Catalog details** shows available provider links, reference status, ratings, scale and votes. Cast and Crew show up to eight people each before expansion. Character stills retain their labels.
+Title details place the poster beside the title. On narrow screens the actions and synopsis span the full width below them. **Catalog details** shows available provider links, reference status, ratings, scale and votes. Cast and Crew are rows that scroll sideways. Character stills retain their labels.
 
 Home covers all libraries. Browse and Search use the selected library. Back restores the prior screen; breadcrumb links open specific ancestors. Search waits 350 ms after query edits and cancels stale timers. Movies and Shows default on; Episodes defaults off. At least one type and one search method remain selected.
 
@@ -272,7 +277,7 @@ Initial RPC and search failures expose errors and Retry, never hidden local fixt
 The [SPA routes](#run) encode the destination in the path and retain context in query parameters:
 
 - `/` — Home.
-- `/maintenance` — backend-managed connections and indexing.
+- `/maintenance` — connected servers and their syncs.
 - `/libraries/<public-library-id>` — browse a server-supplied library.
 - `/titles/<public-item-id>` — open a title or browse its children.
 - `/search?library=<public-library-id>&q=<query>` — library-scoped search.
