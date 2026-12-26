@@ -185,6 +185,8 @@ async fn unsafe_unknown_and_invalid_versions_fail_closed_before_items() {
         ("10.10.7", FallbackReason::UnsupportedVersion),
         ("10.12.0", FallbackReason::UnsupportedVersion),
         ("11.0.0", FallbackReason::UnsupportedVersion),
+        ("13.0.0", FallbackReason::UnsupportedVersion),
+        ("12.4.0-rc1", FallbackReason::InvalidVersion),
         ("10.11.0-rc1", FallbackReason::InvalidVersion),
         ("10.11", FallbackReason::InvalidVersion),
         ("10.11.x", FallbackReason::InvalidVersion),
@@ -276,16 +278,18 @@ async fn repeated_ids_changed_totals_and_bad_bounds_are_rejected_atomically() {
 
 #[tokio::test]
 async fn empty_delta_is_success_but_not_deletion_evidence() {
-    let (p, task) = fixture(vec![version("10.11.0"), page(serde_json::json!([]), 0, 0)]).await;
-    let mut checkpoint = checkpoint(1, 1, 1);
-    let result = p
-        .library_delta_page(&library(), &mut checkpoint)
-        .await
-        .unwrap();
-    assert!(result.page.items.is_empty());
-    assert!(!result.page.authoritative);
-    assert!(checkpoint.is_complete());
-    task.await.unwrap();
+    for release in ["10.11.0", "12.0.0", "12.4.0"] {
+        let (p, task) = fixture(vec![version(release), page(serde_json::json!([]), 0, 0)]).await;
+        let mut checkpoint = checkpoint(1, 1, 1);
+        let result = p
+            .library_delta_page(&library(), &mut checkpoint)
+            .await
+            .unwrap();
+        assert!(result.page.items.is_empty());
+        assert!(!result.page.authoritative);
+        assert!(checkpoint.is_complete());
+        task.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -401,7 +405,13 @@ fn timestamp_window_query_and_version_validation() {
         );
     }
     assert!(Scope::new("home", "..").is_err());
-    for version in ["10.11.0.0", "010.11.0", "10.11.0-beta", "10.11. 0"] {
+    for version in [
+        "12.4.0.0",
+        "10.11.0.0",
+        "010.11.0",
+        "10.11.0-beta",
+        "10.11. 0",
+    ] {
         assert!(ServerVersion::parse(version).is_none());
     }
 }

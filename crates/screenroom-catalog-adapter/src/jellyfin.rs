@@ -257,13 +257,17 @@ impl LiveJellyfin {
                 200 => {}
                 401 | 403 => return Err(Error::Unauthorized),
                 404 => return Err(Error::NotFound),
-                429 => {
+                429 | 503 => {
+                    let retry_after_seconds = response
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse().ok());
+                    if status == 503 && retry_after_seconds.is_none() {
+                        return Err(Error::Http(status));
+                    }
                     return Err(Error::RateLimited {
-                        retry_after_seconds: response
-                            .headers()
-                            .get(header::RETRY_AFTER)
-                            .and_then(|v| v.to_str().ok())
-                            .and_then(|v| v.parse().ok()),
+                        retry_after_seconds,
                     });
                 }
                 _ => return Err(Error::Http(status)),

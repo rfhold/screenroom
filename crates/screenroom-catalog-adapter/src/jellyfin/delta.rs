@@ -91,9 +91,10 @@ pub struct DeltaPage {
 }
 
 impl LiveJellyfin {
-    /// 10.10 has a known MinDateLastSaved SQL parameter mismatch. Only the stable
-    /// 10.11 release line with the corrected repository query is admitted; unknown
-    /// release lines and prereleases fail closed. This is not deletion capability.
+    /// 10.10 has a known MinDateLastSaved SQL parameter mismatch. The stable 10.11
+    /// and 12.x release lines filter on DateLastSaved in the repository query and are
+    /// admitted; unknown release lines and prereleases fail closed. This is not
+    /// deletion capability.
     pub async fn catalog_delta_capabilities(
         &self,
     ) -> std::result::Result<ServerCapabilities, DeltaError> {
@@ -113,7 +114,8 @@ impl LiveJellyfin {
                 major: 10,
                 minor: 11,
                 ..
-            }) => Capability::TimestampLowerBound,
+            })
+            | Some(ServerVersion { major: 12, .. }) => Capability::TimestampLowerBound,
             Some(_) => Capability::FullScanRequired(FallbackReason::UnsupportedVersion),
             None => Capability::FullScanRequired(FallbackReason::InvalidVersion),
         };

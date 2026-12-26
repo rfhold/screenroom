@@ -131,6 +131,17 @@ async fn transport_is_bounded_and_never_follows_redirects() {
             Error::Http(302),
         ),
         (
+            "503 Service Unavailable",
+            "",
+            "Retry-After: 30\r\n",
+            0,
+            100,
+            1000,
+            Error::RateLimited {
+                retry_after_seconds: Some(30),
+            },
+        ),
+        (
             "429 Too Many Requests",
             "",
             "Retry-After: 17\r\n",
