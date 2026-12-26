@@ -23,6 +23,11 @@ use std::{
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tonic::{Request, Response, Status};
 
+/// How long a new session waits for the same title's last one to close. Clients
+/// give up after 15 seconds, and the session itself takes a few to create.
+const CLOSING_WAIT: Duration = Duration::from_secs(8);
+const CLOSING_POLL: Duration = Duration::from_millis(200);
+
 pub(crate) struct TransportRuntime {
     pub trace_context: Option<opentelemetry::trace::SpanContext>,
     pub provider: LiveJellyfin,
@@ -444,23 +449,36 @@ impl PlaybackService {
         let normalized = json!({"start_policy":request.start_policy,"position_ms":request.position_ms.as_deref().map(v::position).transpose()?.map(|p|p.decimal())});
         let control = Capability::generate().map_err(records::database)?;
         let media = Capability::generate().map_err(records::database)?;
-        let input = db::Create {
-            user_id: user,
-            public_item_id: &request.item_id,
-            scope: &scope,
-            request_id: v::uuid(&request.request_id)?,
-            normalized_body: &normalized,
-            capabilities: &capabilities,
-            control_hash: &control.hash(),
-        };
-        let created = match &self.ownership {
-            Some(owner) => {
-                let mut connection = owner.connection().await.map_err(records::database)?;
-                self.repository.create_owned(&mut connection, input).await
+        let request_id = v::uuid(&request.request_id)?;
+        let control_hash = control.hash();
+        let closing = tokio::time::Instant::now() + CLOSING_WAIT;
+        let created = loop {
+            let input = db::Create {
+                user_id: user,
+                public_item_id: &request.item_id,
+                scope: &scope,
+                request_id,
+                normalized_body: &normalized,
+                capabilities: &capabilities,
+                control_hash: &control_hash,
+            };
+            let created = match &self.ownership {
+                Some(owner) => {
+                    let mut connection = owner.connection().await.map_err(records::database)?;
+                    self.repository.create_owned(&mut connection, input).await
+                }
+                None => self.repository.create(input).await,
+            };
+            match created {
+                // The same title was just closed, and its progress is still being saved.
+                Err(screenroom_backend::Error::Invalid("playback_closing"))
+                    if tokio::time::Instant::now() < closing =>
+                {
+                    tokio::time::sleep(CLOSING_POLL).await;
+                }
+                created => break created.map_err(records::database)?,
             }
-            None => self.repository.create(input).await,
-        }
-        .map_err(records::database)?;
+        };
         if created.replay {
             let lock = self.lock(created.session.id).await;
             let _locked = lock.lock().await;

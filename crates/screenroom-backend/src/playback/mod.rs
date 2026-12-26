@@ -651,10 +651,14 @@ impl PlaybackRepository {
         sqlx::query("SELECT pg_advisory_xact_lock(1935897197,2)")
             .execute(&mut *tx)
             .await?;
-        let (total, profile, duplicate): (i64,i64,bool) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE connection_id=$1 AND remote_profile_id=$2),COALESCE(bool_or(connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3),false) FROM playback.sessions WHERE state IN ('preparing','ready','playing','paused','stopping')")
+        let (total, profile, duplicate, closing): (i64,i64,bool,bool) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE connection_id=$1 AND remote_profile_id=$2),COALESCE(bool_or(connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3),false),COALESCE(bool_and(state='stopping') FILTER(WHERE connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3),false) FROM playback.sessions WHERE state IN ('preparing','ready','playing','paused','stopping')")
             .bind(item.connection_id).bind(&item.remote_profile_id).bind(&item.external_item_id).fetch_one(&mut *tx).await?;
         if duplicate {
-            return Err(Error::Invalid("playback_conflict"));
+            return Err(Error::Invalid(if closing {
+                "playback_closing"
+            } else {
+                "playback_conflict"
+            }));
         }
         if total >= self.limits.installation || profile >= self.limits.per_profile {
             return Err(Error::Invalid("capacity_exhausted"));

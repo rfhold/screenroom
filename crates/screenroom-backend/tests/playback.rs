@@ -1060,7 +1060,21 @@ async fn concurrent_capacity_duplicate_and_request_receipt_conflicts() {
     assert_eq!(a.session.id, b.session.id);
     assert_ne!(a.replay, b.replay);
     assert!(f.create(0, request, &json!({"item":1})).await.is_err());
-    assert!(f.create(0, Uuid::new_v4(), &body).await.is_err());
+    let duplicate = f.create(0, Uuid::new_v4(), &body).await.err().unwrap();
+    assert!(matches!(
+        duplicate,
+        screenroom_backend::Error::Invalid("playback_conflict")
+    ));
+    sqlx::query("UPDATE playback.sessions SET state='stopping' WHERE id=$1")
+        .bind(a.session.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let closing = f.create(0, Uuid::new_v4(), &body).await.err().unwrap();
+    assert!(matches!(
+        closing,
+        screenroom_backend::Error::Invalid("playback_closing")
+    ));
     let (a, b) = tokio::join!(
         f.create(1, Uuid::new_v4(), &body),
         f.create(2, Uuid::new_v4(), &body)

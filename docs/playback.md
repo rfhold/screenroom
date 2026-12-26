@@ -201,7 +201,7 @@ Default lease: 90 seconds; Web heartbeat: 15 seconds.
 Default absolute lifetime: 12 hours; maximum paused interval: 30 minutes.
 Media requests alone never extend the lease.
 Default capacity: two active sessions per connection/profile and eight per installation.
-A duplicate active connection/profile/item conflicts.
+A duplicate active connection/profile/item conflicts. If that session is only `stopping`, a new one waits up to 8 seconds for it to close first, so closing a title and reopening it works.
 Capacity failures never silently stop another session.
 Player exit or profile change stops playback.
 A reload starts without playback authority.

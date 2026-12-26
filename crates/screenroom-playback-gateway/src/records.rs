@@ -188,6 +188,7 @@ pub(crate) fn database(error: screenroom_backend::Error) -> Status {
             "playback_conflict" | "operation_conflict" | "operation_pending" => {
                 Status::already_exists(code)
             }
+            "playback_closing" => Status::already_exists("playback_conflict"),
             "profile_required" | "item_unavailable" => Status::failed_precondition(code),
             "personal_state_unknown" => Status::failed_precondition("outcome_uncertain"),
             _ => Status::invalid_argument("invalid playback input"),
