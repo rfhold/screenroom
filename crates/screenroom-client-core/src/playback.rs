@@ -66,6 +66,14 @@ fn enum_names(key: &str) -> Option<&'static [&'static str]> {
             "uncertain",
             "failed",
         ],
+        "quality" => &[
+            "unspecified",
+            "auto",
+            "original",
+            "ultra_hd",
+            "full_hd",
+            "hd",
+        ],
         "method" => &["unspecified", "direct_play", "direct_stream", "transcode"],
         "subtitle_mode" => &["unspecified", "webvtt", "burn_in", "unavailable"],
         "failure_code" => &[
@@ -342,6 +350,8 @@ impl Client {
             self.validate_playback_url(&transport.media_url, session)?;
             if ![
                 "video/mp4",
+                "video/x-matroska",
+                "video/webm",
                 "application/vnd.apple.mpegurl",
                 "application/x-mpegURL",
             ]

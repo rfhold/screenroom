@@ -104,7 +104,11 @@ pub(crate) fn create(value: &CreatePlaybackSessionRequest) -> Result<(), Status>
     {
         return Err(invalid());
     }
-    value.client_capabilities.as_ref().ok_or_else(invalid)?;
+    let capabilities = value.client_capabilities.as_ref().ok_or_else(invalid)?;
+    if let Some(support) = &capabilities.native {
+        native(support)?;
+    }
+    quality(value.quality)?;
     match PlaybackStartPolicy::try_from(value.start_policy).map_err(|_| invalid())? {
         PlaybackStartPolicy::Position => {
             position(value.position_ms.as_deref().ok_or_else(invalid)?)?;
@@ -114,6 +118,38 @@ pub(crate) fn create(value: &CreatePlaybackSessionRequest) -> Result<(), Status>
         _ => return Err(invalid()),
     }
     scope(value.scope.clone())?;
+    Ok(())
+}
+
+pub(crate) fn quality(value: Option<i32>) -> Result<(), Status> {
+    match value.map(PlaybackQuality::try_from) {
+        None => Ok(()),
+        Some(Ok(quality)) if quality != PlaybackQuality::Unspecified => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
+fn native(value: &PlaybackNativeSupport) -> Result<(), Status> {
+    let name = |name: &str| {
+        (1..=16).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if value.video.len() > 8
+        || value.audio_codecs.len() > 32
+        || value.containers.len() > 16
+        || !value.video.iter().all(|video| {
+            name(&video.codec)
+                && (1..=16384).contains(&video.max_width)
+                && (1..=16384).contains(&video.max_height)
+                && (8..=16).contains(&video.max_bit_depth)
+        })
+        || !value.audio_codecs.iter().all(|codec| name(codec))
+        || !value.containers.iter().all(|container| name(container))
+    {
+        return Err(invalid());
+    }
     Ok(())
 }
 
@@ -176,6 +212,38 @@ mod tests {
             tokio::time::Instant::now() - Duration::from_secs(1),
         ));
         assert_eq!(budget(&request, maximum), Duration::ZERO);
+    }
+
+    #[test]
+    fn native_support_and_quality_are_bounded() {
+        let video = PlaybackVideoSupport {
+            codec: "hevc".into(),
+            max_width: 3840,
+            max_height: 2160,
+            max_bit_depth: 10,
+        };
+        let valid = PlaybackNativeSupport {
+            video: vec![video.clone()],
+            audio_codecs: vec!["eac3".into()],
+            containers: vec!["mkv".into()],
+            hdr: false,
+        };
+        assert!(native(&valid).is_ok());
+        let change = |edit: fn(&mut PlaybackNativeSupport)| {
+            let mut value = valid.clone();
+            edit(&mut value);
+            native(&value)
+        };
+        assert!(change(|v| v.video[0].codec = "HEVC&x=1".into()).is_err());
+        assert!(change(|v| v.video[0].max_width = 0).is_err());
+        assert!(change(|v| v.video[0].max_bit_depth = 7).is_err());
+        assert!(change(|v| v.video = vec![v.video[0].clone(); 9]).is_err());
+        assert!(change(|v| v.audio_codecs = vec!["aac".into(); 33]).is_err());
+        assert!(change(|v| v.containers = vec!["../mkv".into()]).is_err());
+        assert!(quality(None).is_ok());
+        assert!(quality(Some(1)).is_ok());
+        assert!(quality(Some(0)).is_err());
+        assert!(quality(Some(6)).is_err());
     }
 
     #[test]

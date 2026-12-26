@@ -123,6 +123,7 @@ async fn exported_private_api_negotiates_streams_reports_and_recovers_exact_enco
                 },
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await

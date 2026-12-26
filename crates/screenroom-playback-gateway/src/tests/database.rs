@@ -259,6 +259,7 @@ impl Fixture {
             }),
             start_policy: PlaybackStartPolicy::Resume as i32,
             position_ms: None,
+            quality: None,
         }
     }
     async fn close(self) {
@@ -325,6 +326,7 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
         position_ms: "5000".into(),
         track_choices: None,
         compatible_transcode_fallback: Some(false),
+        quality: None,
     };
     let replaced = f
         .service

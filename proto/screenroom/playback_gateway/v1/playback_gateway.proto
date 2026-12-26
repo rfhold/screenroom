@@ -84,6 +84,36 @@ enum PlaybackErrorCode {
   PLAYBACK_ERROR_CODE_UPSTREAM_UNAVAILABLE = 12;
 }
 
+// AUTO prefers the original file and converts to at most 1080p when it cannot
+// play. ORIGINAL converts only when it must, at the source size. The others
+// always convert, to at most the named size.
+enum PlaybackQuality {
+  PLAYBACK_QUALITY_UNSPECIFIED = 0;
+  PLAYBACK_QUALITY_AUTO = 1;
+  PLAYBACK_QUALITY_ORIGINAL = 2;
+  PLAYBACK_QUALITY_ULTRA_HD = 3;
+  PLAYBACK_QUALITY_FULL_HD = 4;
+  PLAYBACK_QUALITY_HD = 5;
+}
+
+// One video codec a native decoder has confirmed, with its largest picture.
+message PlaybackVideoSupport {
+  // Lowercase provider-neutral name: h264, hevc, av1, or vp9.
+  string codec = 1;
+  uint32 max_width = 2;
+  uint32 max_height = 3;
+  uint32 max_bit_depth = 4;
+}
+// What a native player can really play. Unknown names are ignored; the
+// server still owns profile construction.
+message PlaybackNativeSupport {
+  repeated PlaybackVideoSupport video = 1;
+  repeated string audio_codecs = 2;
+  // File containers readable by HTTP range: mp4, mkv, or webm.
+  repeated string containers = 3;
+  // The player can present PQ and HLG on its current display.
+  bool hdr = 4;
+}
 // Conservative observations only, not arbitrary provider device-profile JSON.
 // False means unsupported or unknown. The server owns profile construction.
 message PlaybackClientCapabilities {
@@ -93,6 +123,8 @@ message PlaybackClientCapabilities {
   bool native_hls = 4;
   bool mse_hls = 5;
   bool webvtt = 6;
+  // Absent keeps the conservative profile described by the fields above.
+  PlaybackNativeSupport native = 7;
 }
 message PlaybackMediaSource {
   // Session-scoped opaque choice, never a provider media-source identifier.
@@ -130,6 +162,11 @@ message PlaybackTransport {
   optional string duration_ms = 5;
   string start_position_ms = 6;
   string timeline_offset_ms = 7;
+  // The quality in effect; present only when the client asked for one.
+  optional PlaybackQuality quality = 8;
+  // Picture size of the original file, when known and a quality was asked for.
+  optional uint32 source_width = 9;
+  optional uint32 source_height = 10;
 }
 message PlaybackOperation {
   // Mutation UUID; absent when reporting an ordered event instead.
@@ -168,6 +205,7 @@ message CreatePlaybackSessionRequest {
   // Required exactly for POSITION. RESUME reads current provider personal state;
   // BEGINNING starts at zero. Catalog percentages are never seek positions.
   optional string position_ms = 6;
+  optional PlaybackQuality quality = 7;
 }
 message CreatePlaybackSessionResponse {
   PlaybackSession session = 1;
@@ -188,6 +226,8 @@ message UpdatePlaybackSessionRequest {
   PlaybackTrackChoices track_choices = 6;
   // At most one controlled compatible-transcode fallback, never a retry loop.
   optional bool compatible_transcode_fallback = 7;
+  // Absent keeps the quality requested at creation.
+  optional PlaybackQuality quality = 8;
 }
 message UpdatePlaybackSessionResponse {
   PlaybackSession session = 1;

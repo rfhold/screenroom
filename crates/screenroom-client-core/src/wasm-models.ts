@@ -7,6 +7,7 @@ export type PlaybackMethod = "unspecified" | "direct_play" | "direct_stream" | "
 export type PlaybackTrackKind = "unspecified" | "audio" | "subtitle";
 export type PlaybackSubtitleMode = "unspecified" | "webvtt" | "burn_in" | "unavailable";
 export type PlaybackErrorCode = "unspecified" | "profile_required" | "profile_changed" | "source_unavailable" | "item_unavailable" | "unsupported_media" | "transcoding_unavailable" | "playback_authorization_unavailable" | "playback_conflict" | "session_expired" | "operation_conflict" | "capacity_exhausted" | "upstream_unavailable";
+export type PlaybackQuality = "unspecified" | "auto" | "original" | "ultra_hd" | "full_hd" | "hd";
 export interface Rights {
   label: string;
   note: string;
@@ -144,6 +145,18 @@ export interface JellyfinLink {
   source_id: string;
   jellyfin_user_id: string;
 }
+export interface PlaybackVideoSupport {
+  codec: string;
+  max_width: number;
+  max_height: number;
+  max_bit_depth: number;
+}
+export interface PlaybackNativeSupport {
+  video: Array<PlaybackVideoSupport>;
+  audio_codecs: Array<string>;
+  containers: Array<string>;
+  hdr: boolean;
+}
 export interface PlaybackClientCapabilities {
   mp4: boolean;
   h264: boolean;
@@ -151,6 +164,7 @@ export interface PlaybackClientCapabilities {
   native_hls: boolean;
   mse_hls: boolean;
   webvtt: boolean;
+  native?: PlaybackNativeSupport | null;
 }
 export interface PlaybackMediaSource {
   id: string;
@@ -179,6 +193,9 @@ export interface PlaybackTransport {
   duration_ms: string | null;
   start_position_ms: string;
   timeline_offset_ms: string;
+  quality?: PlaybackQuality | null;
+  source_width?: number | null;
+  source_height?: number | null;
 }
 export interface PlaybackOperation {
   request_id: string | null;
@@ -208,6 +225,7 @@ export interface CreatePlaybackSessionRequest {
   client_capabilities: PlaybackClientCapabilities | null;
   start_policy: PlaybackStartPolicy;
   position_ms: string | null;
+  quality?: PlaybackQuality | null;
 }
 export interface CreatePlaybackSessionResponse {
   session: PlaybackSession | null;
@@ -227,6 +245,7 @@ export interface UpdatePlaybackSessionRequest {
   position_ms: string;
   track_choices: PlaybackTrackChoices | null;
   compatible_transcode_fallback: boolean | null;
+  quality?: PlaybackQuality | null;
 }
 export interface UpdatePlaybackSessionResponse {
   session: PlaybackSession | null;

@@ -115,6 +115,7 @@ impl Fixture {
                     },
                     position: provider::Milliseconds::ZERO,
                     selection: None,
+                    quality: None,
                 },
             )
             .await

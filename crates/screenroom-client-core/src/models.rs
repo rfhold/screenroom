@@ -152,6 +152,24 @@ pub enum PlaybackErrorCode {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Enum))]
+pub enum PlaybackQuality {
+    #[default]
+    #[serde(rename = "unspecified")]
+    Unspecified,
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "ultra_hd")]
+    UltraHd,
+    #[serde(rename = "full_hd")]
+    FullHd,
+    #[serde(rename = "hd")]
+    Hd,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct Rights {
     pub label: String,
@@ -353,6 +371,24 @@ pub struct JellyfinLink {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PlaybackVideoSupport {
+    pub codec: String,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_bit_depth: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PlaybackNativeSupport {
+    pub video: Vec<PlaybackVideoSupport>,
+    pub audio_codecs: Vec<String>,
+    pub containers: Vec<String>,
+    pub hdr: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct PlaybackClientCapabilities {
     pub mp4: bool,
     pub h264: bool,
@@ -360,6 +396,8 @@ pub struct PlaybackClientCapabilities {
     pub native_hls: bool,
     pub mse_hls: bool,
     pub webvtt: bool,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub native: Option<PlaybackNativeSupport>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -400,6 +438,12 @@ pub struct PlaybackTransport {
     pub duration_ms: Option<String>,
     pub start_position_ms: String,
     pub timeline_offset_ms: String,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub quality: Option<PlaybackQuality>,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub source_width: Option<u32>,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub source_height: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -438,6 +482,8 @@ pub struct CreatePlaybackSessionRequest {
     pub client_capabilities: Option<PlaybackClientCapabilities>,
     pub start_policy: PlaybackStartPolicy,
     pub position_ms: Option<String>,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub quality: Option<PlaybackQuality>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -469,6 +515,8 @@ pub struct UpdatePlaybackSessionRequest {
     pub position_ms: String,
     pub track_choices: Option<PlaybackTrackChoices>,
     pub compatible_transcode_fallback: Option<bool>,
+    #[cfg_attr(not(target_arch = "wasm32"), uniffi(default = None))]
+    pub quality: Option<PlaybackQuality>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

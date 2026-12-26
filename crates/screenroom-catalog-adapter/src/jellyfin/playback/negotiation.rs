@@ -1,3 +1,4 @@
+use super::native::{NativeSupport, Plan, Quality};
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -40,7 +41,7 @@ impl Milliseconds {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClientCapabilities {
     pub mp4: bool,
     pub h264: bool,
@@ -48,15 +49,17 @@ pub struct ClientCapabilities {
     pub native_hls: bool,
     pub mse_hls: bool,
     pub webvtt: bool,
+    /// Absent keeps the conservative profile described by the flags above.
+    pub native: Option<NativeSupport>,
 }
 impl ClientCapabilities {
-    fn video(self) -> bool {
+    fn video(&self) -> bool {
         self.mp4 && self.h264 && self.aac
     }
-    fn hls(self) -> bool {
+    fn hls(&self) -> bool {
         self.video() && (self.native_hls || self.mse_hls)
     }
-    fn device_profile(self) -> Value {
+    pub(super) fn device_profile(&self) -> Value {
         let direct = if self.video() {
             vec![
                 json!({"Container":"mp4,m4v","Type":"Video","VideoCodec":"h264","AudioCodec":"aac"}),
@@ -153,6 +156,7 @@ pub struct NegotiationRequest<'a> {
     pub capabilities: ClientCapabilities,
     pub position: Milliseconds,
     pub selection: Option<&'a TrackSelection>,
+    pub quality: Option<Quality>,
 }
 /// Persist `compatible_used` before invoking a forced negotiation. This budget has no
 /// sequence/receipt policy; the durable gateway must not recreate it to bypass the limit.
@@ -188,6 +192,9 @@ pub struct NegotiatedPlayback {
     pub resource: ResourceRef,
     pub tracks: Vec<Track>,
     pub source_display_name: String,
+    pub quality: Option<Quality>,
+    /// Width and height of the original picture.
+    pub source_size: Option<(u32, u32)>,
     pub(super) scope: ResourceScope,
     pub(super) audio_index: Option<i32>,
     pub(super) subtitle_index: Option<i32>,
@@ -293,20 +300,35 @@ impl PlaybackAdapter {
         }
         // Source discovery is read-only. Jellyfin only applies explicit subtitle/audio
         // choices when MediaSourceId matches, including the initial subtitles-off choice.
-        let source_id = if let Some(selection) = request.selection {
-            selection.scope.source.clone()
-        } else {
+        let native = request.capabilities.native.as_ref();
+        let audio = request.selection.and_then(|s| s.audio);
+        let plan = |source: &SourceDto| {
+            Plan::choose(native, request.quality, source, audio, forced || burn)
+        };
+        let discover = || {
             let sources = item["MediaSources"]
                 .as_array()
                 .ok_or_else(|| fail(Failure::InvalidResponse))?;
             if sources.is_empty() || sources.len() > 16 {
                 return Err(fail(Failure::Bounds));
             }
-            let mut sources: Vec<SourceDto> = sources
+            Ok(sources
                 .iter()
                 .filter_map(|value| serde_json::from_value(value.clone()).ok())
                 .filter(|source: &SourceDto| source.validate().is_ok())
-                .collect();
+                .collect::<Vec<_>>())
+        };
+        let (source_id, planned) = if let Some(selection) = request.selection {
+            let id = selection.scope.source.clone();
+            let planned = if native.is_some() || request.quality.is_some() {
+                let source = discover()?.into_iter().find(|source| source.id == id);
+                Some(source.ok_or_else(|| fail(Failure::Unsupported))?)
+            } else {
+                None
+            };
+            (id, planned)
+        } else {
+            let mut sources = discover()?;
             sources.sort_by_key(|source| {
                 if source.browser_direct()
                     && matches!(source.container.as_deref(), Some("mp4" | "m4v"))
@@ -318,22 +340,42 @@ impl PlaybackAdapter {
                     2
                 }
             });
-            sources
+            if native.is_some() {
+                sources.sort_by_key(|source| {
+                    (
+                        plan(source).map(Plan::rank),
+                        std::cmp::Reverse(source.size().map(|(_, height)| height)),
+                    )
+                });
+            }
+            let source = sources
                 .into_iter()
                 .next()
-                .ok_or_else(|| fail(Failure::Unsupported))?
-                .id
+                .ok_or_else(|| fail(Failure::Unsupported))?;
+            (source.id.clone(), Some(source))
         };
+        let plan = planned.as_ref().and_then(plan);
+        let converts = plan.is_some_and(Plan::converts);
+        let bitrate = plan.map_or(20_000_000, Plan::bitrate);
+        let profile = match (plan, &planned) {
+            (Some(plan), Some(source)) => {
+                plan.device_profile(native, source, request.capabilities.webvtt)
+            }
+            _ => request.capabilities.device_profile(),
+        };
+        let original_size = planned.as_ref().and_then(SourceDto::size);
+        // A native player switches embedded audio itself; only a remux needs the provider.
+        let remux_audio = audio_choice && !matches!(plan, Some(Plan::Direct { .. }));
         let body = json!({
-            "UserId":auth.intent.personal_profile,"DeviceProfile":request.capabilities.device_profile(),
+            "UserId":auth.intent.personal_profile,"DeviceProfile":profile,
             "StartTimeTicks":request.position.ticks(),
             "MediaSourceId":source_id,
             "AudioStreamIndex":request.selection.and_then(|s|s.audio),
             "SubtitleStreamIndex":request.selection.and_then(|s|s.subtitle).unwrap_or(-1),
-            "AutoOpenLiveStream":false,"EnableDirectPlay":!forced && !burn && !audio_choice,
-            "EnableDirectStream":!forced && !burn,"EnableTranscoding":request.capabilities.hls(),
-            "AllowVideoStreamCopy":!forced && !burn,"AllowAudioStreamCopy":!forced,
-            "AlwaysBurnInSubtitleWhenTranscoding":burn,"MaxStreamingBitrate":20_000_000,
+            "AutoOpenLiveStream":false,"EnableDirectPlay":!forced && !burn && !converts && !remux_audio,
+            "EnableDirectStream":!forced && !burn && !converts,"EnableTranscoding":request.capabilities.hls(),
+            "AllowVideoStreamCopy":!forced && !burn && !converts,"AllowAudioStreamCopy":!forced,
+            "AlwaysBurnInSubtitleWhenTranscoding":burn,"MaxStreamingBitrate":bitrate,
             "MaxAudioChannels":2
         });
         let body = self
@@ -362,7 +404,16 @@ impl PlaybackAdapter {
             if source.id != source_id {
                 continue;
             }
-            let method = if !forced
+            let method = if let (Some(plan), Some(planned)) = (plan, &planned) {
+                match plan.method(&source, planned) {
+                    Some(method)
+                        if method == PlaybackMethod::DirectPlay || request.capabilities.hls() =>
+                    {
+                        method
+                    }
+                    _ => continue,
+                }
+            } else if !forced
                 && !burn
                 && !audio_choice
                 && source.supports_direct_play
@@ -434,10 +485,14 @@ impl PlaybackAdapter {
             play_session: info.play_session_id,
         };
         let resource = if method == PlaybackMethod::DirectPlay {
-            if !matches!(source.container.as_deref(), Some("mp4" | "m4v")) {
-                return Err(fail(Failure::Unsupported));
-            }
-            let mut url = self.url(&["Videos", request.item_id, "stream.mp4"])?;
+            let filename = match plan {
+                Some(Plan::Direct { extension, .. }) => format!("stream.{extension}"),
+                _ if matches!(source.container.as_deref(), Some("mp4" | "m4v")) => {
+                    "stream.mp4".into()
+                }
+                _ => return Err(fail(Failure::Unsupported)),
+            };
+            let mut url = self.url(&["Videos", request.item_id, &filename])?;
             url.query_pairs_mut()
                 .append_pair("static", "true")
                 .append_pair("mediaSourceId", &scope.source)
@@ -479,7 +534,9 @@ impl PlaybackAdapter {
             } else {
                 "h264"
             };
-            if query.get("videocodec").map(String::as_str) != Some(expected_video)
+            // A planned rendition already had its codec list checked against the original.
+            if (plan.is_none()
+                && query.get("videocodec").map(String::as_str) != Some(expected_video))
                 || query.get("audiocodec").is_some_and(|codec| codec != "aac")
                 || (burn
                     && (query.get("subtitlemethod").map(String::as_str) != Some("Encode")
@@ -495,7 +552,7 @@ impl PlaybackAdapter {
                             method != "External"
                                 && !(desired_subtitle.is_none() && method == "Encode")
                         })))
-                || (audio_choice
+                || (remux_audio
                     && query
                         .get("audiostreamindex")
                         .and_then(|n| n.parse::<i32>().ok())
@@ -625,10 +682,10 @@ impl PlaybackAdapter {
         }
         Ok(NegotiatedPlayback {
             method,
-            mime_type: if method == PlaybackMethod::DirectPlay {
-                "video/mp4"
-            } else {
-                "application/vnd.apple.mpegurl"
+            mime_type: match (method, plan) {
+                (PlaybackMethod::DirectPlay, Some(Plan::Direct { mime_type, .. })) => mime_type,
+                (PlaybackMethod::DirectPlay, _) => "video/mp4",
+                _ => "application/vnd.apple.mpegurl",
             },
             duration,
             start_position: request.position,
@@ -638,6 +695,8 @@ impl PlaybackAdapter {
             resource,
             tracks,
             source_display_name: "Media".into(),
+            quality: request.quality,
+            source_size: original_size,
             scope,
             audio_index,
             subtitle_index,
@@ -658,18 +717,18 @@ struct InfoDto {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct SourceDto {
-    id: String,
+pub(super) struct SourceDto {
+    pub(super) id: String,
     protocol: String,
-    container: Option<String>,
+    pub(super) container: Option<String>,
     run_time_ticks: Option<i64>,
     #[serde(default)]
-    supports_direct_play: bool,
+    pub(super) supports_direct_play: bool,
     #[serde(default)]
     supports_direct_stream: bool,
     #[serde(default)]
-    supports_transcoding: bool,
-    transcoding_url: Option<String>,
+    pub(super) supports_transcoding: bool,
+    pub(super) transcoding_url: Option<String>,
     #[serde(default)]
     requires_opening: bool,
     #[serde(default)]
@@ -681,15 +740,22 @@ struct SourceDto {
     live_stream_id: Option<String>,
     video_type: Option<String>,
     iso_type: Option<String>,
-    path: Option<String>,
+    pub(super) path: Option<String>,
     #[serde(default)]
     required_http_headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     media_streams: Vec<StreamDto>,
-    default_audio_stream_index: Option<i32>,
+    pub(super) default_audio_stream_index: Option<i32>,
     default_subtitle_stream_index: Option<i32>,
 }
 impl SourceDto {
+    pub(super) fn streams<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a StreamDto> {
+        self.media_streams.iter().filter(move |s| s.kind == kind)
+    }
+    fn size(&self) -> Option<(u32, u32)> {
+        let video = self.streams("Video").next()?;
+        video.width.zip(video.height)
+    }
     fn browser_video(&self) -> bool {
         let video: Vec<_> = self
             .media_streams
@@ -730,17 +796,26 @@ impl SourceDto {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct StreamDto {
-    index: i32,
+pub(super) struct StreamDto {
+    pub(super) index: i32,
     #[serde(rename = "Type")]
     kind: String,
-    codec: Option<String>,
+    pub(super) codec: Option<String>,
     language: Option<String>,
     #[serde(default)]
     supports_external_stream: bool,
     #[serde(default)]
     is_external_url: bool,
-    bit_depth: Option<u32>,
+    pub(super) bit_depth: Option<u32>,
+    pub(super) width: Option<u32>,
+    pub(super) height: Option<u32>,
+    pub(super) pixel_format: Option<String>,
+    pub(super) video_range: Option<String>,
+    pub(super) video_range_type: Option<String>,
+    #[serde(default)]
+    pub(super) is_interlaced: bool,
+    #[serde(default)]
+    pub(super) is_external: bool,
     level: Option<f64>,
     channels: Option<u32>,
     #[serde(default)]

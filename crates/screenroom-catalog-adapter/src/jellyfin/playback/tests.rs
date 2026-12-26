@@ -2,6 +2,8 @@ use super::*;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod native;
+
 const SERVER: &str = r#"{"Id":"server","ServerName":"isolated","Version":"10.10.7"}"#;
 const PROFILES: &str =
     r#"[{"Id":"personal","Name":"Test","Policy":{"IsDisabled":false,"IsHidden":false}}]"#;
@@ -98,6 +100,7 @@ async fn fence_rechecks_after_discovery_before_mutation_without_followup_io() {
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -657,6 +660,8 @@ fn transport(adapter: &PlaybackAdapter) -> NegotiatedPlayback {
         resource: resource(adapter, "Videos/item/master.m3u8"),
         tracks: vec![],
         source_display_name: "Media".into(),
+        quality: None,
+        source_size: None,
         scope: scope(),
         audio_index: Some(1),
         subtitle_index: None,
@@ -980,6 +985,7 @@ async fn negotiation_prefers_direct_tracks_and_live_resume() {
                 capabilities: caps(),
                 position: Milliseconds::parse_decimal("100").unwrap(),
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1035,6 +1041,7 @@ async fn track_labels_are_safe_distinct_and_preserve_selection() {
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1111,6 +1118,7 @@ async fn track_language_rejects_unbounded_private_or_malformed_tags() {
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1147,6 +1155,7 @@ async fn negotiation_remux_transcode_and_unsupported_are_truthful() {
             capabilities: caps(),
             position: Milliseconds::parse_decimal("120000").unwrap(),
             selection: None,
+            quality: None,
         };
         let result = if forced {
             p.compatible_transcode(
@@ -1189,7 +1198,8 @@ async fn negotiation_remux_transcode_and_unsupported_are_truthful() {
                     item_id: "item",
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
-                    selection: None
+                    selection: None,
+                    quality: None,
                 }
             )
             .await
@@ -1211,7 +1221,8 @@ async fn negotiation_remux_transcode_and_unsupported_are_truthful() {
                     item_id: "item",
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
-                    selection: None
+                    selection: None,
+                    quality: None,
                 }
             )
             .await
@@ -1816,6 +1827,7 @@ async fn alternate_audio_remains_remuxed_across_subtitle_only_and_repeated_updat
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1836,6 +1848,7 @@ async fn alternate_audio_remains_remuxed_across_subtitle_only_and_repeated_updat
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
                     selection: Some(&selection),
+                    quality: None,
                 },
             )
             .await
@@ -1875,6 +1888,7 @@ async fn alternate_audio_remains_remuxed_across_subtitle_only_and_repeated_updat
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: Some(&selection),
+                quality: None,
             },
         )
         .await
@@ -1925,6 +1939,7 @@ async fn track_changes_require_confirmed_provider_choices_and_full_vtt_timing() 
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1940,6 +1955,7 @@ async fn track_changes_require_confirmed_provider_choices_and_full_vtt_timing() 
                 capabilities: caps(),
                 position: Milliseconds::parse_decimal("120000").unwrap(),
                 selection: Some(&selection),
+                quality: None,
             },
         )
         .await
@@ -1976,6 +1992,7 @@ async fn incompatible_subtitles_codecs_and_provider_choices_fail_closed() {
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -1996,6 +2013,7 @@ async fn incompatible_subtitles_codecs_and_provider_choices_fail_closed() {
                 },
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -2027,7 +2045,8 @@ async fn incompatible_subtitles_codecs_and_provider_choices_fail_closed() {
                     item_id: "item",
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
-                    selection: None
+                    selection: None,
+                    quality: None,
                 }
             )
             .await
@@ -2235,6 +2254,7 @@ async fn bounded_playlist_fetch_and_generated_track_labels_do_not_publish_provid
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -2428,6 +2448,7 @@ async fn jellyfin_subtitles_off_encode_sentinel_is_pinned_on_dispatched_hls_requ
                             capabilities: caps(),
                             position: Milliseconds::ZERO,
                             selection: None,
+                            quality: None,
                         },
                     )
                     .await
@@ -2494,6 +2515,7 @@ async fn subtitles_off_rejects_contradictory_or_unknown_hls_choices_before_strea
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
                     selection: None,
+                    quality: None,
                 },
             )
             .await
@@ -2587,6 +2609,7 @@ async fn initial_negotiation_pins_discovered_source_and_turns_provider_default_b
                 capabilities: caps(),
                 position: Milliseconds::ZERO,
                 selection: None,
+                quality: None,
             },
         )
         .await
@@ -2642,7 +2665,8 @@ async fn negotiation_rejects_unrequested_actual_subtitles_and_source_substitutio
                     item_id: "item",
                     capabilities: caps(),
                     position: Milliseconds::ZERO,
-                    selection: None
+                    selection: None,
+                    quality: None,
                 }
             )
             .await

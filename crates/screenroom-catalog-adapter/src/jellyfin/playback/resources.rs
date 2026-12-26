@@ -265,7 +265,12 @@ impl PlaybackAdapter {
                 || parts.iter().any(|s| s.eq_ignore_ascii_case("hls1")))
         {
             ResourceKind::Initialization
-        } else if filename == "stream.mp4" && parts.len() == 3 {
+        } else if parts.len() == 3
+            && matches!(
+                filename.as_str(),
+                "stream.mp4" | "stream.mkv" | "stream.webm"
+            )
+        {
             ResourceKind::DirectMedia
         } else {
             return Err(fail(Failure::ResourceRejected));
@@ -442,6 +447,12 @@ impl PlaybackAdapter {
                     mime.as_str(),
                     "video/mp2t" | "video/mp4" | "audio/mp4" | "application/octet-stream"
                 ),
+                ResourceKind::DirectMedia if resource.url.path().ends_with(".mkv") => {
+                    matches!(mime.as_str(), "video/x-matroska" | "video/matroska")
+                }
+                ResourceKind::DirectMedia if resource.url.path().ends_with(".webm") => {
+                    mime == "video/webm"
+                }
                 ResourceKind::Initialization | ResourceKind::DirectMedia => {
                     matches!(mime.as_str(), "video/mp4" | "audio/mp4")
                 }

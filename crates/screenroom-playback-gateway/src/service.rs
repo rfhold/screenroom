@@ -13,6 +13,7 @@ use screenroom_backend::{
 };
 use screenroom_catalog_adapter::jellyfin::{LiveJellyfin, playback as provider};
 use screenroom_proto::playback_gateway::v1::*;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -330,6 +331,15 @@ impl PlaybackService {
             start_position_ms: negotiated.start_position.decimal(),
             timeline_offset_ms: negotiated.timeline_offset.decimal(),
             compatible_used,
+            quality: negotiated.quality.map(public_quality),
+            source_width: negotiated
+                .quality
+                .and(negotiated.source_size)
+                .map(|(width, _)| width),
+            source_height: negotiated
+                .quality
+                .and(negotiated.source_size)
+                .map(|(_, height)| height),
         };
         let descriptor = serde_json::to_value(descriptor).map_err(|_| records::unavailable())?;
         let tracks = serde_json::to_value(tracks).map_err(|_| records::unavailable())?;
@@ -423,7 +433,14 @@ impl PlaybackService {
     ) -> Result<PlaybackSession, Status> {
         let scope = v::scope(request.scope.clone())?;
         let caps = request.client_capabilities.as_ref().unwrap();
-        let capabilities = json!({"mp4":caps.mp4,"h264":caps.h264,"aac":caps.aac,"native_hls":caps.native_hls,"mse_hls":caps.mse_hls,"webvtt":caps.webvtt});
+        let mut capabilities = json!({"mp4":caps.mp4,"h264":caps.h264,"aac":caps.aac,"native_hls":caps.native_hls,"mse_hls":caps.mse_hls,"webvtt":caps.webvtt});
+        // Absent keys keep the receipts of older clients unchanged.
+        if let Some(native) = &caps.native {
+            capabilities["native"] = json!(native);
+        }
+        if let Some(quality) = request.quality {
+            capabilities["quality"] = json!(quality);
+        }
         let normalized = json!({"start_policy":request.start_policy,"position_ms":request.position_ms.as_deref().map(v::position).transpose()?.map(|p|p.decimal())});
         let control = Capability::generate().map_err(records::database)?;
         let media = Capability::generate().map_err(records::database)?;
@@ -561,6 +578,7 @@ impl PlaybackService {
                         capabilities: provider_caps(caps),
                         position,
                         selection: None,
+                        quality: request.quality.and_then(provider_quality),
                     },
                 )
                 .await
@@ -613,7 +631,11 @@ impl PlaybackService {
             .map_err(records::database)?;
         let choices = request.track_choices.clone().unwrap_or_default();
         let fallback = request.compatible_transcode_fallback.unwrap_or(false);
-        let body = json!({"position_ms":v::position(&request.position_ms)?.decimal(),"audio_track_id":choices.audio_track_id,"subtitle_track_id":choices.subtitle_track_id,"subtitles_off":choices.subtitles_off,"compatible_transcode_fallback":fallback});
+        v::quality(request.quality)?;
+        let mut body = json!({"position_ms":v::position(&request.position_ms)?.decimal(),"audio_track_id":choices.audio_track_id,"subtitle_track_id":choices.subtitle_track_id,"subtitles_off":choices.subtitles_off,"compatible_transcode_fallback":fallback});
+        if let Some(quality) = request.quality {
+            body["quality"] = json!(quality);
+        }
         let operation = match self
             .repository
             .reserve(
@@ -718,6 +740,10 @@ impl PlaybackService {
             &replay,
         )?;
         let caps: Value = session.capabilities.clone();
+        let quality = request
+            .quality
+            .or_else(|| caps["quality"].as_i64().and_then(|q| q.try_into().ok()))
+            .and_then(provider_quality);
         let caps = provider::ClientCapabilities {
             mp4: caps["mp4"] == true,
             h264: caps["h264"] == true,
@@ -725,6 +751,10 @@ impl PlaybackService {
             native_hls: caps["native_hls"] == true,
             mse_hls: caps["mse_hls"] == true,
             webvtt: caps["webvtt"] == true,
+            native: PlaybackNativeSupport::deserialize(&caps["native"])
+                .ok()
+                .as_ref()
+                .map(provider_native),
         };
         let provider_failure = std::sync::atomic::AtomicI32::new(12);
         let run = async {
@@ -733,6 +763,7 @@ impl PlaybackService {
                 capabilities: caps,
                 position: v::position(&request.position_ms)?,
                 selection: Some(&selection),
+                quality,
             };
             let negotiated = if fallback {
                 let permit = provider::NegotiationBudget::from_recorded(false)
@@ -1082,7 +1113,49 @@ fn provider_caps(caps: &PlaybackClientCapabilities) -> provider::ClientCapabilit
         native_hls: caps.native_hls,
         mse_hls: caps.mse_hls,
         webvtt: caps.webvtt,
+        native: caps.native.as_ref().map(provider_native),
     }
+}
+
+fn provider_native(native: &PlaybackNativeSupport) -> provider::NativeSupport {
+    provider::NativeSupport::new(
+        native
+            .video
+            .iter()
+            .filter_map(|video| {
+                provider::VideoSupport::new(
+                    &video.codec,
+                    video.max_width,
+                    video.max_height,
+                    video.max_bit_depth,
+                )
+            })
+            .collect(),
+        native.audio_codecs.iter().map(String::as_str),
+        native.containers.iter().map(String::as_str),
+        native.hdr,
+    )
+}
+
+fn provider_quality(value: i32) -> Option<provider::Quality> {
+    Some(match PlaybackQuality::try_from(value).ok()? {
+        PlaybackQuality::Unspecified => return None,
+        PlaybackQuality::Auto => provider::Quality::Auto,
+        PlaybackQuality::Original => provider::Quality::Original,
+        PlaybackQuality::UltraHd => provider::Quality::UltraHd,
+        PlaybackQuality::FullHd => provider::Quality::FullHd,
+        PlaybackQuality::Hd => provider::Quality::Hd,
+    })
+}
+
+fn public_quality(value: provider::Quality) -> i32 {
+    (match value {
+        provider::Quality::Auto => PlaybackQuality::Auto,
+        provider::Quality::Original => PlaybackQuality::Original,
+        provider::Quality::UltraHd => PlaybackQuality::UltraHd,
+        provider::Quality::FullHd => PlaybackQuality::FullHd,
+        provider::Quality::Hd => PlaybackQuality::Hd,
+    }) as i32
 }
 
 #[tonic::async_trait]

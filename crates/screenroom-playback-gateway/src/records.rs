@@ -27,6 +27,13 @@ pub(crate) struct Descriptor {
     pub start_position_ms: String,
     pub timeline_offset_ms: String,
     pub compatible_used: bool,
+    /// Present only when the client asked for a quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_height: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +93,9 @@ pub(crate) fn public(
             duration_ms: d.duration_ms.clone(),
             start_position_ms: d.start_position_ms.clone(),
             timeline_offset_ms: d.timeline_offset_ms.clone(),
+            quality: d.quality,
+            source_width: d.source_width,
+            source_height: d.source_height,
         });
     Ok(PlaybackSession {
         session_id: session.id.to_string(),
@@ -240,6 +250,9 @@ mod tests {
                     start_position_ms: "9000".into(),
                     timeline_offset_ms: "0".into(),
                     compatible_used: false,
+                    quality: None,
+                    source_width: None,
+                    source_height: None,
                 })
                 .unwrap(),
             ),

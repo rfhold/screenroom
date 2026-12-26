@@ -6,8 +6,10 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
+mod native;
 mod negotiation;
 mod resources;
+pub use native::{NativeSupport, Quality, VideoSupport};
 pub use negotiation::*;
 pub use resources::*;
 
