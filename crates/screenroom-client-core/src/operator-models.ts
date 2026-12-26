@@ -62,3 +62,11 @@ export interface OperatorConnection { id: string; source_id: string; source_key:
 export interface OperatorSavedConnection { connection: OperatorConnection; policy_id: string; policy_version: bigint; run_id: string | null }
 export interface OperatorConnectionPage { items: OperatorConnection[]; next_after: string | null }
 export type OperatorConnectionErrorCode = 'invalid_connection' | 'invalid_discovery' | 'invalid_credentials' | 'credentials_rejected' | 'invalid_server_identity' | 'invalid_selection' | 'profile_unavailable' | 'library_unavailable' | 'unsupported_library' | 'unsupported_library_scope' | 'selection_capacity' | 'local_user_unavailable' | 'request_conflict' | 'request_expired' | 'server_identity_mismatch' | 'server_already_connected' | 'connection_unavailable' | 'credential_store_unavailable' | 'discovery_unavailable';
+// Sync values are plain numbers and strings, never bigint.
+export interface OperatorSync { as_of: string; jobs: OperatorSyncJob[] }
+export interface OperatorSyncJob { source_id: string; connection_name: string; server_version: string | null; state: 'running' | 'waiting' | 'off'; interval_seconds: number; next_run_at: string | null; libraries: OperatorSyncLibrary[]; current: OperatorSyncRun | null; history: OperatorSyncRun[] }
+export interface OperatorSyncLibrary { id: string; title: string; kind: 'movies' | 'television' | 'collections' | null; titles: number; posters: number; missing_posters: number }
+export interface OperatorSyncRun { id: string; started_at: string; finished_at: string | null; result: 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'; trigger: 'automatic' | 'manual' | null; phase: 'libraries' | 'titles' | 'collections' | 'artwork' | 'finishing' | null; done: number | null; total: number | null; titles: number; artwork_saved: number; problems: number; reason: string | null; message: string | null }
+export interface OperatorSyncStarted { run: OperatorSyncRun }
+export interface OperatorSyncLog { items: OperatorSyncLogEntry[]; next_after: string | null }
+export interface OperatorSyncLogEntry { id: string; at: string; level: 'info' | 'warning' | 'error'; event: string; code: string | null; title: string | null; attempt: number | null; message: string }

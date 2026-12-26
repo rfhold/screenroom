@@ -110,6 +110,9 @@ fixture_methods! {
     list_redrives => "ListRedrives";
     redrive_job => "RedriveJob";
     observe_queue => "ObserveQueue";
+    get_sync => "GetSync";
+    run_sync => "RunSync";
+    list_sync_log => "ListSyncLog";
 }
 
 impl Server {
@@ -1334,4 +1337,36 @@ async fn deadlines_and_cancel_all_cover_mutations_and_new_generation() {
         Err(OperatorError::Cancelled { ambiguous: true })
     ));
     assert!(client.health().await.unwrap().ready);
+}
+
+#[tokio::test]
+async fn sync_calls_use_plain_values_and_reject_bad_input() {
+    let run = serde_json::json!({"id":ID,"started_at":"2026-12-25T00:00:00Z","finished_at":null,"result":"running","trigger":"automatic","phase":"artwork","done":12,"total":40,"titles":100,"artwork_saved":12,"problems":0,"reason":null,"message":null});
+    let sync = serde_json::json!({"as_of":"2026-12-25T00:00:00Z","jobs":[{"source_id":ID,"connection_name":"Synthetic","server_version":null,"state":"running","interval_seconds":21600,"next_run_at":null,"libraries":[{"id":"movies","title":"Movies","kind":"movies","titles":3,"posters":1,"missing_posters":1}],"current":run,"history":[]}]});
+    let server = Server::new(200, sync.to_string(), 0, false);
+    let result = server.client(1000).get_sync().await.unwrap();
+    assert_eq!(serde_json::to_value(&result).unwrap(), sync);
+    assert_eq!(server.requests.lock().unwrap()[0].rpc, "GetSync");
+
+    let started = serde_json::json!({ "run": run });
+    let server = Server::new(200, started.to_string(), 0, false);
+    let client = server.client(1000);
+    let result = client.run_sync(ID.into()).await.unwrap();
+    assert_eq!(serde_json::to_value(&result).unwrap(), started);
+    assert_eq!(server.requests.lock().unwrap()[0].rpc, "RunSync");
+    assert!(client.run_sync("nope".into()).await.is_err());
+
+    let log = serde_json::json!({"items":[{"id":"run:started","at":"2026-12-25T00:00:00Z","level":"info","event":"started","code":null,"title":null,"attempt":null,"message":"Sync started."}],"next_after":null});
+    let server = Server::new(200, log.to_string(), 0, false);
+    let client = server.client(1000);
+    let result = client
+        .list_sync_log(ID.into(), ID.into(), None, 200)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(&result).unwrap(), log);
+    assert_eq!(server.requests.lock().unwrap()[0].rpc, "ListSyncLog");
+    assert!(matches!(
+        client.list_sync_log(ID.into(), ID.into(), None, 201).await,
+        Err(OperatorError::Invalid)
+    ));
 }

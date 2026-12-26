@@ -625,3 +625,73 @@ impl std::fmt::Display for OperatorConnectionErrorCode {
         f.write_str(self.as_str())
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSync {
+    pub as_of: String,
+    pub jobs: Vec<OperatorSyncJob>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncJob {
+    pub source_id: String,
+    pub connection_name: String,
+    pub server_version: Option<String>,
+    pub state: String,
+    pub interval_seconds: i64,
+    pub next_run_at: Option<String>,
+    pub libraries: Vec<OperatorSyncLibrary>,
+    pub current: Option<OperatorSyncRun>,
+    pub history: Vec<OperatorSyncRun>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncLibrary {
+    pub id: String,
+    pub title: String,
+    pub kind: Option<String>,
+    pub titles: i64,
+    pub posters: i64,
+    pub missing_posters: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncRun {
+    pub id: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub result: String,
+    pub trigger: Option<String>,
+    pub phase: Option<String>,
+    pub done: Option<i64>,
+    pub total: Option<i64>,
+    pub titles: i64,
+    pub artwork_saved: i64,
+    pub problems: i64,
+    pub reason: Option<String>,
+    pub message: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncStarted {
+    pub run: OperatorSyncRun,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncLog {
+    pub items: Vec<OperatorSyncLogEntry>,
+    pub next_after: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct OperatorSyncLogEntry {
+    pub id: String,
+    pub at: String,
+    pub level: String,
+    pub event: String,
+    pub code: Option<String>,
+    pub title: Option<String>,
+    pub attempt: Option<i64>,
+    pub message: String,
+}

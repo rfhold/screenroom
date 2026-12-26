@@ -38,6 +38,13 @@ fn to<T: serde::Serialize>(value: Result<T, OperatorError>) -> Result<JsValue, J
         )
         .map_err(|_| error(OperatorError::InvalidResponse { ambiguous: false }))
 }
+/// Plain JavaScript numbers instead of bigint.
+fn to_plain<T: serde::Serialize>(value: Result<T, OperatorError>) -> Result<JsValue, JsValue> {
+    value
+        .map_err(error)?
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|_| error(OperatorError::InvalidResponse { ambiguous: false }))
+}
 
 #[wasm_bindgen(js_name = OperatorClient)]
 pub struct WasmOperatorClient {
@@ -265,5 +272,27 @@ impl WasmOperatorClient {
         #[wasm_bindgen(unchecked_param_type = "OperatorDiagnosticsRequest")] input: JsValue,
     ) -> Result<JsValue, JsValue> {
         to(self.inner.indexing_queue(from(input)?).await)
+    }
+    #[wasm_bindgen(unchecked_return_type = "OperatorSync")]
+    pub async fn get_sync(&self) -> Result<JsValue, JsValue> {
+        to_plain(self.inner.get_sync().await)
+    }
+    #[wasm_bindgen(unchecked_return_type = "OperatorSyncStarted")]
+    pub async fn run_sync(&self, source_id: String) -> Result<JsValue, JsValue> {
+        to_plain(self.inner.run_sync(source_id).await)
+    }
+    #[wasm_bindgen(unchecked_return_type = "OperatorSyncLog")]
+    pub async fn list_sync_log(
+        &self,
+        source_id: String,
+        run_id: String,
+        #[wasm_bindgen(unchecked_param_type = "string | null")] after: Option<String>,
+        limit: u32,
+    ) -> Result<JsValue, JsValue> {
+        to_plain(
+            self.inner
+                .list_sync_log(source_id, run_id, after, limit)
+                .await,
+        )
     }
 }

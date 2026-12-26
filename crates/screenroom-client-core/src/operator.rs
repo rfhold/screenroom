@@ -254,7 +254,7 @@ impl OperatorClient {
             response_id(run, None, true)?;
         }
         if result.policy_version < 1
-            || result.run_id.is_some() != input.refresh
+            || input.refresh && result.run_id.is_none()
             || result.connection.display_name.contains(&input.api_key)
             || result.connection.server_version.contains(&input.api_key)
         {
@@ -674,6 +674,52 @@ impl OperatorClient {
             return Err(OperatorError::InvalidResponse { ambiguous: false });
         }
         Ok(result)
+    }
+    /// Every connection's sync, its libraries, the sync in progress and recent history.
+    pub async fn get_sync(&self) -> Result<OperatorSync, OperatorError> {
+        let result: OperatorSync = self.request("sync", None, None, false).await?;
+        for job in &result.jobs {
+            response_id(&job.source_id, None, false)?;
+            for run in job.current.iter().chain(&job.history) {
+                response_id(&run.id, None, false)?;
+            }
+        }
+        Ok(result)
+    }
+    /// Starts a sync, or returns the one in progress. Repeating it is safe.
+    pub async fn run_sync(&self, source_id: String) -> Result<OperatorSyncStarted, OperatorError> {
+        uuid(&source_id)?;
+        let result: OperatorSyncStarted = self
+            .request(
+                &format!("sync/{source_id}"),
+                None,
+                Some(b"{}".to_vec()),
+                false,
+            )
+            .await?;
+        response_id(&result.run.id, None, false)?;
+        Ok(result)
+    }
+    /// Failures, retries and milestones of one sync, newest first.
+    pub async fn list_sync_log(
+        &self,
+        source_id: String,
+        run_id: String,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<OperatorSyncLog, OperatorError> {
+        uuid(&source_id)?;
+        uuid(&run_id)?;
+        if !(1..=200).contains(&limit) {
+            return Err(OperatorError::Invalid);
+        }
+        self.request(
+            &format!("sync/{source_id}/{run_id}"),
+            Some((&OperatorPage { after, limit }, false, None)),
+            None,
+            false,
+        )
+        .await
     }
 }
 
@@ -1098,6 +1144,11 @@ impl OperatorClient {
                     ],
                     true,
                 ) => send!(redrive_job, source_id = source, run_id = run, job_id = job),
+                (["sync"], false) => send!(get_sync),
+                (["sync", source], true) => send!(run_sync, source_id = source),
+                (["sync", source, run], false) => {
+                    send!(list_sync_log, source_id = source, run_id = run)
+                }
                 (["indexing", "queue"], true) => send!(observe_queue),
                 _ => return Err(OperatorError::Invalid),
             }
