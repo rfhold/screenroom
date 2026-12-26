@@ -1,7 +1,7 @@
 # Screenroom Web
 
 Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** shows the connected servers and their syncs.
-Home shows a horizontal **Continue watching** row when available and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
+Home shows a horizontal **Continue watching** row when available, then rows of recently released movies, recently added movies, recently released TV, and recently added TV, and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
 Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. Scrolling never moves the selection. In Search, Enter moves from the query to the first result.
 The Rust WASM client core reads metadata, artwork, credits, ratings, and search through the persistent backend's public gRPC-Web API.
 Managed Jellyfin connections supply real provider data through backend adapters; the app contains no catalog snapshots or image bundles.

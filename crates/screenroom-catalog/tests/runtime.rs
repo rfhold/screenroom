@@ -775,7 +775,12 @@ async fn persisted_catalog_contract() {
         media.branding(&hydration_scope, 8).await.unwrap()[0].revision,
         1
     );
-    ingest.cancel_run(pending.id).await.unwrap();
+    // Its image job must not be the next one claimed.
+    sqlx::query("DELETE FROM queue.jobs WHERE scope_id=$1 AND state='ready'")
+        .bind(pending.id)
+        .execute(&admin)
+        .await
+        .unwrap();
     let runtime = PgPoolOptions::new()
         .max_connections(4)
         .after_connect(|c, _| {
@@ -1122,6 +1127,51 @@ async fn persisted_catalog_contract() {
         }
     }
     progress_mode.store(0, Ordering::SeqCst);
+    let set_dates =
+        "UPDATE catalog.source_items SET released_on=$2::date,added_at=$2::date WHERE source_id=$1";
+    sqlx::query(set_dates)
+        .bind(source.id)
+        .bind(Some("2026-01-01"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let recent = browse
+        .get_home(home(&key, ALICE))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        recent
+            .rows
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "continue-watching",
+            "released-movies",
+            "added-movies",
+            "released-shows",
+            "added-shows",
+            "catalog"
+        ]
+    );
+    assert!(
+        recent.rows[1..3]
+            .iter()
+            .all(|row| row.items.iter().all(|i| i.kind == "Movie"))
+    );
+    assert!(
+        recent.rows[3..5]
+            .iter()
+            .all(|row| row.items.iter().all(|i| i.kind == "Series"))
+    );
+    assert_eq!(recent.rows[5].items, neutral.rows[1].items);
+    sqlx::query(set_dates)
+        .bind(source.id)
+        .bind(None::<&str>)
+        .execute(&admin)
+        .await
+        .unwrap();
     let art_page = details
         .list_artwork(ListArtworkRequest {
             scope: Some(SourceLibraryScope {

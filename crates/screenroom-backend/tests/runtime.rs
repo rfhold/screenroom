@@ -17,6 +17,184 @@ mod neutral_image;
 
 #[tokio::test]
 #[ignore = "requires explicitly configured disposable PostgreSQL 18 + pgvector admin URL"]
+async fn postgres_recent_titles() {
+    let url = std::env::var("SCREENROOM_TEST_DATABASE_URL").unwrap();
+    let admin = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
+        .await
+        .unwrap();
+    let (name, pool) = database(&admin, &url).await;
+    MIGRATOR.run(&pool).await.unwrap();
+    let catalog_pool = runtime_pool(&pool, "screenroom_catalog").await;
+    let catalog = CatalogRepository::new(catalog_pool.clone());
+    let operator = IngestRepository::new(catalog_pool.clone());
+    let worker_pool = runtime_pool(&pool, "screenroom_worker").await;
+    let ingest = IngestRepository::new(worker_pool.clone());
+    let source = catalog
+        .configure_source("recent", "jellyfin", &json!({}), &json!({}))
+        .await
+        .unwrap();
+    let library = catalog
+        .configure_library(source.id, "recent-library", "recent-library", "Recent")
+        .await
+        .unwrap();
+    let policy = operator
+        .create_policy(
+            source.id,
+            &policy(json!({"library_ids":["recent-library"]})),
+        )
+        .await
+        .unwrap();
+    operator.start_run(policy.id).await.unwrap();
+    let claim = ingest.claim("recent", 60).await.unwrap().unwrap();
+    let dated = |id: &str, kind: &str, parent: Option<&str>, released: Value, added: Value| {
+        let mut write = item(id, kind, "recent-library", id);
+        write.parent_public_id = parent.map(Into::into);
+        write.metadata["release_date"] = released;
+        write.metadata["added_at"] = added;
+        write
+    };
+    let none = Value::Null;
+    ingest
+        .commit_fixture_page(
+            &claim,
+            &page(
+                vec![
+                    dated(
+                        "movie-old",
+                        "movie",
+                        None,
+                        json!("1999-01-01"),
+                        json!("2026-02-01T00:00:00.0000000Z"),
+                    ),
+                    dated(
+                        "movie-new",
+                        "movie",
+                        None,
+                        json!("2026-01-01"),
+                        json!("2026-01-01T00:00:00Z"),
+                    ),
+                    dated(
+                        "movie-unreleased",
+                        "movie",
+                        None,
+                        json!("9000-01-01"),
+                        json!("2025-01-01T00:00:00Z"),
+                    ),
+                    dated(
+                        "movie-undated",
+                        "movie",
+                        None,
+                        none.clone(),
+                        json!("not a date"),
+                    ),
+                    // An old show with a new episode beats a newer show without one.
+                    dated(
+                        "show-old",
+                        "series",
+                        None,
+                        json!("1990-01-01"),
+                        json!("2020-01-01T00:00:00Z"),
+                    ),
+                    dated(
+                        "show-old-s1",
+                        "season",
+                        Some("show-old"),
+                        none.clone(),
+                        none.clone(),
+                    ),
+                    dated(
+                        "show-old-e1",
+                        "episode",
+                        Some("show-old-s1"),
+                        json!("2026-01-05"),
+                        json!("2026-03-01T00:00:00Z"),
+                    ),
+                    dated(
+                        "show-old-e2",
+                        "episode",
+                        Some("show-old-s1"),
+                        json!("9000-01-01"),
+                        none.clone(),
+                    ),
+                    dated(
+                        "show-new",
+                        "series",
+                        None,
+                        json!("2025-01-01"),
+                        json!("2026-02-01T00:00:00Z"),
+                    ),
+                    // An episode may sit directly under its show.
+                    dated("show-flat", "series", None, none.clone(), none.clone()),
+                    dated(
+                        "show-flat-e1",
+                        "episode",
+                        Some("show-flat"),
+                        json!("2024-01-01"),
+                        json!("2026-04-01T00:00:00Z"),
+                    ),
+                    dated("show-undated", "series", None, none.clone(), none),
+                ],
+                Completion::Complete {
+                    evidence: json!({}),
+                },
+                json!({}),
+            ),
+        )
+        .await
+        .unwrap();
+    let scope = Scope {
+        source_keys: vec![source.source_key.clone()],
+        ..Scope::default()
+    };
+    for (recent, limit, expected) in [
+        (Recent::ReleasedMovies, 24, vec!["movie-new", "movie-old"]),
+        (
+            Recent::AddedMovies,
+            24,
+            vec!["movie-old", "movie-new", "movie-unreleased"],
+        ),
+        (
+            Recent::ReleasedShows,
+            24,
+            vec!["show-old", "show-new", "show-flat"],
+        ),
+        (
+            Recent::AddedShows,
+            24,
+            vec!["show-flat", "show-old", "show-new"],
+        ),
+        (Recent::AddedShows, 1, vec!["show-flat"]),
+    ] {
+        let rows = catalog.recent(&scope, recent, limit).await.unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row.public_id.as_str()).collect();
+        assert_eq!(ids, expected, "{recent:?}");
+    }
+    let elsewhere = Scope {
+        library_ids: vec!["other".into()],
+        ..scope
+    };
+    for recent in [Recent::ReleasedMovies, Recent::AddedShows] {
+        assert!(
+            catalog
+                .recent(&elsewhere, recent, 24)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    catalog_pool.close().await;
+    worker_pool.close().await;
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly configured disposable PostgreSQL 18 + pgvector admin URL"]
 async fn postgres_item_context_scope_and_source_ownership() {
     let url = std::env::var("SCREENROOM_TEST_DATABASE_URL").unwrap();
     let admin = PgPoolOptions::new()

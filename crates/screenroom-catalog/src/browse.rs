@@ -1,7 +1,26 @@
 use crate::{Catalog, mapping, page, status};
-use screenroom_backend::{Uuid, catalog::CreditCursor};
+use screenroom_backend::{
+    Uuid,
+    catalog::{CreditCursor, Recent},
+};
 use screenroom_proto::catalog::v1::*;
 use tonic::{Request, Response, Status};
+
+const RECENT_TITLES: u32 = 24;
+const RECENT_ROWS: [(Recent, &str, &str); 4] = [
+    (
+        Recent::ReleasedMovies,
+        "released-movies",
+        "Recently released movies",
+    ),
+    (Recent::AddedMovies, "added-movies", "Recently added movies"),
+    (
+        Recent::ReleasedShows,
+        "released-shows",
+        "Recently released TV",
+    ),
+    (Recent::AddedShows, "added-shows", "Recently added TV"),
+];
 
 #[tonic::async_trait]
 impl browse_service_server::BrowseService for Catalog {
@@ -13,8 +32,35 @@ impl browse_service_server::BrowseService for Catalog {
         let deadline = crate::progress::Deadline::from_metadata(request.metadata())?;
         let r = request.into_inner();
         let scope = page::scope(&r.source_id, &r.library_id)?;
-        let rows = self.catalog.list(&scope, None, 50).await.map_err(status)?;
-        let items = self.hydrate_items(&scope, rows, user.as_deref()).await?;
+        let mut titles = self.catalog.list(&scope, None, 50).await.map_err(status)?;
+        let catalog_titles = titles.len();
+        let mut counts = Vec::with_capacity(RECENT_ROWS.len());
+        for (recent, ..) in RECENT_ROWS {
+            let rows = self
+                .catalog
+                .recent(&scope, recent, RECENT_TITLES)
+                .await
+                .map_err(status)?;
+            counts.push(rows.len());
+            titles.extend(rows);
+        }
+        // Read together, so five rows cost one look at posters and watched state.
+        let mut items = self
+            .hydrate_items(&scope, titles, user.as_deref())
+            .await?
+            .into_iter();
+        let catalog: Vec<_> = items.by_ref().take(catalog_titles).collect();
+        let recent: Vec<_> = RECENT_ROWS
+            .into_iter()
+            .zip(counts)
+            .map(|((_, id, title), count)| HomeRow {
+                id: id.into(),
+                title: title.into(),
+                items: items.by_ref().take(count).collect(),
+                read_error: None,
+            })
+            .filter(|row| !row.items.is_empty())
+            .collect();
         let (progress, read_error) = match self.continue_watching(user, &scope, deadline).await {
             Ok(items) => (items, None),
             Err(_) => (
@@ -25,22 +71,20 @@ impl browse_service_server::BrowseService for Catalog {
                 }),
             ),
         };
-        Ok(Response::new(GetHomeResponse {
-            rows: vec![
-                HomeRow {
-                    id: "continue-watching".into(),
-                    title: "Continue watching".into(),
-                    items: progress,
-                    read_error,
-                },
-                HomeRow {
-                    id: "catalog".into(),
-                    title: "Catalog".into(),
-                    items,
-                    read_error: None,
-                },
-            ],
-        }))
+        let mut rows = vec![HomeRow {
+            id: "continue-watching".into(),
+            title: "Continue watching".into(),
+            items: progress,
+            read_error,
+        }];
+        rows.extend(recent);
+        rows.push(HomeRow {
+            id: "catalog".into(),
+            title: "Catalog".into(),
+            items: catalog,
+            read_error: None,
+        });
+        Ok(Response::new(GetHomeResponse { rows }))
     }
     async fn list_libraries(
         &self,

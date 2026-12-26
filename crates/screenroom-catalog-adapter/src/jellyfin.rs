@@ -125,6 +125,10 @@ pub struct Item {
     pub provider_ids: BTreeMap<String, String>,
     pub artwork: Vec<Artwork>,
     pub runtime_seconds: Option<u64>,
+    /// `YYYY-MM-DD`.
+    pub release_date: Option<String>,
+    /// When the server got the title, in RFC 3339.
+    pub added_at: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Collection {
@@ -487,7 +491,7 @@ impl LiveJellyfin {
                 &["Items"],
                 &[
                     ("Ids", id.into()),
-                    ("Fields", "Overview,ProviderIds,ParentId".into()),
+                    ("Fields", "Overview,ProviderIds,ParentId,DateCreated".into()),
                     ("Limit", "1".into()),
                 ],
             )
@@ -613,6 +617,12 @@ impl LiveJellyfin {
             provider_ids: dto.provider_ids,
             artwork,
             runtime_seconds: dto.run_time_ticks.map(ticks).transpose()?,
+            release_date: dto
+                .premiere_date
+                .as_deref()
+                .and_then(date)
+                .map(|date| date.format("%Y-%m-%d").to_string()),
+            added_at: dto.date_created.filter(|value| date(value).is_some()),
         })
     }
 }
@@ -666,6 +676,14 @@ fn validate_config(config: &JellyfinConfig) -> Result<Url> {
     }
     network::validate_url(&base)?;
     Ok(base)
+}
+/// The UTC day of a server timestamp. Servers write year 1 for an unknown date.
+fn date(value: &str) -> Option<chrono::NaiveDate> {
+    use chrono::Datelike;
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|time| time.to_utc().date_naive())
+        .filter(|date| (1800..=9999).contains(&date.year()))
 }
 fn transport(error: reqwest::Error) -> Error {
     if let Some(classified) = network::classify(&error) {
@@ -747,7 +765,7 @@ fn page_query(library: &str, offset: u32, limit: u32) -> Result<Vec<(&'static st
         ("StartIndex", offset.to_string()),
         ("Limit", limit.to_string()),
         ("IncludeItemTypes", "Movie,Series,Season,Episode".into()),
-        ("Fields", "Overview,ProviderIds,ParentId".into()),
+        ("Fields", "Overview,ProviderIds,ParentId,DateCreated".into()),
         ("EnableTotalRecordCount", "true".into()),
         ("SortBy", "SortName,Id".into()),
         ("SortOrder", "Ascending".into()),
@@ -820,6 +838,8 @@ struct ItemDto {
     production_year: Option<u32>,
     index_number: Option<u32>,
     run_time_ticks: Option<i64>,
+    premiere_date: Option<String>,
+    date_created: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     provider_ids: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "null_default")]

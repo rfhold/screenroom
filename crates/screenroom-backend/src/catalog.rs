@@ -5,6 +5,22 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// The rows of recent titles on Home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recent {
+    ReleasedMovies,
+    AddedMovies,
+    ReleasedShows,
+    AddedShows,
+}
+
+fn released_on(metadata: &Value) -> Option<chrono::NaiveDate> {
+    metadata["release_date"].as_str()?.parse().ok()
+}
+fn added_at(metadata: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    metadata["added_at"].as_str()?.parse().ok()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Scope {
     pub source_keys: Vec<String>,
@@ -340,6 +356,54 @@ impl CatalogRepository {
             .fetch_all(&self.pool)
             .await?)
     }
+    /// Newest first. A show counts as its newest episode, or as itself while no
+    /// episode has a date. Titles without a date, or not out yet, are left out.
+    pub async fn recent(
+        &self,
+        scope: &Scope,
+        recent: Recent,
+        limit: u32,
+    ) -> Result<Vec<CatalogItem>> {
+        scope.validate()?;
+        if !(1..=200).contains(&limit) {
+            return Err(Error::Invalid("limit"));
+        }
+        let date = match recent {
+            Recent::ReleasedMovies | Recent::ReleasedShows => "released_on",
+            Recent::AddedMovies | Recent::AddedShows => "added_at",
+        };
+        let dated = match recent {
+            Recent::ReleasedMovies | Recent::AddedMovies => format!(
+                "{}, dated AS (SELECT *,{date} AS dated_at FROM eligible WHERE precedence=1)",
+                eligible_only("i.kind='movie'")
+            ),
+            Recent::ReleasedShows | Recent::AddedShows => format!(
+                "{}, episodes AS (
+                    SELECT CASE WHEN p.kind='season' THEN p.parent_id ELSE p.id END AS series_id,
+                        si.source_id AS episode_source,max(si.{date}) AS newest
+                    FROM catalog.items i JOIN catalog.items p ON p.id=i.parent_id
+                    JOIN catalog.source_items si ON si.item_id=i.id AND si.state='enabled'
+                    WHERE i.kind='episode' AND si.{date}<=now() GROUP BY 1,2
+                ), dated AS (
+                    SELECT eligible.*,COALESCE(newest,{date}) AS dated_at FROM eligible
+                    LEFT JOIN episodes ON series_id=item_id AND episode_source=source_id
+                    WHERE precedence=1
+                )",
+                eligible_only("i.kind='series'")
+            ),
+        };
+        let sql = format!(
+            "{dated} SELECT {ITEM_COLUMNS} FROM dated WHERE dated_at<=now() ORDER BY dated_at DESC,public_id LIMIT $5"
+        );
+        Ok(sqlx::query_as(&sql)
+            .bind(&scope.source_keys)
+            .bind(&scope.library_ids)
+            .bind(&scope.providers)
+            .bind(&scope.kinds)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?)
+    }
     pub async fn get(&self, scope: &Scope, public_id: &str) -> Result<Option<CatalogItem>> {
         scope.validate()?;
         let sql = format!(
@@ -589,8 +653,8 @@ pub(crate) async fn write_item(
     };
     let canonical: Uuid=sqlx::query_scalar("INSERT INTO catalog.items(public_id,kind,parent_id) VALUES($1,$2,$3) ON CONFLICT(public_id) DO UPDATE SET updated_at=now() WHERE catalog.items.kind=EXCLUDED.kind AND catalog.items.parent_id IS NOT DISTINCT FROM EXCLUDED.parent_id RETURNING id")
         .bind(&item.public_id).bind(&item.kind).bind(parent).fetch_optional(&mut **tx).await?.ok_or(Error::Invalid("canonical identity conflict"))?;
-    let id: Uuid=sqlx::query_scalar("INSERT INTO catalog.source_items(source_id,item_id,external_id,source_revision,metadata,provenance,content_hash) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(source_id,external_id) DO UPDATE SET source_revision=EXCLUDED.source_revision,metadata=EXCLUDED.metadata,provenance=EXCLUDED.provenance,content_hash=EXCLUDED.content_hash,state='enabled',updated_at=now() WHERE catalog.source_items.item_id=EXCLUDED.item_id RETURNING id")
-        .bind(source).bind(canonical).bind(&item.external_id).bind(&item.source_revision).bind(&item.metadata).bind(&item.provenance).bind(&item.content_hash).fetch_optional(&mut **tx).await?.ok_or(Error::Invalid("source identity conflict"))?;
+    let id: Uuid=sqlx::query_scalar("INSERT INTO catalog.source_items(source_id,item_id,external_id,source_revision,metadata,provenance,content_hash,released_on,added_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(source_id,external_id) DO UPDATE SET source_revision=EXCLUDED.source_revision,metadata=EXCLUDED.metadata,provenance=EXCLUDED.provenance,content_hash=EXCLUDED.content_hash,released_on=EXCLUDED.released_on,added_at=EXCLUDED.added_at,state='enabled',updated_at=now() WHERE catalog.source_items.item_id=EXCLUDED.item_id RETURNING id")
+        .bind(source).bind(canonical).bind(&item.external_id).bind(&item.source_revision).bind(&item.metadata).bind(&item.provenance).bind(&item.content_hash).bind(released_on(&item.metadata)).bind(added_at(&item.metadata)).fetch_optional(&mut **tx).await?.ok_or(Error::Invalid("source identity conflict"))?;
     for library in &item.library_external_ids {
         let affected=sqlx::query("INSERT INTO catalog.library_items(library_id,source_item_id,source_id,last_seen_run_id) SELECT id,$2,$3,$4 FROM catalog.libraries WHERE source_id=$3 AND external_id=$1 AND state='enabled' ON CONFLICT(library_id,source_item_id) DO UPDATE SET last_seen_run_id=EXCLUDED.last_seen_run_id,state='enabled'")
             .bind(library).bind(id).bind(source).bind(run).execute(&mut **tx).await?.rows_affected();

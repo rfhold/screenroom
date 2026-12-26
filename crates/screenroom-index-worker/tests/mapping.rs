@@ -40,12 +40,16 @@ async fn jellyfin_mapping_keeps_provider_identity_hierarchy_and_document_without
         provider_ids: BTreeMap::from([("imdb".into(), "tt123".into())]),
         artwork: vec![],
         runtime_seconds: Some(120),
+        release_date: Some("2026-03-01".into()),
+        added_at: Some("2026-03-02T04:05:06.0000000Z".into()),
     };
     let write = map_item(&adapter, &item, "library").unwrap();
     assert_eq!(write.external_id, "episode");
     assert_eq!(write.parent_public_id, Some(adapter.public_id("season")));
     assert_eq!(write.external_ids[0].external_id, "tt123");
     assert!(write.document.contains("Source supplied overview"));
+    assert_eq!(write.metadata["release_date"], "2026-03-01");
+    assert_eq!(write.metadata["added_at"], "2026-03-02T04:05:06.0000000Z");
     assert!(write.credits.is_empty());
     assert!(write.metadata["metadata_rights"].is_null());
     assert_eq!(write.provenance["provider"], "jellyfin");

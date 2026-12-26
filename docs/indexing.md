@@ -300,6 +300,7 @@ The durable window records scope, the prior checkpoint, the overlap lower bound,
 Only fully settled successful whole-policy work permits watermark advancement.
 Interrupted or incomplete polls retain the previous checkpoint; idempotent replay tolerates overlap.
 An item creation timestamp does not substitute for a metadata modification watermark.
+Premiere and creation dates are stored only to order the recent rows on Home.
 
 The adapter admits stable three-component Jellyfin 10.11.x and 12.x versions; unknown versions and prereleases require a full scan.
 Jellyfin 12.0 through 12.4 source filters on `DateLastSaved >= MinDateLastSaved`, and item and image updates advance that date.

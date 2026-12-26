@@ -242,6 +242,7 @@ fn revision(item: &Item) -> Result<MetadataRevision> {
         "kind": item.kind, "title": item.title, "overview": item.overview,
         "year": item.year, "index": item.index, "providers": item.provider_ids,
         "artwork": artwork, "runtime_seconds": item.runtime_seconds,
+        "release_date": item.release_date, "added_at": item.added_at,
     }))
     .map(MetadataRevision)
     .map_err(|_| Error::InvalidResponse)

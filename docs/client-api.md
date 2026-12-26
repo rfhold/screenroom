@@ -319,7 +319,7 @@ Envoy routes both public packages through the same local endpoint.
 
 | Service / RPC | Core method | Result and behavior |
 | --- | --- | --- |
-| `BrowseService/GetHome` | `get_home(scope)` | Scoped rows; mapped local users receive Continue Watching state, independent of watched snapshots. |
+| `BrowseService/GetHome` | `get_home(scope)` | Scoped rows in order: Continue Watching, recently released movies, recently added movies, recently released TV, recently added TV, Catalog. Empty recent rows are left out. A show counts as its newest episode, and titles that are not out yet stay out of the released rows. Mapped local users receive Continue Watching state, independent of watched snapshots. |
 | `BrowseService/ListLibraries` | `list_libraries(source_id, page)` | Paginated stable library identifiers and titles. |
 | `BrowseService/ListLibraryItems` | `list_library_items(scope, page)` | Scoped top-level library items. |
 | `CatalogService/GetCatalogInfo` | `get_catalog_info()` | Bounded ordered notices, branding, and persisted snapshot timestamp. |

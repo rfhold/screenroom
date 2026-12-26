@@ -345,7 +345,9 @@ async fn id_filtered_lookup_reconstructs_hierarchy_without_unsupported_direct_ro
                 filtered,
                 "must use one filtered request, not the unsupported direct route"
             );
-            assert!(request.contains("Fields=Overview%2CProviderIds%2CParentId&Limit=1"));
+            assert!(
+                request.contains("Fields=Overview%2CProviderIds%2CParentId%2CDateCreated&Limit=1")
+            );
         }
     });
     let episode = p.item_by_external_id("episode").await.unwrap();
@@ -431,7 +433,7 @@ async fn movies_offset_seventeen_explicitly_disables_collection_collapsing() {
             ("StartIndex", "17"),
             ("Limit", "1"),
             ("IncludeItemTypes", "Movie,Series,Season,Episode"),
-            ("Fields", "Overview,ProviderIds,ParentId"),
+            ("Fields", "Overview,ProviderIds,ParentId,DateCreated"),
             ("EnableTotalRecordCount", "true"),
             ("SortBy", "SortName,Id"),
             ("SortOrder", "Ascending"),

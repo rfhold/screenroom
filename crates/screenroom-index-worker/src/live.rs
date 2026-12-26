@@ -126,7 +126,7 @@ impl Worker {
 
 pub fn map_item(adapter: &LiveJellyfin, item: &Item, library: &str) -> Result<ItemWrite> {
     let metadata = json!({"id":item.id,"kind":mapping::kind(item.kind),"title":item.title,"subtitle":"",
-        "overview":item.overview,"year":item.year,"index":item.index,"runtime":item.runtime_seconds.map(|seconds|json!({"seconds":seconds})),
+        "overview":item.overview,"year":item.year,"release_date":item.release_date,"added_at":item.added_at,"index":item.index,"runtime":item.runtime_seconds.map(|seconds|json!({"seconds":seconds})),
         "parent_id":item.parent_external_id.as_deref().map(|p|adapter.public_id(p)),
         "provider_ids":item.provider_ids,"provider_references":item.provider_ids.iter().map(|(provider,id)|json!({"provider":provider,"status":"source_supplied","url":reference_url(provider,id,item.kind).unwrap_or_default()})).collect::<Vec<_>>(),"credits":[],"tags":[],"artwork_keys":item.artwork.iter().map(artwork_key).collect::<Vec<_>>(),
         "artwork_availability":if item.artwork.is_empty(){"missing"}else{"pending"},
@@ -302,6 +302,8 @@ mod reference_tests {
             .into(),
             artwork: vec![],
             runtime_seconds: None,
+            release_date: None,
+            added_at: None,
         };
         for kind in [MediaKind::Movie, MediaKind::Episode] {
             item.kind = kind;

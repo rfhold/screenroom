@@ -2793,6 +2793,7 @@ name = "screenroom-catalog-adapter"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "libc",
  "reqwest 0.12.28",
  "screenroom-observability",
