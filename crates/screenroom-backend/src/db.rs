@@ -59,16 +59,35 @@ pub async fn migrate_service_schema(
 pub async fn connect_service(
     config: &ServiceDatabaseConfig,
 ) -> std::result::Result<PgPool, StartupError> {
+    connect_with(config, &[]).await
+}
+
+/// `connect_service` for the index worker, whose commits do not wait for the disk.
+/// Its jobs share row locks, so on slow storage each wait would hold up every lane.
+/// A database crash can lose the last moments of work, never leave them half done;
+/// leases expire and the jobs run again.
+pub async fn connect_worker(
+    config: &ServiceDatabaseConfig,
+) -> std::result::Result<PgPool, StartupError> {
+    connect_with(config, &[("synchronous_commit", "off")]).await
+}
+
+async fn connect_with(
+    config: &ServiceDatabaseConfig,
+    settings: &[(&str, &str)],
+) -> std::result::Result<PgPool, StartupError> {
     if config.runtime.max_connections == 0 {
         return Err(StartupError::Runtime);
     }
     migrate_service_schema(config).await?;
+    let options = PgConnectOptions::from_str(&config.runtime.url)
+        .map_err(|_| StartupError::Runtime)?
+        .options(settings.iter().copied());
     let pool = PgPoolOptions::new()
         .max_connections(config.runtime.max_connections)
         .min_connections(0)
         .acquire_timeout(config.runtime.acquire_timeout)
-        .connect_lazy(&config.runtime.url)
-        .map_err(|_| StartupError::Runtime)?;
+        .connect_lazy_with(options);
     let result = pool.acquire().await;
     match result {
         Ok(connection) => {

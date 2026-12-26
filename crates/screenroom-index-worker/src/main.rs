@@ -58,7 +58,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut database = ServiceDatabaseConfig::from_env()?;
     // Every lane may hold a connection beside upkeep and the scan.
     database.runtime.max_connections = database.runtime.max_connections.max(images as u32 + 4);
-    let pool = db::connect_service(&database).await?;
+    let pool = db::connect_worker(&database).await?;
     let result = async {
         let worker = Worker::new(
             pool.clone(),
