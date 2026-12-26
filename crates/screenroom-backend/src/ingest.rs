@@ -1218,6 +1218,11 @@ impl IngestRepository {
         } else if state == "running" || state == "paused" {
             crate::queue::release(&mut tx, &c.transport(), work_progress).await?;
         } else {
+            if traversal.is_some() {
+                // An interrupted request never moved the checkpoint, so reaching the end replayed it.
+                sqlx::query("INSERT INTO ingest.request_resolutions(receipt_id,reason) SELECT id,'successful_replay' FROM ingest.request_receipts WHERE job_id=$1 AND outcome='unknown' AND is_request ON CONFLICT DO NOTHING")
+                    .bind(c.id).execute(&mut *tx).await?;
+            }
             finish(&mut tx, c).await?;
         }
         crate::indexing::check_deadline(&mut tx, &run).await?;

@@ -375,6 +375,7 @@ pub struct Fixture {
     pub source: Uuid,
 }
 impl Fixture {
+    #[allow(dead_code)]
     pub fn database_url(&self) -> String {
         let bootstrap = std::env::var("SCREENROOM_W_TEST_DATABASE_URL").unwrap();
         format!("{}/{}", bootstrap.rsplit_once('/').unwrap().0, self.name)
@@ -385,6 +386,7 @@ impl Fixture {
         Self::seed(http, fixture, pool).await
     }
     /// A seeded database that has only the migrations before `version`.
+    #[allow(dead_code)]
     pub async fn before(http: &Http, version: i64) -> Self {
         let migrator = sqlx::migrate::Migrator {
             migrations: MIGRATOR

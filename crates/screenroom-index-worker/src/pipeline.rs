@@ -91,6 +91,8 @@ pub struct Worker {
     >,
     owner: String,
     due_cursor: tokio::sync::Mutex<Option<(DateTime<Utc>, Uuid)>>,
+    /// Read during a claim; shutdown takes it for writing before leases go back.
+    claiming: std::sync::Arc<tokio::sync::RwLock<()>>,
     pub(crate) metrics: Option<(QueueMetrics, WorkerMetrics)>,
 }
 impl Worker {
@@ -139,6 +141,7 @@ impl Worker {
             owner,
             providers: Default::default(),
             due_cursor: tokio::sync::Mutex::new(None),
+            claiming: std::sync::Arc::default(),
             metrics: None,
         })
     }
@@ -278,6 +281,7 @@ impl Worker {
             _ = shutdown => false,
             _ = lanes.join_next() => true,
         };
+        let _no_claims = self.claiming.write().await;
         lanes.shutdown().await;
         let released = self.ingest.release_owner(&self.owner).await?;
         tracing::info!(released, "worker leases handed back");
@@ -292,11 +296,19 @@ impl Worker {
         self.lane_step(&["ingest", "embedding", "artwork"]).await
     }
     pub async fn lane_step(&self, kinds: &[&str]) -> Result<Step> {
-        let Some(claim) = self
-            .ingest
-            .claim_lane(&self.owner, 300, &self.capabilities().await?, Some(kinds))
-            .await?
-        else {
+        let capabilities = self.capabilities().await?;
+        let kinds: Vec<String> = kinds.iter().map(|k| (*k).to_owned()).collect();
+        let (ingest, owner) = (self.ingest.clone(), self.owner.clone());
+        let claiming = self.claiming.clone().read_owned().await;
+        // A separate task, so an aborted lane cannot leave a claim half committed.
+        let claimed = tokio::spawn(async move {
+            let _claiming = claiming;
+            let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+            ingest
+                .claim_lane(&owner, 300, &capabilities, Some(&kinds))
+                .await
+        });
+        let Some(claim) = claimed.await.map_err(|_| Error::Unavailable)?? else {
             return Ok(Step::Idle);
         };
         let kind = metric_kind(&claim.kind);
