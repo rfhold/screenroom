@@ -68,7 +68,7 @@ async fn provider_route(
         .push((method.to_string(), parts.uri.to_string(), body));
     let (status,mime,body)=match (method,path) {
         (Method::GET,"/System/Info")=>(200,"application/json",json!({"Id":"fixture-server","ServerName":"Owned","Version":"10.10.7"}).to_string()),
-        (Method::GET,"/Users")=>(200,"application/json",json!([{"Id":"fixture-personal","Name":"Personal","Policy":{"IsDisabled":false}}]).to_string()),
+        (Method::GET,"/Users")=>(200,"application/json",json!([{"Id":"fixture-personal","Name":"Personal","Policy":{"IsDisabled":false,"IsHidden":false}}]).to_string()),
         (Method::GET,"/QuickConnect/Enabled")=>(200,"application/json","true".into()),
         (Method::POST,"/QuickConnect/Initiate")=>(200,"application/json",json!({"Secret":"fixture-quick-connect-secret","Code":"123456"}).to_string()),
         (Method::POST,"/QuickConnect/Authorize")=>{
@@ -271,7 +271,7 @@ impl Fixture {
         self.runtime.close().await;
         self.ddl.close().await;
         assert!(Uuid::parse_str(self.name.strip_prefix("gateway_").unwrap()).is_ok());
-        sqlx::query(&format!("DROP DATABASE {}", self.name))
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
             .execute(&self.admin)
             .await
             .unwrap();

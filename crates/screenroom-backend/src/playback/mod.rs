@@ -319,8 +319,11 @@ async fn lock_user(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Str
     revision.ok_or(Error::Stale)
 }
 
-/// For local records that the player repeats anyway: a database crash may lose the
-/// last moments, and nothing waits on slow storage while holding the session.
+/// Commits without waiting for slow storage while holding the user and session.
+/// A database crash may lose the last moments. That is safe for records nothing
+/// outside depends on yet: `before_io` waits, and that also saves everything
+/// committed earlier. A lost result leaves its operation dispatched, so recovery
+/// marks it uncertain. Stops and uncertain results always wait.
 async fn skip_disk_wait(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
     sqlx::query("SET LOCAL synchronous_commit=off")
         .execute(&mut **tx)
@@ -632,6 +635,7 @@ impl PlaybackRepository {
             values.sort();
             values.dedup();
         }
+        skip_disk_wait(&mut tx).await?;
         let body = serde_json::json!({"item_id":input.public_item_id,"scope":scope,"capabilities":input.capabilities,"request":input.normalized_body});
         bounded_json(&body, 65536)?;
         let revision = lock_user(&mut tx, input.user_id).await?;
@@ -829,7 +833,7 @@ impl PlaybackRepository {
             return Err(Error::Invalid("event sequence"));
         }
         let mut tx = self.pool.begin().await?;
-        if matches!(mutation, Mutation::Event { .. }) && !personal_effect {
+        if !matches!(mutation, Mutation::Stop { .. }) {
             skip_disk_wait(&mut tx).await?;
         }
         let revision = lock_user(&mut tx, authority.user_id).await?;
@@ -931,6 +935,9 @@ impl PlaybackRepository {
 
     async fn io_authority(&self, operation: &Operation, first_dispatch: bool) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
+        if !first_dispatch {
+            skip_disk_wait(&mut tx).await?;
+        }
         let revision = lock_user(&mut tx, operation.user_id).await?;
         let session = locked_session(&mut tx, operation.session_id).await?;
         if session.user_id != operation.user_id
@@ -1048,6 +1055,9 @@ impl PlaybackRepository {
         .contains(&state)
         {
             return Err(Error::Invalid("playback state"));
+        }
+        if !matches!(outcome, Outcome::Uncertain) {
+            skip_disk_wait(&mut tx).await?;
         }
         // Disabled users still need uncertainty and cleanup evidence recorded.
         let revision: Option<String> = sqlx::query_scalar("SELECT playback.lock_user($1)")

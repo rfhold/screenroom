@@ -130,6 +130,8 @@ Heartbeats renew the local lease without duplicate personal-state reports.
 Transcode transports use the provider's narrow keepalive where necessary.
 
 The gateway reserves durable event/operation state before provider I/O.
+Only that dispatch record, stops, and uncertain results wait for the disk; other records commit without waiting, so slow storage does not hold up a viewer.
+A slow ownership check delays requests for up to five seconds per step before it fails. Waiting for the ownership connection never stops the gateway; a lost lock, a failed check, or an unanswered one does.
 It accepts an identical event sequence/body once locally.
 Changed-body reuse conflicts; older completed sequences do not repeat provider effects.
 Stale transport revisions fail.
@@ -210,7 +212,7 @@ A failed database check denies media access but does not retire the process-loca
 
 Preparation has a separate bounded 30-second client deadline.
 Control I/O and individual cleanup attempts have separate 10-second bounds.
-Media uses header/idle deadlines, not a whole-film deadline.
+Media uses a 30-second header deadline, which leaves a slow conversion time to finish a segment, and a 10-second idle deadline. There is no whole-film deadline.
 These values describe source defaults, not client authority.
 The executable uses fixed repository lifetime constants and default capacity limits; it exposes no environment overrides for them.
 
@@ -292,7 +294,7 @@ No native client exposes Maintenance, operator onboarding, provider credentials,
 | --- | --- | --- |
 | Apple: iOS, iPadOS, macOS, tvOS | AVPlayer with AVKit surfaces and SwiftUI controls. iOS uses fullscreen presentation; macOS uses window fullscreen; tvOS occupies the screen. | H.264/AAC MP4, native HLS, plain WebVTT captions, and gateway burn-in choices. Custom WebVTT styles and cue placement remain absent. |
 | Android mobile and TV | Media3 ExoPlayer with an embedded PlayerView and Compose controls. Immersive fullscreen hides system bars; TV exposes remote focus and media keys. | MP4, HLS, gateway WebVTT, and gateway burn-in choices. Actual decoder support requires device acceptance. |
-| Linux | Embedded GStreamer `playbin` and `gtk4paintablesink` in a GTK window; no external-player handoff. | Decoders that open on the device determine advertised codecs, sizes, bit depths, and containers. Software decoders count up to 1080p. Absent required plugins produce an error. |
+| Linux | Embedded GStreamer `playbin3` and `gtk4paintablesink` in a GTK window; no external-player handoff. | Decoders that open on the device determine advertised codecs, sizes, bit depths, and containers. Software decoders count up to 1080p. Absent required plugins produce an error. |
 
 The engines fetch video, HLS, and subtitle bytes directly from gateway media URLs, outside the shared core.
 The core owns session control and validates gateway descriptors; native clients never receive provider credentials or provider media URLs.

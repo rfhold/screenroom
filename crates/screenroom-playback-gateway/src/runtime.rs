@@ -69,6 +69,11 @@ pub(crate) fn backend_failure(error: &screenroom_backend::Error) -> (&'static st
     }
 }
 
+/// How long to wait for the ownership connection, and then for its answer. Slow
+/// storage can hold either up for seconds. Nothing is dispatched meanwhile, and
+/// callers that need a faster answer have their own deadline.
+const OWNERSHIP_WAIT: Duration = Duration::from_secs(5);
+
 async fn ownership_probe<C, W, Q, F>(wait: W, query: Q) -> Result<(), OwnershipFailure>
 where
     W: Future<Output = C>,
@@ -76,18 +81,16 @@ where
     F: Future<Output = Result<bool, Option<String>>>,
 {
     let start = tokio::time::Instant::now();
-    let deadline = start + Duration::from_millis(500);
-    let connection =
-        tokio::time::timeout_at(deadline, wait)
-            .await
-            .map_err(|_| OwnershipFailure {
-                cause: "mutex_wait_timeout",
-                sqlstate: None,
-                wait_ms: elapsed_ms(start),
-                elapsed_ms: elapsed_ms(start),
-            })?;
+    let connection = tokio::time::timeout(OWNERSHIP_WAIT, wait)
+        .await
+        .map_err(|_| OwnershipFailure {
+            cause: "mutex_wait_timeout",
+            sqlstate: None,
+            wait_ms: elapsed_ms(start),
+            elapsed_ms: elapsed_ms(start),
+        })?;
     let wait_ms = elapsed_ms(start);
-    let (cause, sqlstate) = match tokio::time::timeout_at(deadline, query(connection)).await {
+    let (cause, sqlstate) = match tokio::time::timeout(OWNERSHIP_WAIT, query(connection)).await {
         Ok(Ok(true)) => return Ok(()),
         Ok(Ok(false)) => ("lock_missing", None),
         Ok(Err(code)) => ("query_error", bounded_sqlstate(code.as_deref())),
@@ -107,7 +110,7 @@ async fn check_ownership(
     probe: impl Future<Output = Result<(), OwnershipFailure>>,
 ) -> Result<(), provider::DispatchDenial> {
     if purpose == provider::DispatchPurpose::Active && stopping.load(Ordering::Acquire) {
-        return Err(provider::DispatchDenial::Revoked);
+        return Err(provider::DispatchDenial::Unavailable);
     }
     if let Err(failure) = probe.await {
         if failure.cause == "mutex_wait_timeout" {
@@ -179,7 +182,7 @@ impl RuntimeOwnership {
     ) -> screenroom_backend::Result<
         tokio::sync::MutexGuard<'_, sqlx::pool::PoolConnection<sqlx::Postgres>>,
     > {
-        tokio::time::timeout(Duration::from_millis(500), self.connection.lock())
+        tokio::time::timeout(OWNERSHIP_WAIT, self.connection.lock())
             .await
             .map_err(|_| screenroom_backend::Error::Unavailable)
     }
@@ -192,8 +195,8 @@ async fn watchdog_healthy(
     if stopping.load(Ordering::Acquire) {
         return false;
     }
-    let outcome = check_ownership(stopping, provider::DispatchPurpose::Active, probe).await;
-    outcome != Err(provider::DispatchDenial::Revoked) && !stopping.load(Ordering::Acquire)
+    let _ = check_ownership(stopping, provider::DispatchPurpose::Active, probe).await;
+    !stopping.load(Ordering::Acquire)
 }
 
 impl RuntimeConfig {
@@ -624,8 +627,8 @@ mod ownership_tests {
         );
     }
 
-    #[tokio::test]
-    async fn ownership_wait_and_query_timeouts_are_distinct_and_share_500ms() {
+    #[tokio::test(start_paused = true)]
+    async fn ownership_wait_and_query_have_their_own_time() {
         let query_calls = AtomicUsize::new(0);
         let waited = ownership_probe(std::future::pending::<()>(), |()| async {
             query_calls.fetch_add(1, Ordering::Relaxed);
@@ -637,17 +640,24 @@ mod ownership_tests {
         assert_eq!(query_calls.load(Ordering::Relaxed), 0);
 
         let queried = ownership_probe(
-            async { tokio::time::sleep(Duration::from_millis(300)).await },
-            |()| async {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                Ok(true)
-            },
+            async { tokio::time::sleep(Duration::from_secs(4)).await },
+            |()| async { std::future::pending().await },
         )
         .await
         .unwrap_err();
         assert_eq!(queried.cause, "query_timeout");
-        assert!(queried.wait_ms >= 300);
-        assert!(queried.elapsed_ms >= 500);
+        assert_eq!((queried.wait_ms, queried.elapsed_ms), (4000, 9000));
+
+        // A long wait does not count against the query.
+        let slow = ownership_probe(
+            async { tokio::time::sleep(Duration::from_secs(4)).await },
+            |()| async {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Ok(true)
+            },
+        )
+        .await;
+        assert_eq!(slow, Ok(()));
     }
 
     #[tokio::test]
@@ -708,7 +718,7 @@ mod ownership_tests {
                 panic!("stopped runtime must not poll dispatch ownership probe");
             })
             .await,
-            Err(provider::DispatchDenial::Revoked)
+            Err(provider::DispatchDenial::Unavailable)
         );
         assert_eq!(
             check_ownership(
