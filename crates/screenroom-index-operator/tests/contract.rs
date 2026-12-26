@@ -175,8 +175,9 @@ async fn postgres_managed_connection_rpc_contract() {
     assert_eq!(rejected.message(), "selection_capacity");
     assert!(!directory.exists());
     let saved = payload(rpc.save_connection(body(&save)).await);
-    assert!(saved["run_id"].is_null());
+    assert!(saved["run_id"].is_string());
     assert_eq!(payload(rpc.save_connection(body(&save)).await), saved);
+    sync_contract(&mut rpc, &pool, &saved).await;
     let listed = payload(rpc.list_connections(list).await);
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     for dto in [&saved, &listed] {
@@ -212,7 +213,8 @@ async fn postgres_managed_connection_rpc_contract() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        0
+        2,
+        "one job for each of the two syncs"
     );
     drop(rpc);
     stop_rpc.send(()).unwrap();
@@ -441,4 +443,136 @@ async fn postgres_indexing_rpc_contract() {
         .await
         .unwrap();
     admin.close().await;
+}
+
+fn keys(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+/// The exact JSON of GetSync, RunSync and ListSyncLog, on a connection that was just saved.
+async fn sync_contract(
+    rpc: &mut OperatorServiceClient<tonic::transport::Channel>,
+    pool: &sqlx::PgPool,
+    saved: &Value,
+) {
+    const RUN: [&str; 13] = [
+        "artwork_saved",
+        "done",
+        "finished_at",
+        "id",
+        "message",
+        "phase",
+        "problems",
+        "reason",
+        "result",
+        "started_at",
+        "titles",
+        "total",
+        "trigger",
+    ];
+    let source = saved["connection"]["source_id"].as_str().unwrap();
+    let sync = payload(rpc.get_sync(OperatorRequest::default()).await);
+    assert_eq!(keys(&sync), ["as_of", "jobs"]);
+    let job = &sync["jobs"][0];
+    assert_eq!(
+        keys(job),
+        [
+            "connection_name",
+            "current",
+            "history",
+            "interval_seconds",
+            "libraries",
+            "next_run_at",
+            "server_version",
+            "source_id",
+            "state"
+        ]
+    );
+    assert_eq!(job["source_id"], source);
+    assert_eq!(job["state"], "running");
+    assert_eq!(job["interval_seconds"], 21600);
+    assert_eq!(job["history"], json!([]));
+    assert_eq!(
+        keys(&job["libraries"][0]),
+        [
+            "id",
+            "kind",
+            "missing_posters",
+            "posters",
+            "title",
+            "titles"
+        ]
+    );
+    assert_eq!(job["libraries"][0]["kind"], "movies");
+    let current = &job["current"];
+    assert_eq!(keys(current), RUN);
+    assert_eq!(current["id"], saved["run_id"]);
+    assert_eq!(current["result"], "running");
+    assert_eq!(current["trigger"], "automatic");
+    assert_eq!(current["phase"], "libraries");
+    assert!(current["started_at"].as_str().unwrap().ends_with('Z'));
+    assert!(rpc.get_sync(body(&json!({}))).await.is_err());
+
+    let mut start = OperatorRequest {
+        source_id: source.into(),
+        ..Default::default()
+    };
+    let first = payload(rpc.run_sync(start.clone()).await);
+    assert_eq!(keys(&first), ["run"]);
+    assert_eq!(first["run"]["id"], saved["run_id"]);
+    start.payload_json = b"{}".to_vec();
+    assert_eq!(payload(rpc.run_sync(start.clone()).await), first);
+
+    let ingest = screenroom_backend::ingest::IngestRepository::new(pool.clone());
+    let run: Uuid = saved["run_id"].as_str().unwrap().parse().unwrap();
+    ingest.cancel_run(run).await.unwrap();
+    let next = payload(rpc.run_sync(start).await);
+    assert_ne!(next["run"]["id"], saved["run_id"]);
+    assert_eq!(next["run"]["trigger"], "manual");
+    let sync = payload(rpc.get_sync(OperatorRequest::default()).await);
+    assert_eq!(sync["jobs"][0]["current"]["id"], next["run"]["id"]);
+    let history = &sync["jobs"][0]["history"];
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["id"], saved["run_id"]);
+    assert_eq!(history[0]["result"], "cancelled");
+    assert!(history[0]["finished_at"].is_string());
+
+    let page = |after: Option<String>, limit| OperatorRequest {
+        source_id: source.into(),
+        run_id: run.to_string(),
+        page: Some(OperatorPage {
+            after,
+            limit,
+            pending_only: None,
+        }),
+        ..Default::default()
+    };
+    let log = payload(rpc.list_sync_log(page(None, 1)).await);
+    assert_eq!(keys(&log), ["items", "next_after"]);
+    let entry = &log["items"][0];
+    assert_eq!(
+        keys(entry),
+        [
+            "at", "attempt", "code", "event", "id", "level", "message", "title"
+        ]
+    );
+    assert_eq!(entry["event"], "finished");
+    let rest = payload(
+        rpc.list_sync_log(page(Some(log["next_after"].as_str().unwrap().into()), 200))
+            .await,
+    );
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1);
+    assert_eq!(rest["items"][0]["event"], "started");
+    assert!(rest["next_after"].is_null());
+    assert!(rpc.list_sync_log(page(None, 201)).await.is_err());
+    let mut other = page(None, 10);
+    other.source_id = Uuid::new_v4().to_string();
+    assert_eq!(
+        rpc.list_sync_log(other).await.unwrap_err().code(),
+        Code::NotFound
+    );
 }

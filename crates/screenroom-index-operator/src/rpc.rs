@@ -130,6 +130,9 @@ operator_service! {
     list_redrives(source_id, run_id, job_id) => (Command::ListRedrives(source_id, run_id, job_id), true, true, false);
     redrive_job(source_id, run_id, job_id) => (Command::RedriveJob(source_id, run_id, job_id), false, false, false);
     observe_queue() => (Command::ObserveQueue, false, false, false);
+    get_sync() => (Command::GetSync, true, false, false);
+    run_sync(source_id) => (Command::RunSync(source_id), false, false, false);
+    list_sync_log(source_id, run_id) => (Command::ListSyncLog(source_id, run_id), true, true, false);
 }
 
 pub async fn serve(

@@ -579,6 +579,7 @@ pub mod operator_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        ///
         pub async fn list_jobs(
             &mut self,
             request: impl tonic::IntoRequest<super::OperatorRequest>,
@@ -717,6 +718,87 @@ pub mod operator_service_client {
                     GrpcMethod::new(
                         "screenroom.operator.v1.OperatorService",
                         "ObserveQueue",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn get_sync(
+            &mut self,
+            request: impl tonic::IntoRequest<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.operator.v1.OperatorService/GetSync",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("screenroom.operator.v1.OperatorService", "GetSync"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn run_sync(
+            &mut self,
+            request: impl tonic::IntoRequest<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.operator.v1.OperatorService/RunSync",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("screenroom.operator.v1.OperatorService", "RunSync"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn list_sync_log(
+            &mut self,
+            request: impl tonic::IntoRequest<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.operator.v1.OperatorService/ListSyncLog",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "screenroom.operator.v1.OperatorService",
+                        "ListSyncLog",
                     ),
                 );
             self.inner.unary(req, path, codec).await
@@ -872,6 +954,7 @@ pub mod operator_service_server {
             tonic::Response<super::OperatorResponse>,
             tonic::Status,
         >;
+        ///
         async fn list_jobs(
             &self,
             request: tonic::Request<super::OperatorRequest>,
@@ -901,6 +984,27 @@ pub mod operator_service_server {
             tonic::Status,
         >;
         async fn observe_queue(
+            &self,
+            request: tonic::Request<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        >;
+        async fn get_sync(
+            &self,
+            request: tonic::Request<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        >;
+        async fn run_sync(
+            &self,
+            request: tonic::Request<super::OperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OperatorResponse>,
+            tonic::Status,
+        >;
+        async fn list_sync_log(
             &self,
             request: tonic::Request<super::OperatorRequest>,
         ) -> std::result::Result<
@@ -1968,6 +2072,141 @@ pub mod operator_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ObserveQueueSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.operator.v1.OperatorService/GetSync" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetSyncSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::OperatorRequest>
+                    for GetSyncSvc<T> {
+                        type Response = super::OperatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::OperatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::get_sync(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetSyncSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.operator.v1.OperatorService/RunSync" => {
+                    #[allow(non_camel_case_types)]
+                    struct RunSyncSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::OperatorRequest>
+                    for RunSyncSvc<T> {
+                        type Response = super::OperatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::OperatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::run_sync(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RunSyncSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.operator.v1.OperatorService/ListSyncLog" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListSyncLogSvc<T: OperatorService>(pub Arc<T>);
+                    impl<
+                        T: OperatorService,
+                    > tonic::server::UnaryService<super::OperatorRequest>
+                    for ListSyncLogSvc<T> {
+                        type Response = super::OperatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::OperatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OperatorService>::list_sync_log(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListSyncLogSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

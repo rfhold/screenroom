@@ -26,6 +26,12 @@ service OperatorService {
   rpc ListRedrives(OperatorRequest) returns (OperatorResponse);
   rpc RedriveJob(OperatorRequest) returns (OperatorResponse);
   rpc ObserveQueue(OperatorRequest) returns (OperatorResponse);
+  // Every connection's sync: libraries, the sync in progress and recent history.
+  rpc GetSync(OperatorRequest) returns (OperatorResponse);
+  // Starts a sync of source_id, or returns the one in progress. Safe to repeat.
+  rpc RunSync(OperatorRequest) returns (OperatorResponse);
+  // Failures, retries and milestones of one sync, newest first.
+  rpc ListSyncLog(OperatorRequest) returns (OperatorResponse);
 }
 
 message OperatorPage {

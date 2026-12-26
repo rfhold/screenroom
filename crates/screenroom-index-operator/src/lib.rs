@@ -35,6 +35,9 @@ impl Operator {
         self.connections = connections;
         self
     }
+    fn sync(&self) -> screenroom_backend::sync::SyncRepository {
+        screenroom_backend::sync::SyncRepository::new(self.pool.clone())
+    }
     fn repository(&self) -> RepairRepository {
         RepairRepository::new(self.pool.clone())
     }
@@ -150,12 +153,27 @@ enum Command {
     ListRedrives(Uuid, Uuid, Uuid),
     RedriveJob(Uuid, Uuid, Uuid),
     ObserveQueue,
+    GetSync,
+    RunSync(Uuid),
+    ListSyncLog(Uuid, Uuid),
 }
 
 async fn execute(op: &Operator, command: Command, p: Page, body: &[u8]) -> Result<Value, Error> {
     use Command::*;
     let repo = op.repository();
     match command {
+        GetSync => value(op.sync().get().await?),
+        RunSync(source) => {
+            if !body.is_empty() {
+                let _: Empty = parse(body)?;
+            }
+            Ok(json!({"run":op.sync().run_now(source).await?}))
+        }
+        ListSyncLog(source, run) => value(
+            op.sync()
+                .log(source, run, p.after.as_deref(), p.limit)
+                .await?,
+        ),
         ListConnections => {
             let rows = op.connections.list(p.uuid()?, p.limit).await?;
             let cursor = rows.last().map(|r| r.id.to_string());
