@@ -28,37 +28,16 @@ class PlayerChromeTest {
         assertEquals(0L, testScheduler.currentTime)
     }
 
-    @Test fun initialProgrammaticTvFocusAllowsIdleAndFirstSelectOnlyReveals() = runTest {
+    @Test fun firstSelectOnlyRevealsThenNavigationRestartsIdle() = runTest {
         val chrome = PlayerChrome()
-        chrome.focus("toolbar", true)
         chrome.idle(true, false)
         assertFalse(chrome.visible)
-        assertTrue(chrome.key(navigation = false))
+        assertTrue(chrome.key())
         assertTrue(chrome.visible)
-        assertFalse(chrome.keyboardEngaged)
-        assertFalse(chrome.key(navigation = false))
-    }
-
-    @Test fun intentionalKeyboardNavigationHoldsFocusButPointerClickDoesNotLatch() = runTest {
-        val chrome = PlayerChrome()
-        chrome.focus("toolbar", true)
-        chrome.key(navigation = true)
-        chrome.idle(true, false)
-        assertTrue(chrome.visible)
-        assertEquals(0L, testScheduler.currentTime)
-        chrome.pointer()
+        assertFalse(chrome.key())
         chrome.idle(true, false)
         assertFalse(chrome.visible)
-        assertEquals(3000L, testScheduler.currentTime)
-    }
-
-    @Test fun firstDpadRevealsWithoutNavigationThenNextDpadEngagesControls() = runTest {
-        val chrome = PlayerChrome()
-        chrome.idle(true, false)
-        assertTrue(chrome.key(navigation = true))
-        assertFalse(chrome.keyboardEngaged)
-        assertFalse(chrome.key(navigation = true))
-        assertTrue(chrome.keyboardEngaged)
+        assertEquals(6000L, testScheduler.currentTime)
     }
 
     @Test fun menuAndScrubPinChromeAndDismissBeforeFullscreenBack() = runTest {
@@ -85,7 +64,7 @@ class PlayerChromeTest {
         val chrome = PlayerChrome()
         val old = launch { chrome.idle(true, false) }
         runCurrent(); advanceTimeBy(2000)
-        chrome.pointer()
+        assertFalse(chrome.key())
         advanceTimeBy(1000); runCurrent()
         old.join()
         assertTrue(chrome.visible)
@@ -106,17 +85,6 @@ class PlayerChromeTest {
         assertTrue(chrome.visible)
     }
 
-    @Test fun focusMovingBetweenGroupsDoesNotLoseKeyboardOwnership() {
-        val chrome = PlayerChrome()
-        chrome.key(navigation = true)
-        chrome.focus("header", true)
-        chrome.focus("toolbar", true)
-        chrome.focus("header", false)
-        assertTrue(chrome.holds(true, false))
-        chrome.focus("toolbar", false)
-        assertFalse(chrome.holds(true, false))
-    }
-
     @Test fun menuTransitionsArePresentationOnlyAndMutuallyExclusive() {
         val chrome = PlayerChrome()
         chrome.open(PlayerMenu.VOLUME)
@@ -128,12 +96,10 @@ class PlayerChromeTest {
         assertTrue(chrome.visible)
     }
 
-    @Test fun transferringIdleTvFocusToStageDoesNotImmediatelyRevealAgain() = runTest {
+    @Test fun idleStageStaysHiddenUntilPaused() = runTest {
         val chrome = PlayerChrome()
-        chrome.focus("toolbar", true)
         chrome.idle(true, false)
         assertFalse(chrome.visible)
-        chrome.focus("toolbar", false)
         val restarted = launch { chrome.idle(true, false) }
         runCurrent()
         assertFalse(chrome.visible)
@@ -144,19 +110,12 @@ class PlayerChromeTest {
         assertTrue(chrome.visible)
     }
 
-    @Test fun humanNavigationThenSelectOrOtherKeyRetainsVisibleFocusedControls() = runTest {
+    @Test fun touchRevealsWithoutPinningControls() = runTest {
         val chrome = PlayerChrome()
-        chrome.focus("toolbar", true)
-        chrome.key(navigation = true)
-        assertFalse(chrome.key(navigation = false))
-        assertTrue(chrome.keyboardEngaged)
         chrome.idle(true, false)
+        assertFalse(chrome.visible)
+        chrome.reveal()
         assertTrue(chrome.visible)
-        assertEquals(0L, testScheduler.currentTime)
-        chrome.key(navigation = false)
-        chrome.idle(true, false)
-        assertTrue(chrome.visible)
-        chrome.pointer()
         chrome.idle(true, false)
         assertFalse(chrome.visible)
     }

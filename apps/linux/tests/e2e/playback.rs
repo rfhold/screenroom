@@ -490,7 +490,7 @@ fn stage_diagnostics_contract() {
 
 const STATES: &[(&str, &str)] = &[
     ("detail", "Movie details"),
-    ("loading", "Preparing playback"),
+    ("loading", "Loading video"),
     ("playing", "Playing"),
     ("paused", "Paused"),
     ("idle", "Playing with controls hidden"),
@@ -1390,16 +1390,16 @@ async fn readiness_absence_contract() -> Result {
         assert_eq!((attempted, inputs.get()), (0, 0));
         Ok(())
     }
-    // Actual later Preparing modal, reconstructed from the retained modal fixture.
+    // Reconstruct the loading stage from the retained modal fixture.
     let actual = MODAL
         .replace("<Window role=\"window\" name=\"Nosferatu\" showing=", "<Window role=\"window\" name=\"Nosferatu\" description=\"Playback controls visible\" showing=")
         .replace(
             "            <Group role=\"group\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"0,530,1100,190\"",
-            "            <Generic role=\"generic\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"452,291,196,58\" toolkit=\"GTK\" _ref=\":1.77|/fixture/preparing0\">\n              <Label role=\"label\" name=\"Preparing playback…\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"452,291,156,18\" toolkit=\"GTK\" _ref=\":1.77|/fixture/preparing1\"/>\n            </Generic>\n            <Group role=\"group\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"0,530,1100,190\"",
+            "            <Generic role=\"generic\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"452,291,196,58\" toolkit=\"GTK\" _ref=\":1.77|/fixture/preparing0\">\n              <StatusBar role=\"status bar\" name=\"Loading video\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"452,291,126,14\" toolkit=\"GTK\" _ref=\":1.77|/fixture/preparing1\"/>\n            </Generic>\n            <Group role=\"group\" showing=\"true\" visible=\"true\" sensitive=\"true\" bbox=\"0,530,1100,190\"",
         )
         .replace("41:02 / 1:28:40", "0:00")
         .replace("962,530,114,18", "1043,530,33,18");
-    assert!(actual.contains("Preparing playback…"));
+    assert!(actual.contains("Loading video"));
     assert!(readiness_observation(&actual, "Nosferatu", false, 0)?.is_some());
     let absent = "<Application/>";
     assert!(readiness_observation(absent, "Nosferatu", false, 0)?.is_none());
@@ -5435,10 +5435,10 @@ pub(super) async fn journey() -> Result {
         evidence.play_return_confirmed = true;
         enter_stage(&mut stage, "readiness");
         if phase == "readiness" { enter_stage(&mut stage, "loading-probe"); }
-        if shown(&session, "Preparing playback…").await? {
+        if shown(&session, "Loading video").await? {
             evidence.player_observed = true;
             if phase == "readiness" { enter_stage(&mut stage, "loading-capture"); }
-            evidence.capture(&session, "loading", "Preparing playback… appeared naturally after normal Play.").await?;
+            evidence.capture(&session, "loading", "The dots appeared after one Play action.").await?;
         }
         if phase == "readiness" { enter_stage(&mut stage, "media-readiness"); }
         let readiness_result = ready(&session).await?;

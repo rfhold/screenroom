@@ -234,8 +234,9 @@ The [presentation checks](testing.md#player-presentation-checks) separate source
 - Click, touch, and focus open menus; hover alone never gates access.
 - Back or Escape dismisses an open menu before player exit.
 - Overlays fade after about three seconds of idle active playback.
-- Pause, preparation, blocked/error states, scrubbing, open menus, and keyboard/TV control focus keep overlays visible.
-- Initial programmatic or default TV focus does not prevent idle fade indefinitely.
+- Loading uses animated dots with an accessible status. Errors retain their explanation and recovery actions.
+- Pause, blocked/error states, scrubbing and open menus keep controls available.
+- Remote navigation renews the idle timer. Resting TV focus alone does not prevent the fade.
 - Before TV controls hide, focus moves safely to a stable reveal target.
 - The first D-pad or Select input reveals controls and restores focus without playback actions.
 - Human keyboard, menu, and scrub interactions preserve usable focus.
@@ -353,7 +354,7 @@ Android catalog restoration retains bounded entry-owned results, continuation to
 Refresh and profile/client changes invalidate those reads.
 Scroll restoration waits at most 1.5 seconds before it clamps the saved position to available content.
 These hooks do not imply runtime acceptance across operating-system versions or devices.
-Apple initially prepares paused and requires the player's Play action; Android and Linux attempt playback after detail Play.
+Apple, Android and Linux attempt playback after detail Play or Resume. Opening a detail page alone never starts playback.
 
 The platform guides own reproducible prerequisites and checks:
 [Apple](../apps/apple/README.md#native-playback), [Android](../apps/android/README.md#playback), and [Linux](../apps/linux/README.md#native-playback).

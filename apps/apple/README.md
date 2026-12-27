@@ -6,8 +6,8 @@ The Rust client core owns Browse, Catalog, Search, User, and artwork requests to
 [persistent local backend](../../docs/client-api.md). Home rows, library membership, hierarchy, credits,
 and search results come from that API. Item grids show the first page, with up to 100 items, then offer Load more.
 Continuation errors retain current items and the retry token. Appends preserve API order and deduplicate stable IDs.
-Preferences use version-1 Foundation atomic JSON in Application Support, not a server preference service.
-Legacy UserDefaults migration runs only when no settings file exists; persistence errors retain choices and expose a save-retry action.
+tvOS keeps version-1 settings in UserDefaults. iOS and macOS write JSON atomically in Application Support and migrate UserDefaults when the file is absent.
+If storage fails, current choices remain active. Open **Settings** to see the warning and save the current choices again.
 There is no global attribution or technical-credit footer, footer-only request, or artwork inventory request.
 Backend CatalogInfo, artwork credits, provenance, and rights APIs remain available; no provider-credit UI is required.
 Item details and people omit per-item rights, provenance, artwork creators, licenses, and crop notices.
@@ -78,6 +78,7 @@ Continue Watching errors show a sanitized row message and Retry; other rows rema
 
 Search offers **All**, **Titles**, and **People**. All shows separate pages of people and titles.
 The library applies to both. Catalog, media type, and search method filters apply to ordinary title searches.
+Search opens on the query field. Submitting a query moves to a matching title or person when results arrive.
 Search uses stable server library and person IDs and waits 350 ms after query edits. Local settings supply selected types.
 The server specifies the catalog choices, media types, search methods, and maximum query length.
 Open **Filters** to change the library, catalog or media types. Search methods include **Keyword match**, **Similar spellings**, **Search by meaning**, and **Title only**.
@@ -105,6 +106,8 @@ appearances. Refresh remains below the library navigation, which can scroll. Exp
 ## Native playback
 
 **Play** and **Resume** create an in-memory session with the current source/library scope and live Jellyfin resume policy. For partial progress, **Start over** requests the beginning.
+Playback starts as soon as the video is ready. Dots indicate loading. During playback, idle controls fade even after remote navigation.
+tvOS and iOS keep the display awake during active playback. Pause, failure, backgrounding and exit restore the previous idle timer setting.
 Restored catalog navigation never starts playback.
 AVKit receives gateway media URLs, not Jellyfin URLs or provider credentials.
 The app advertises H.264/AAC MP4, native HLS, and WebVTT support.

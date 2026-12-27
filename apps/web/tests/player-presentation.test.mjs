@@ -11,7 +11,7 @@ const { build } = createRequire(require.resolve('vite'))('esbuild');
 const root = fileURLToPath(new URL('..', import.meta.url));
 const previews = process.env.SCREENROOM_PLAYER_PREVIEW_DIR;
 
-test('isolated player presentation keeps geometry, dismisses menus and hides only idle pointer controls', { timeout: 60_000 }, async () => {
+test('isolated player keeps geometry, dismisses menus and hides idle controls after Play', { timeout: 60_000 }, async () => {
   const theme = await readFile(`${root}/src/lib/theme.css`, 'utf8');
   const result = await build({
     stdin: {
@@ -30,10 +30,10 @@ test('isolated player presentation keeps geometry, dismisses menus and hides onl
       build.onResolve({ filter: /\/core\/playback$/ }, () => ({ path: 'playback', namespace: 'fixture' }));
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === 'client'
         ? `export const records={clear(){}}; export const client=async()=>({invalidate_reads(){}}); export const newClient=async()=>({free(){}});`
-        : `export const seconds=value=>Number(value)/1000; export const mediaURL=()=>{throw Error('No media request allowed')};
+        : `export const seconds=value=>Number(value)/1000; export const mediaURL=()=> 'isolated-media';
           export class Playback {
             busy=true; closed=false; blocked=false; session=null; status='Preparing player'; started=false;
-            constructor(client,media,view){this.view=view;window.owner=this;}
+            constructor(client,media,view){this.media=media;this.view=view;window.owner=this;}
             create(){ window.readyPlayer=()=>{
               this.busy=false;
               this.session={transport:{timeline_offset_ms:'10000',duration_ms:'600000'},tracks:[
@@ -74,14 +74,18 @@ test('isolated player presentation keeps geometry, dismisses menus and hides onl
     await page.goto('http://player.test/');
     assert.deepEqual(errors, []);
     const video = page.locator('video');
-    await page.getByText('Preparing playback', { exact: true }).waitFor();
+    const dots = page.locator('[role=status] .sweep');
+    await dots.waitFor();
+    assert.equal(await page.locator('.state .sr-only').textContent(), 'Loading video');
+    assert.equal(await page.locator('.state h2, .state svg').count(), 0);
     const geometry = await video.boundingBox();
     await video.evaluate(node => { window.originalVideo = node; });
     await page.clock.runFor(4000);
     assert.equal(await page.locator('header').evaluate(node => node.inert), false);
     await page.evaluate(() => window.readyPlayer());
     await video.dispatchEvent('waiting');
-    await page.getByText('Buffering', { exact: true }).waitFor();
+    await dots.waitFor();
+    assert.equal(await page.locator('.state .sr-only').textContent(), 'Buffering');
     await video.dispatchEvent('playing');
     assert.equal(await page.locator('.transport .play circle').count(), 78);
     assert.deepEqual(await video.boundingBox(), geometry);
@@ -98,11 +102,32 @@ test('isolated player presentation keeps geometry, dismisses menus and hides onl
       await page.clock.runFor(3200);
       assert.equal(await page.locator('.controls').evaluate(node => node.inert), true, `${key} on the stage must not latch chrome open`);
     }
+    const select = () => page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Select', bubbles: true, cancelable: true })));
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.getByRole('button', { name: 'Pause', exact: true }).evaluate(node => node === document.activeElement), true);
+    await page.clock.runFor(3200);
+    assert.equal(await page.locator('.controls').evaluate(node => node.inert), true, 'remote arrow focus expires');
+    assert.equal(await page.locator('section').evaluate(node => node === document.activeElement), true);
+    await select();
+    assert.equal(await video.evaluate(node => node.paused), false, 'Select only reveals hidden controls');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await select();
+    assert.equal(await video.evaluate(node => node.currentTime), 30);
+    await page.clock.runFor(3200);
+    assert.equal(await page.locator('.controls').evaluate(node => node.inert), true, 'remote Select focus expires');
+    assert.equal(await page.locator('section').evaluate(node => node === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
     assert.equal(await page.getByRole('button', { name: 'Back to details' }).evaluate(node => node === document.activeElement), true);
     await page.clock.runFor(4000);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await video.evaluate(node => node.currentTime), 20);
+    await page.clock.runFor(4000);
+    assert.equal(await page.getByRole('slider', { name: 'Playback position' }).evaluate(node => node === document.activeElement), true);
     await page.getByRole('button', { name: 'Mute', exact: true }).click();
     await page.clock.runFor(3200);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), true, 'pointer focus must not latch visible controls');
@@ -137,7 +162,32 @@ test('isolated player presentation keeps geometry, dismisses menus and hides onl
     assert.equal(await page.getByRole('button', { name: 'Subtitle tracks' }).evaluate(node => node === document.activeElement), true);
     await page.clock.runFor(4000);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
-    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    const play = page.getByRole('button', { name: 'Play', exact: true });
+    await video.evaluate(async node => {
+      Object.defineProperty(node, 'readyState', { value: 1, configurable: true });
+      Object.defineProperty(node, 'src', { writable: true, configurable: true });
+      const { media, session } = window.owner;
+      media.detach();
+      await media.attach({ ...session.transport, mime_type: 'video/mp4' }, session, { paused: true, position_ms: '40000' });
+    });
+    assert.equal(await play.isEnabled(), false);
+    await video.dispatchEvent('loadedmetadata');
+    assert.equal(await video.evaluate(node => node.paused), true);
+    assert.equal(await play.isEnabled(), true, 'paused track changes allow Play with metadata alone');
+    assert.equal(await page.getByRole('slider', { name: 'Playback position' }).isEnabled(), false);
+    assert.equal(await dots.count(), 0);
+    await video.evaluate(node => {
+      node.play = () => Promise.reject(new DOMException('Autoplay denied', 'NotAllowedError'));
+    });
+    await play.click();
+    await video.dispatchEvent('durationchange');
+    await page.getByText('Press Play to begin.').waitFor();
+    assert.equal(await play.isEnabled(), true);
+    await video.evaluate(node => { delete node.play; delete node.readyState; });
+    await play.press('Enter');
+    await page.clock.runFor(3200);
+    assert.equal(await page.locator('.controls').evaluate(node => node.inert), true);
+    await page.mouse.move(700, 400);
     const slider = await page.getByRole('slider', { name: 'Playback position' }).boundingBox();
     await page.mouse.move(slider.x + slider.width / 2, slider.y + slider.height / 2);
     await page.mouse.down();

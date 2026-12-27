@@ -29,6 +29,7 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - A page chosen by key closes the expanded sidebar; a page chosen by pointer leaves it open.
 - Arrow keys move through cards and sidebar controls. Enter opens the selection. Escape closes open options first. Back and Alt+Left restore native view history, scope, search options, pages, scroll position, and title/search focus.
 - The app retains at most eight view snapshots in memory. Profile changes clear these snapshots.
+- Search opens with focus in the query field. Enter moves focus to the first result.
 - Search waits 350 milliseconds after query edits and supports clear, blank, and no-results states.
 - Search types start from local settings. At least one supported type stays enabled.
 - **Search settings** includes the library selector. For ordinary title searches, server capabilities determine the source, content types, search methods, query limit and Semantic description.
@@ -43,7 +44,8 @@ The app uses native GTK widgets and server artwork without a web view. A missing
 Navigation state resets when the process exits. Device-local preferences survive app and backend restarts independently.
 The default settings path is `$XDG_CONFIG_HOME/screenroom/settings.json`, or `$HOME/.config/screenroom/settings.json`.
 `SCREENROOM_SETTINGS_PATH` overrides the path; `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates test files.
-The store reports read and write failures and preserves current session choices.
+**Settings** shows read and write failures above the Jellyfin profile. A failed save preserves your choices for this session.
+Choose **Retry saving settings** there. If the retry succeeds, focus returns to **Back**.
 Old settings files ignore the obsolete subtitle field; player track choices remain session-local.
 The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid settings.
 
@@ -139,7 +141,14 @@ The default `native-ui` feature requires the real GTK/GStreamer libraries.
 The headless library target tests presentation, navigation, pagination, timeline offsets, final positions, and report order without those libraries.
 
 The player places 30-second skips around Play/Pause below the dotted timeline. Hover or focus the timeline to see a timestamp. Wider windows show volume beside mute and a shortcut to subtitles. Playback settings always offer volume, audio and subtitle choices, including Off. Fullscreen sits at the right end of the transport row.
-Playback opens fullscreen in the main window. Closing the player returns to the same details page and restores the previous fullscreen state.
+One press of **Play** or **Resume** starts fullscreen playback in the main window.
+Dots indicate a wait for video. Screen readers receive the status “Loading video”.
+Controls fade after three idle seconds of playback, even after keyboard or remote navigation.
+Each key restarts the timer. Focus returns to the video before controls disappear.
+Pause, open menus, timeline drags, and errors keep controls visible.
+During playback GTK asks the desktop to prevent idle sleep. Pause and teardown release that request.
+When controls disappear, the first arrow or Select press reveals them without a playback action.
+The player restores the details page and previous fullscreen state on exit.
 The gateway negotiates track changes, except embedded audio during direct play, which the player switches itself.
 WebVTT uses gateway subtitle URLs, and GTK draws the captions; burn-in remains a gateway transport choice.
 `src/media.rs` owns the pipeline and the capability probe. It opens each decoder once and advertises only those that work, hardware first: H.264, HEVC, AV1 and VP9 with their largest size and bit depth.
@@ -148,7 +157,8 @@ Decoded frames stay in GPU buffers up to the screen. The diagnostics line and th
 
 **Quality** in the player settings offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts until the app exits.
 A server without this feature shows a short note instead.
-If the original fails or shows no picture within 20 seconds, the player asks once for a conversion, keeps the position, and says so.
+If the original fails or shows no picture within 20 seconds, the player requests one conversion and preserves the position.
+Screen readers announce this attempt.
 The player buffers up to 20 seconds or 128 MiB. It pauses when little is left and resumes by itself.
 
 Press `i` or Info for the diagnostics line: mode, codec, resolution, decoder and dropped frames. It is off by default.

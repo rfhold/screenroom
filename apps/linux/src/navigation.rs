@@ -303,6 +303,10 @@ impl App {
 
     pub(crate) fn focus_content(&self) {
         let items = controls(&self.page);
+        if let Some(search) = items.iter().find(|w| w.widget_name() == "title-search") {
+            search.grab_focus();
+            return;
+        }
         if let Some(widget) = items
             .iter()
             .find(|w| {

@@ -156,7 +156,6 @@
 .native-player scale.seek slider { min-width: 19px; min-height: 19px; margin: -3px -9px; background: @failed; }
 .native-player .player-feedback { padding: 20px 28px; margin: 76px 16px 144px; border-radius: 16px; background: rgba(9,9,11,.92); border: 1px solid @hairline; }
 .native-player .player-notes label { padding: 8px 16px; border-radius: 12px; background: rgba(9,9,11,.88); }
-.native-player .player-notice { color: @system; }
 .native-player .player-numbers { color: @system; font-size: .92rem; font-variant-numeric: tabular-nums; }
 .native-player .captions { color: #FFFFFF; font-size: 1.9rem; font-weight: 600; padding: 2px 14px; border-radius: 8px; background: rgba(0,0,0,.62); }
 

@@ -174,7 +174,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     const screen = page.getByRole('dialog');
     const screenshots = `${root}/../../build/player-polish`;
     await mkdir(screenshots, { recursive: true });
-    await page.getByText('Preparing playback', { exact: true }).waitFor();
+    await screen.locator('[role=status] .sweep').waitFor();
     await page.screenshot({ path: `${screenshots}/${mode}-1440-preparing.png` });
     releaseCreate();
     assert.equal(await page.locator('dialog').evaluate(dialog => dialog.matches(':modal')), true);
@@ -185,9 +185,10 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     await page.waitForFunction(() => {
       const video = document.querySelector('video'); return video?.readyState >= 2 && video.videoWidth > 0;
     });
-    if (await screen.getByRole('button', { name: 'Pause', exact: true }).count()) await screen.getByRole('button', { name: 'Pause', exact: true }).click();
-    await screen.getByRole('button', { name: 'Play', exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('video').currentTime > 0.25);
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video');
+      return !video.paused && video.currentTime > 0.25;
+    });
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
     const decoded = await page.locator('video').evaluate(video => ({ width: video.videoWidth, height: video.videoHeight, frames: video.getVideoPlaybackQuality().totalVideoFrames }));
     assert.deepEqual([decoded.width, decoded.height], [160, 90]);

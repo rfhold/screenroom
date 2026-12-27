@@ -1024,10 +1024,22 @@ impl App {
                     Some("Retry saving settings"),
                 ),
             };
-            self.settings_notice.append(&label(warning, "muted"));
+            let message = label(warning, "muted");
+            message.set_accessible_role(gtk::AccessibleRole::Alert);
+            self.settings_notice.append(&message);
             if let Some(action) = action {
-                self.settings_notice
-                    .append(&self.button(action, |app| app.persist_preferences()));
+                let retry = self.button(action, |app| {
+                    app.persist_preferences();
+                    if app.settings_warning.borrow().is_some() {
+                        if let Some(retry) = app.settings_notice.last_child() {
+                            retry.grab_focus();
+                        }
+                    } else if let Some(back) = app.settings_back.upgrade() {
+                        back.grab_focus();
+                    }
+                });
+                retry.update_property(&[gtk::accessible::Property::Description(warning)]);
+                self.settings_notice.append(&retry);
             }
         }
     }
@@ -1328,9 +1340,13 @@ impl App {
         profile.append(&label("●", "active-dot"));
         rail.append(&profile);
         body.append(&rail);
-        self.profile_panel.set_hexpand(true);
+        let content = column(16);
+        content.set_hexpand(true);
+        self.render_settings_notice();
+        content.append(&self.settings_notice);
         self.profile_panel.add_css_class("profile");
-        body.append(&self.profile_panel);
+        content.append(&self.profile_panel);
+        body.append(&content);
         let clamp = adw::Clamp::builder().maximum_size(920).child(&body).build();
         page.hadjustment().connect_page_size_notify(move |adj| {
             let wide = adj.page_size() >= 860.;
@@ -1421,11 +1437,6 @@ impl App {
             self.playback_error.replace(None);
             self.playback_notice.set_text("");
         }
-        if let Some(parent) = self.settings_notice.parent().and_downcast::<gtk::Box>() {
-            parent.remove(&self.settings_notice);
-        }
-        content.append(&self.settings_notice);
-        self.render_settings_notice();
         if self.loading.get() || self.error.borrow().is_some() {
             let (loading, _) = self.load_copy();
             if self.loading.get() {

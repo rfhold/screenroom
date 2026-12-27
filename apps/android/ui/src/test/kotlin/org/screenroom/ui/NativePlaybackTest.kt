@@ -95,6 +95,22 @@ class NativePlaybackTest {
     private fun TestScope.controller(media: Media, gateway: Gateway) =
         NativePlayback(media.player, gateway, "item", SourceLibraryScope("source", "library"), StandardTestDispatcher(testScheduler)) { MediaItem.EMPTY }
 
+    @Test fun creationStartsPlaybackWithoutAnotherPress() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = Gateway().apply { createGate = gate }
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent()
+        assertTrue(controller.busy)
+        assertEquals("", controller.message)
+        assertFalse(media.wanted)
+        gate.complete(Unit); runCurrent()
+        assertEquals(1, gateway.creates.size)
+        assertEquals(1, media.installs)
+        assertTrue(media.wanted)
+        controller.stop("exit"); runCurrent()
+    }
+
     @Test fun creationRetryRetainsExactBodyAndAuthoritativeResumePolicy() = runTest {
         val gateway = Gateway().apply { failCreate = true }
         val media = Media()

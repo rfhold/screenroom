@@ -87,7 +87,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
     val short = compact && windowHeight < 460.dp
     val bufferingInHeader = compact && playback.buffering && playback.canControl
     val blocked = playback.paused || playback.busy || playback.buffering || playback.failedMedia || !playback.canControl
-    LaunchedEffect(chrome.interaction, playback.playing, blocked, chrome.menu, chrome.scrubbing, chrome.keyboardFocused, chrome.keyboardEngaged) {
+    LaunchedEffect(chrome.interaction, playback.playing, blocked, chrome.menu, chrome.scrubbing) {
         chrome.idle(playback.playing, blocked)
     }
     LaunchedEffect(chrome.visible, keyboard, playback.canControl, chrome.menu, compact) {
@@ -115,7 +115,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.type == PointerEventType.Move || event.type == PointerEventType.Press) {
-                        chrome.pointer()
+                        chrome.reveal()
                     }
                 }
             }
@@ -123,7 +123,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
         .onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) false
             else {
-                val hidden = chrome.key(event.key in listOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown, Key.Tab))
+                val hidden = chrome.key()
                 when (event.key) {
                     Key.Back, Key.Escape -> { back(); true }
                     Key.Spacebar -> { playback.togglePlay(); true }
@@ -165,26 +165,16 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
             Box(Modifier.offset(y = if (short) (-16).dp else 0.dp)
                 .alpha(if (obscured) 0f else 1f)
                 .then(if (obscured) Modifier.clearAndSetSemantics {} else Modifier)
-                .chromeFocus(chrome, "transport", keyboard)) {
+                .focusGroup()) {
                 CompositionLocalProvider(LocalPlayerControlSize provides 60.dp) {
                     Transport(playback, chrome, playFocus, television, compact = true, enabled = !obscured)
                 }
             }
         }
-        if (playback.busy || (playback.buffering && !bufferingInHeader)) Column(Modifier.align(Alignment.Center).testTag("playback-progress").background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Slate(Modifier.size(58.dp))
-            DotActivity()
-            Label(
-                when {
-                    !playback.active -> playback.message
-                    playback.busy && playback.session == null -> "Preparing playback…"
-                    playback.busy -> "Please wait…"
-                    else -> "Buffering…"
-                },
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (playback.active && (playback.busy || playback.buffering) && !bufferingInHeader) {
+            PlaybackProgress(Modifier.align(Alignment.Center))
         }
-        if (playerMessageOnStage(playback.message, playback.canControl) && !playback.busy && !playback.buffering) {
+        if (playerMessageOnStage(playback.message, playback.canControl) && (!playback.active || !playback.busy && !playback.buffering)) {
             Column(Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(24.dp)
                 .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp)).padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -198,20 +188,12 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
             Row(Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = if (television) 24.dp else 8.dp, vertical = 8.dp)
-                .chromeFocus(chrome, "header", keyboard || television), verticalAlignment = Alignment.CenterVertically) {
+                .focusGroup(), verticalAlignment = Alignment.CenterVertically) {
                 PlayerButton(PlayerSymbol.BACK, if (presentation.fullscreen) "Exit fullscreen" else "Back to details", television,
                     Modifier.focusRequester(backFocus), enabled = chrome.visible, click = ::back)
                 BasicText(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.bright, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (bufferingInHeader) {
-                    Column(Modifier.testTag("playback-progress").widthIn(max = 128.dp)
-                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        BasicText("Buffering…", style = BodyStyle.copy(color = colors.bright, fontSize = 14.sp, lineHeight = 18.sp),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        DotActivity()
-                    }
-                }
+                if (bufferingInHeader) PlaybackProgress()
             }
         }
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
@@ -220,7 +202,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 .onSizeChanged { toolbarHeight = it.height }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(horizontal = if (television && windowWidth >= 400.dp) 28.dp else 12.dp, vertical = if (short) 0.dp else 12.dp)
-                .chromeFocus(chrome, "toolbar", keyboard || television)) {
+                .focusGroup()) {
                 val duration = playback.session?.transport?.durationMs?.let(::playbackMilliseconds)
                 PlaybackSeekBar(playback, duration, television, chrome)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -284,8 +266,14 @@ private fun NativePlayback.handleMediaKey(key: Key): Boolean {
     return true
 }
 
-private fun Modifier.chromeFocus(chrome: PlayerChrome, owner: String, keyboard: Boolean): Modifier =
-    onFocusChanged { chrome.focus(owner, keyboard && it.hasFocus) }.focusGroup()
+@Composable
+private fun PlaybackProgress(modifier: Modifier = Modifier) {
+    Box(modifier.testTag("playback-progress").semantics {
+        contentDescription = "Loading video"
+        liveRegion = LiveRegionMode.Polite
+        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }) { DotActivity() }
+}
 
 @Composable
 private fun PlayerText(text: String, size: Int = 14) {

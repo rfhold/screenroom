@@ -1117,6 +1117,7 @@ fn chrome_description_contract() {
 
 pub struct Player {
     window: gtk::glib::WeakRef<gtk::Window>,
+    display_hold: RefCell<Option<(gtk::Application, u32)>>,
     window_signals: RefCell<Vec<gtk::glib::SignalHandlerId>>,
     previous_focus: Option<gtk::glib::WeakRef<gtk::Widget>>,
     was_fullscreen: bool,
@@ -1126,8 +1127,6 @@ pub struct Player {
     elapsed: dots::Digits,
     time: gtk::Label,
     notes: gtk::Box,
-    notice: gtk::Label,
-    notice_end: Cell<Option<Instant>>,
     numbers: gtk::Label,
     seek: gtk::Scale,
     tracks: gtk::Box,
@@ -1139,9 +1138,8 @@ pub struct Player {
     header: gtk::Revealer,
     footer: gtk::Revealer,
     menu: gtk::Popover,
-    activity: dots::Activity,
+    activity: gtk::Box,
     feedback_icon: dots::Icon,
-    buffering_label: gtk::Label,
     feedback: gtk::Box,
     check: gtk::Button,
     fullscreen: gtk::Button,
@@ -1150,7 +1148,6 @@ pub struct Player {
     last_activity: Cell<Instant>,
     motion_activity: MotionActivity,
     accessible_chrome: Cell<Option<&'static str>>,
-    keyboard_focus: Cell<bool>,
     scrubbing: Cell<bool>,
     presentation_timer: RefCell<Option<gtk::glib::SourceId>>,
     tick_timer: RefCell<Option<gtk::glib::SourceId>>,
@@ -1443,7 +1440,8 @@ impl Player {
         stage.set_measure_overlay(&header, false);
         let bottom = gtk::Box::new(gtk::Orientation::Vertical, 4);
         bottom.add_css_class("player-footer");
-        let status = crate::home::label("Preparing playback…", "muted");
+        let status = crate::home::label("", "muted");
+        status.set_visible(false);
         status.set_wrap(true);
         status.set_max_width_chars(70);
         status.set_justify(gtk::Justification::Center);
@@ -1452,16 +1450,13 @@ impl Player {
         feedback.set_halign(gtk::Align::Center);
         feedback.set_valign(gtk::Align::Center);
         feedback.set_can_target(false);
-        let activity = dots::Activity::new();
-        let feedback_icon = dots::Icon::new("play", 60);
-        let buffering_label = gtk::Label::new(Some("Buffering"));
-        buffering_label.set_accessible_role(gtk::AccessibleRole::Status);
-        buffering_label.set_visible(false);
+        let activity = dots::Activity::status("Loading video");
+        let feedback_icon = dots::Icon::new("error", 60);
+        feedback_icon.set_visible(false);
         status.set_halign(gtk::Align::Center);
         feedback.append(&feedback_icon);
         feedback.append(&activity);
         feedback.append(&status);
-        feedback.append(&buffering_label);
         stage.add_overlay(&feedback);
         stage.set_measure_overlay(&feedback, false);
         let times = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -1525,12 +1520,8 @@ impl Player {
         notes.set_valign(gtk::Align::Start);
         notes.set_can_target(false);
         notes.set_margin_start(16);
-        let notice = crate::home::label("", "player-notice");
-        notice.set_accessible_role(gtk::AccessibleRole::Status);
-        notice.set_visible(false);
         let numbers = crate::home::label("", "player-numbers");
         numbers.set_visible(false);
-        notes.append(&notice);
         notes.append(&numbers);
         stage.add_overlay(&notes);
         stage.set_measure_overlay(&notes, false);
@@ -1610,6 +1601,7 @@ impl Player {
         ));
         let player = Rc::new(Self {
             window: parent.downgrade(),
+            display_hold: RefCell::default(),
             window_signals: RefCell::new(Vec::new()),
             previous_focus: gtk::prelude::GtkWindowExt::focus(parent)
                 .map(|focus| focus.downgrade()),
@@ -1620,8 +1612,6 @@ impl Player {
             elapsed,
             time,
             notes,
-            notice,
-            notice_end: Cell::new(None),
             numbers,
             seek,
             tracks,
@@ -1635,7 +1625,6 @@ impl Player {
             menu,
             activity,
             feedback_icon,
-            buffering_label,
             feedback,
             check: check.clone(),
             fullscreen: fullscreen.clone(),
@@ -1644,7 +1633,6 @@ impl Player {
             last_activity: Cell::new(Instant::now()),
             motion_activity: MotionActivity::default(),
             accessible_chrome: Cell::new(None),
-            keyboard_focus: Cell::new(false),
             scrubbing: Cell::new(false),
             presentation_timer: RefCell::default(),
             tick_timer: RefCell::default(),
@@ -1762,7 +1750,6 @@ impl Player {
                 return gtk::glib::Propagation::Proceed;
             };
             let hidden = !p.footer.reveals_child();
-            p.keyboard_focus.set(true);
             idle_receipt(IdleRevealOrigin::Key, None, p.last_activity.get().elapsed());
             p.reveal();
             if navigation::back(key, modifiers) {
@@ -1940,7 +1927,6 @@ impl Player {
         let weak = Rc::downgrade(&player);
         pointer.connect_pressed(move |_, _, _, _| {
             if let Some(p) = weak.upgrade() {
-                p.keyboard_focus.set(false);
                 idle_receipt(
                     IdleRevealOrigin::StagePress,
                     None,
@@ -2189,44 +2175,73 @@ impl Player {
         self.refresh_presentation();
     }
 
+    fn keep_awake(&self, active: bool) {
+        if !active {
+            if let Some((app, cookie)) = self.display_hold.take()
+                && cookie != 0
+            {
+                app.uninhibit(cookie);
+            }
+        } else if self.display_hold.borrow().is_none()
+            && let Some(window) = self.window.upgrade()
+            && let Some(app) = window.application()
+        {
+            let cookie = app.inhibit(
+                Some(&window),
+                gtk::ApplicationInhibitFlags::IDLE,
+                Some("Playing video"),
+            );
+            self.display_hold.replace(Some((app, cookie)));
+        }
+    }
+
     fn refresh_presentation(&self) {
         if self.closed.get() {
             return;
         }
-        use screenroom_linux::player_presentation::Visibility;
+        use screenroom_linux::player_presentation::{Feedback, Visibility, inhibit_idle};
+        self.keep_awake(inhibit_idle(
+            self.attached.get(),
+            self.started.get(),
+            self.paused.get(),
+            self.denied.get(),
+        ));
         self.inline_volume.set_visible(self.stage.width() >= 720);
         self.subtitles.set_visible(self.stage.width() >= 560);
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let focus_in_controls = gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|focus| {
-            focus.is_ancestor(&self.header) || focus.is_ancestor(&self.footer)
-        });
-        let visible = Visibility {
+        let focus_in_controls = || {
+            gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|focus| {
+                focus.is_ancestor(&self.header) || focus.is_ancestor(&self.footer)
+            })
+        };
+        let state = Visibility {
             paused: self.paused.get(),
-            busy: self.busy.get(),
+            // Background progress reports must not reveal idle controls.
+            busy: self.recovering.get() || self.busy.get() && !self.attached.get(),
             blocked: self.denied.get(),
-            preparing: self.preroll.get() || !self.started.get(),
+            preparing: self.preroll.get() || !self.started.get() || !self.attached.get(),
             scrubbing: self.scrubbing.get(),
             menu: self.menu.is_visible(),
-            keyboard_focus: self.keyboard_focus.get() && focus_in_controls,
-        }
-        .show(self.last_activity.get().elapsed());
+        };
+        let idle = self.last_activity.get().elapsed();
+        let visible = state.show_with_focus(idle, focus_in_controls(), || self.stage.grab_focus());
         idle_decision(
-            self.last_activity.get().elapsed(),
+            idle,
             [
                 self.paused.get(),
-                self.busy.get(),
+                state.busy,
                 self.denied.get(),
                 self.preroll.get(),
                 self.started.get(),
                 self.menu.is_visible(),
                 self.menu.is_mapped(),
-                focus_in_controls,
-                self.keyboard_focus.get(),
+                focus_in_controls(),
+                window.gets_focus_visible(),
                 self.scrubbing.get(),
                 visible,
-                self.preroll.get() || !self.started.get(),
+                state.preparing,
             ],
             || {
                 [
@@ -2242,21 +2257,11 @@ impl Player {
             chrome.set_can_target(visible);
             chrome.set_sensitive(visible);
         }
-        if !visible && focus_in_controls {
-            self.stage.grab_focus();
-        }
-        let preparing = self.recovering.get()
-            || !self.denied.get() && (self.preroll.get() || !self.started.get());
-        let waiting = preparing
-            || self.buffering.get() && !self.paused.get()
-            || self.busy.get() && !self.attached.get();
-        self.activity.set_visible(waiting);
-        self.feedback_icon
-            .change(if waiting { "play" } else { "error" });
-        let explain = preparing || self.denied.get() || !self.attached.get();
-        self.buffering_label.set_visible(waiting && !explain);
-        self.status.set_visible(explain);
-        self.feedback.set_visible(explain || waiting);
+        let feedback = state.feedback(self.buffering.get());
+        self.activity.set_visible(feedback == Feedback::Loading);
+        self.feedback_icon.set_visible(feedback == Feedback::Error);
+        self.status.set_visible(feedback == Feedback::Error);
+        self.feedback.set_visible(feedback != Feedback::None);
         self.check.set_visible(self.denied.get());
         if let Some(icon) = self.play.child().and_downcast::<dots::Icon>() {
             icon.change(if self.paused.get() { "play" } else { "pause" });
@@ -2297,21 +2302,6 @@ impl Player {
         if self.media.captions.margin_bottom() != raised {
             self.media.captions.set_margin_bottom(raised);
         }
-        if self
-            .notice_end
-            .get()
-            .is_some_and(|end| Instant::now() >= end)
-        {
-            self.notice_end.set(None);
-            self.notice.set_visible(false);
-        }
-    }
-
-    fn tell(&self, text: &str) {
-        self.notice.set_text(text);
-        self.notice.set_visible(true);
-        self.notice_end
-            .set(Some(Instant::now() + Duration::from_secs(8)));
     }
 
     fn refresh_numbers(&self) {
@@ -2415,6 +2405,7 @@ impl Player {
     }
 
     fn detach(&self) {
+        self.keep_awake(false);
         let _diagnostic = diagnostic_span("detach.begin", "detach.end");
         {
             let _diagnostic = diagnostic_span("detach.null.begin", "detach.null.end");
@@ -2428,11 +2419,7 @@ impl Player {
     fn accept(self: &Rc<Self>, reply: Reply) {
         self.observe();
         self.busy.set(false);
-        self.status.set_text(if reply.message.is_empty() {
-            "Preparing playback…"
-        } else {
-            reply.message
-        });
+        self.status.set_text(reply.message);
         self.retry_create.set_visible(reply.retry_create);
         self.retry_update.set_visible(reply.retry_update);
         self.denied.set(reply.blocked);
@@ -3022,9 +3009,10 @@ impl Player {
             self.detach();
             self.seeking.set(false);
             self.recovering.set(true);
-            self.status
-                .set_text("The original didn’t play. The server is converting it…");
-            self.tell("The original didn’t play here, so the server is converting it.");
+            self.stage.announce(
+                "The original didn’t play. Trying another format.",
+                gtk::AccessibleAnnouncementPriority::Medium,
+            );
             self.recover();
             return;
         }

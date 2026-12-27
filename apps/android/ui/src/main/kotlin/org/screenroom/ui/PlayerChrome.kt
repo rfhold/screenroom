@@ -11,24 +11,15 @@ internal class PlayerChrome {
     var menu by mutableStateOf<PlayerMenu?>(null)
         private set
     var scrubbing by mutableStateOf(false)
-    var keyboardFocused by mutableStateOf(false)
-    var keyboardEngaged by mutableStateOf(false)
     var interaction by mutableLongStateOf(0)
         private set
-    private val focusOwners = mutableSetOf<String>()
 
     fun reveal() { visible = true; interaction++ }
-    fun pointer() { keyboardEngaged = false; reveal() }
     /** A hidden stage consumes the first navigation/selection event as reveal only. */
-    fun key(navigation: Boolean): Boolean {
+    fun key(): Boolean {
         val hidden = !visible
         reveal()
-        keyboardEngaged = !hidden && (navigation || keyboardEngaged && keyboardFocused)
         return hidden
-    }
-    fun focus(owner: String, focused: Boolean) {
-        if (focused) focusOwners.add(owner) else focusOwners.remove(owner)
-        keyboardFocused = focusOwners.isNotEmpty()
     }
     fun open(value: PlayerMenu) { menu = value; reveal() }
     fun dismiss(): Boolean {
@@ -36,8 +27,8 @@ internal class PlayerChrome {
         menu = null; reveal()
         return true
     }
-    fun holds(playing: Boolean, blocked: Boolean) =
-        !playing || blocked || menu != null || scrubbing || keyboardFocused && keyboardEngaged
+    private fun holds(playing: Boolean, blocked: Boolean) =
+        !playing || blocked || menu != null || scrubbing
 
     suspend fun idle(playing: Boolean, blocked: Boolean) {
         if (holds(playing, blocked)) { visible = true; return }

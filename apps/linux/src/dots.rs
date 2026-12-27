@@ -702,6 +702,14 @@ glib::wrapper! {
         @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 impl Activity {
+    pub fn status(name: &str) -> gtk::Box {
+        let status = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        status.set_accessible_role(gtk::AccessibleRole::Status);
+        crate::home::accessible_label(&status, name);
+        status.append(&Self::new());
+        status
+    }
+
     pub fn new() -> Self {
         let activity: Self = glib::Object::new();
         activity.set_can_target(false);

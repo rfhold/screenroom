@@ -304,6 +304,14 @@ struct JellyfinProfileView: View {
 
     private var profilePane: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !catalog.persistenceWarning.isEmpty {
+                groupTitle("On this device")
+                Text(catalog.persistenceWarning).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.error)
+                    .padding(.horizontal, 12).accessibilityIdentifier("settings.warning")
+                Button { catalog.retrySettingsSave() } label: {
+                    row("Save current settings", icon: "arrow.clockwise")
+                }.buttonStyle(DotButtonStyle(kind: .row)).accessibilityIdentifier("settings.retry")
+            }
             Text("Jellyfin profile").font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright)
                 .padding(.leading, 12).accessibilityAddTraits(.isHeader)
             Text("Link a profile to resume across devices. This doesn’t sign you in.")

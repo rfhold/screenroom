@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { savedPages, savePages, viewReady, restoreFilters, rememberedPerson } from '../core/view-history';
   import { focusControl, remoteKey } from '../core/remote';
-  import { beforeNavigate, goto } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { href, itemHref, personHref, type Location } from '../core/navigation';
   import { defaultTypes, loadTypes, saveTypes, search, type Types, type Methods, type Source } from '../core/search';
   import { client, newClient, saveSettings, item, credit, scope } from '../core/client';
@@ -46,6 +46,7 @@
   let settled = $state('');
   let options = $state(restoreFilters());
   let input: HTMLInputElement;
+  let modeGroup = $state<HTMLDivElement>();
   let settingsButton: HTMLButtonElement;
   let submitted: string | undefined;
   export function dismissSettings() {
@@ -55,7 +56,13 @@
     return true;
   }
   function queryKey(event: KeyboardEvent) {
-    if (!['Enter', 'Select'].includes(remoteKey(event))) return;
+    const key = remoteKey(event);
+    if (key === 'ArrowDown') {
+      const selected = modeGroup?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      if (selected) { event.preventDefault(); focusControl(selected); }
+      return;
+    }
+    if (!['Enter', 'Select'].includes(key)) return;
     event.preventDefault();
     if (event.repeat) return;
     if (!location.query.trim() && !location.person) { focusControl(settingsButton); return; }
@@ -99,6 +106,9 @@
     void loadTypes(budget).then(value => { budget.check(); if (!active) return; savedTypes = value; if (!route.types && revision === 0) navigate({ types: value }, true); }).catch(cause => { if (active && budget.active() && !(cause instanceof MetadataCancelled)) error = 'Could not load search settings.'; });
   });
   onDestroy(() => { active = false; searchGeneration++; searchClient?.cancel_all(); });
+  afterNavigate(navigation => {
+    if (navigation.type === 'link' && navigation.to?.url.pathname === '/search') input?.focus();
+  });
   beforeNavigate(navigation => {
     if (navigation.shallow) return;
     if (navigation.type !== 'goto' || navigation.to?.url.href !== issuedHref) { generation++; revision++; pending = null; }
@@ -240,7 +250,7 @@
     </button>
   </div>
   {#if !person}
-    <div class="modes" role="group" aria-label="Search for">
+    <div bind:this={modeGroup} class="modes" role="group" aria-label="Search for">
       {#each modes as mode}
         <button aria-pressed={location.mode === mode} onclick={() => navigate({ mode })}>{mode}</button>
       {/each}

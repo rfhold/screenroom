@@ -344,7 +344,8 @@ final class NativePlayback {
     func start() async {
         guard session == nil, !busy, !closed else { return }
         busy = true
-        message = "Preparing playback…"
+        blocked = false
+        message = ""
         var stage = NativePlaybackPreparationPhase.audioSession
         recordPreparation(stage, stage: stage)
         do {
@@ -367,13 +368,15 @@ final class NativePlayback {
             stage = .install
             recordPreparation(stage, stage: stage)
             try await install(value)
+            busy = false
+            if mediaPositionReady && !closed && !blocked { await toggle() }
             recordPreparation(.done, stage: .done)
         } catch {
             blocked = true
             message = preparationError(error)
             recordPreparation(.failure, stage: stage, error: error)
+            busy = false
         }
-        busy = false
     }
 
     private func recordPreparation(_ phase: NativePlaybackPreparationPhase, stage: NativePlaybackPreparationPhase,
@@ -490,6 +493,13 @@ final class NativePlayback {
         message = text
     }
 
+    private func checkMediaFailure() {
+        guard !blocked, !closed, player.currentItem?.status == .failed else { return }
+        suspend(canFallback
+            ? "This video won’t play. Try compatible playback or check playback status."
+            : "This video won’t play. Check playback status or stop playback.")
+    }
+
     private func capturePosition() {
         guard finalPosition == nil, installedRevision != 0,
               readPosition != nil || (mediaPositionReady && player.currentItem?.status == .readyToPlay) else { return }
@@ -514,11 +524,7 @@ final class NativePlayback {
                 guard let self, !self.closed else { return }
                 self.waitingForMedia = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.capturePosition()
-                if self.player.currentItem?.status == .failed {
-                    self.suspend(self.canFallback
-                        ? "This video won’t play. Try compatible playback or check playback status."
-                        : "This video won’t play. Check playback status or stop playback.")
-                }
+                self.checkMediaFailure()
                 if !self.paused, self.player.currentItem?.status == .readyToPlay,
                    self.player.currentItem?.duration.seconds.isFinite == true,
                    self.player.currentTime().seconds >= self.player.currentItem!.duration.seconds {
@@ -542,12 +548,16 @@ final class NativePlayback {
         guard !busy, !blocked, !closed, session != nil else { return }
         guard sequence < UInt32.max else { await close(reason: "sequence_exhausted"); return }
         if paused {
+            checkMediaFailure()
+            guard !blocked else { return }
             let kind: PlaybackEventKind = started ? .resumed : .started
             started = true
             await report(kind, intendedPaused: false)
+            checkMediaFailure()
             guard !blocked, !closed else { return }
             paused = false
             player.play()
+            waitingForMedia = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             message = ""
         } else {
             player.pause()
@@ -759,19 +769,48 @@ final class NativePlayback {
     }
 }
 
+struct PlaybackDisplayHold {
+    private var previous: Bool?
+
+    mutating func update(active: Bool, disabled: Bool) -> Bool {
+        if active {
+            if previous == nil { previous = disabled }
+            return true
+        }
+        defer { previous = nil }
+        return previous ?? disabled
+    }
+}
+
 struct NativePlaybackView: View {
     let playback: NativePlayback
     let title: String
     let exit: () -> Void
     @Environment(\.scenePhase) private var phase
+    #if os(tvOS) || os(iOS)
+    @State private var display = PlaybackDisplayHold()
+    private func keepAwake(_ active: Bool) {
+        let app = UIApplication.shared
+        let disabled = display.update(active: active, disabled: app.isIdleTimerDisabled)
+        if app.isIdleTimerDisabled != disabled { app.isIdleTimerDisabled = disabled }
+    }
+    #endif
 
     var body: some View {
         NativePlaybackContent(playback: playback, title: title, exit: exit)
             .task { await playback.prepareOnPresentation() }
+            #if os(tvOS) || os(iOS)
+            .onChange(of: phase == .active && !playback.paused && !playback.blocked && !playback.closed, initial: true) { _, active in
+                keepAwake(active)
+            }
+            #endif
             .onChange(of: phase) { _, value in
                 Task { await playback.handleScenePhase(value) }
             }
             .onDisappear {
+                #if os(tvOS) || os(iOS)
+                keepAwake(false)
+                #endif
                 Task { await playback.close(reason: "unmount") }
             }
             #if os(iOS)
@@ -817,7 +856,7 @@ struct NativePlayerChromeState {
     mutating func holdVisible() { visible = true }
     mutating func televisionInput(_ input: NativePlayerTelevisionInput, focus: String?) {
         guard visible, focus != nil, input != .select || focus != "stage" else { return }
-        televisionControlEngaged = true
+        televisionControlEngaged = input == .keyboard
         reveal()
     }
     mutating func revealFromTelevisionStage(navigation: Bool) {
@@ -915,7 +954,7 @@ struct NativePlayerStageLayout {
         let height = min(television ? 500 : 360, max(0, size.height - inset * 2))
         let control = NativePlayerControl(rawValue: anchor ?? menu.rawValue) ?? .session
         let index = utilities.firstIndex(of: control) ?? utilities.firstIndex(of: .session) ?? 0
-        let right = size.width - inset - target / 2
+        let right = (television ? (size.width + toolbarWidth) / 2 : size.width - inset) - target / 2
         let anchorX = right - CGFloat(utilities.count - index - 1) * (target + gap)
         let x = min(max(inset, anchorX - width / 2), max(inset, size.width - inset - width))
         let y = max(inset, size.height - footerHeight - 8 - height)
@@ -1324,22 +1363,13 @@ private struct NativePlaybackContent: View {
                     .padding(.bottom, chrome.visible ? layout.footerHeight + 12 : max(24, layout.inset))
                     .allowsHitTesting(false)
                 }
-                if chrome.menu == nil && layout.centered && playback.buffering {
-                    HStack(spacing: 10) {
-                        busyIndicator
-                        Text("Buffering")
-                        notices
-                    }
-                    .font(.caption).lineLimit(1)
-                    .foregroundStyle(ScreenroomTheme.text)
-                    .padding(.horizontal, 12).frame(height: 32)
-                    .background(ScreenroomTheme.surface.opacity(0.92), in: Capsule())
-                    .padding(.horizontal, layout.inset)
-                    .offset(y: -(layout.target / 2 + 7 + 12 + 16))
-                    .allowsHitTesting(false)
-                } else if chrome.menu == nil && (playback.showsBusy || playback.buffering || hasNotice) {
+                if chrome.menu == nil && (playback.showsBusy || playback.buffering) && !hasNotice {
+                    busyIndicator
+                        .offset(y: layout.centered && playback.buffering ? -(layout.target / 2 + 35) : 0)
+                        .allowsHitTesting(false)
+                } else if chrome.menu == nil && hasNotice {
                     statusOverlay(width: geometry.size.width)
-                        .offset(y: layout.centered && hasNotice && !playback.showsBusy ? -geometry.size.height * 0.18 : 0)
+                        .offset(y: layout.centered && !playback.showsBusy ? -geometry.size.height * 0.18 : 0)
                 }
                 Group {
                     if chrome.visible {
@@ -1397,6 +1427,11 @@ private struct NativePlaybackContent: View {
             #if os(tvOS)
             .onAppear {
                 focusedControl = layout.restoredFocus(chrome.revealFocus, canSeek: scrubBounds.canSeek)
+            }
+            .onChange(of: playback.paused) { _, paused in
+                if !paused && chrome.visible && chrome.menu == nil && chrome.interaction == 0 && !voiceOver {
+                    focusedControl = layout.restoredFocus("play")
+                }
             }
             #endif
         }
@@ -1645,17 +1680,32 @@ private struct NativePlaybackContent: View {
         #endif
     }
 
+    #if os(tvOS)
+    private struct StageButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View { configuration.label }
+    }
+    #endif
+
     private func stageInput(_ layout: NativePlayerStageLayout) -> some View {
-        Color.clear.contentShape(Rectangle())
-            .onTapGesture {
-                #if os(tvOS)
+        Group {
+            #if os(tvOS)
+            Button {
                 chrome.revealFromTelevisionStage(navigation: false)
                 focusedControl = layout.restoredFocus(chrome.revealFocus, canSeek: scrubBounds.canSeek)
-                #else
-                chrome.releaseTelevisionFocus()
-                interact(keyboard: false)
-                #endif
+            } label: {
+                Color.clear.contentShape(Rectangle())
             }
+            .buttonStyle(StageButtonStyle())
+            .disabled(!chrome.televisionStageFocusable)
+            .focused($focusedControl, equals: "stage")
+            #else
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture {
+                    chrome.releaseTelevisionFocus()
+                    interact(keyboard: false)
+                }
+            #endif
+        }
             .accessibilityLabel("Show playback controls")
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
@@ -1665,14 +1715,12 @@ private struct NativePlaybackContent: View {
                 accessibleControl = target
             }
             .accessibilityFocused($accessibleControl, equals: "stage")
-            #if os(tvOS)
-            .focusable(chrome.televisionStageFocusable)
-            #elseif os(macOS)
+            #if os(macOS)
             .focusable()
+            .focused($focusedControl, equals: "stage")
             #endif
             #if os(macOS) || os(tvOS)
             .focusEffectDisabled()
-            .focused($focusedControl, equals: "stage")
             #endif
             #if os(tvOS)
             .onMoveCommand { _ in
@@ -1776,7 +1824,7 @@ private struct NativePlaybackContent: View {
             HStack(spacing: layout.gap) {
                 if !layout.centered {
                     ForEach(layout.transport, id: \.self) { control in toolbarControl(control, layout: layout) }
-                    Spacer(minLength: 0).frame(maxWidth: .infinity)
+                    if !television { Spacer(minLength: 0).frame(maxWidth: .infinity) }
                 }
                 ForEach(layout.utilities, id: \.self) { control in
                     toolbarControl(control, layout: layout)
@@ -2011,16 +2059,14 @@ private struct NativePlaybackContent: View {
     }
 
     private var busyIndicator: some View {
-        DotActivity().accessibilityRepresentation { ProgressView("Playback update in progress") }
+        DotActivity().accessibilityRepresentation { ProgressView("Loading") }
             .accessibilityIdentifier("playback.busy")
     }
 
     private func statusOverlay(width: CGFloat) -> some View {
         VStack(spacing: 12) {
             if playback.showsBusy || playback.buffering {
-                DotGlyph(symbol: "play.fill", size: 56 * ScreenroomTheme.scale)
                 busyIndicator
-                if playback.buffering { Text("Buffering") }
             } else if playback.blocked { DotGlyph(symbol: "error", size: 50 * ScreenroomTheme.scale) }
             notices
             if playback.blocked || (playback.closed && playback.session != nil) {
@@ -2291,7 +2337,9 @@ private final class NativePlayerTelevisionInputView: UIView, UIGestureRecognizer
         observedWindow = nil
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
-        if let event = event as? UIPressesEvent {
+        if event.type == .touches, event.allTouches?.contains(where: { $0.phase == .began && $0.type == .indirect }) == true {
+            input(.navigation)
+        } else if let event = event as? UIPressesEvent {
             for press in event.allPresses where press.phase == .began {
                 if press.key != nil { input(.keyboard) }
                 else {

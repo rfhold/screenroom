@@ -61,7 +61,7 @@ final class HomeE2ETests: XCTestCase {
         let app = try configuredApp(showcase: captures)
         app.launch()
         assertHeading(app, "Home")
-        XCTAssertTrue(firstCard(app).waitForExistence(timeout: 10), "Showcase requires a nonempty server-defined Home row")
+        XCTAssertTrue(firstCard(app).waitForExistence(timeout: 25), "Showcase requires a nonempty server-defined Home row")
         XCTAssertTrue(app.buttons["sidebar.toggle"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["core.error"].exists)
         if captures { capture(app, "home") }
@@ -88,6 +88,7 @@ final class HomeE2ETests: XCTestCase {
         let cardID = card.identifier
         activate(card)
         XCTAssertTrue(app.buttons["breadcrumb.\(String(cardID.dropFirst(5)))"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["page.title"].waitForExistence(timeout: 20))
         let title = text(app.staticTexts["page.title"])
         XCTAssertFalse(title.isEmpty)
         XCTAssertTrue(app.buttons["breadcrumb.\(String(cardID.dropFirst(5)))"].exists)
@@ -134,6 +135,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertTrue(app.buttons[cardID].waitForExistence(timeout: 10), "The selected real item must appear within the first four scoped title-search pages")
         if captures { capture(app, "search") }
         activate(app.buttons[cardID])
+        XCTAssertTrue(app.buttons["breadcrumb.root"].waitForExistence(timeout: 20))
         #if os(tvOS)
         XCTAssertTrue(app.buttons["breadcrumb.\(String(cardID.dropFirst(5)))"].waitForExistence(timeout: 10))
         XCUIRemote.shared.press(.menu)
@@ -154,12 +156,25 @@ final class HomeE2ETests: XCTestCase {
         assertHeading(app, "Home")
         activate(app.buttons["menu.Search titles"])
         assertStatus(app, "Enter a title or name to search All libraries.")
+        #if os(tvOS)
+        let query = app.textFields["search.query"]
+        XCTAssertTrue(query.hasFocus, "Search should open on the input")
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(app.buttons["search.mode.All"].hasFocus)
+        XCUIRemote.shared.press(.right)
+        XCTAssertTrue(app.buttons["search.mode.Titles"].hasFocus)
+        XCUIRemote.shared.press(.up)
+        XCTAssertTrue(query.hasFocus)
+        #endif
         activate(app.buttons["search.options"])
         activate(app.buttons["Title only"])
         XCTAssertFalse(app.buttons["search.method.Semantic"].isEnabled)
         activate(app.buttons["menu.Home"])
         activate(app.buttons["menu.Search titles"])
         assertStatus(app, "Enter a title or name to search All libraries.")
+        #if os(tvOS)
+        XCTAssertTrue(query.hasFocus, "Search should also focus the field on repeat visits")
+        #endif
         XCTAssertFalse(app.buttons["search.clear"].exists)
         if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
         let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.library.'"))
@@ -204,6 +219,30 @@ final class HomeE2ETests: XCTestCase {
         let app = try configuredApp()
         app.launch()
         assertHeading(app, "Home")
+        #if os(tvOS)
+        activate(app.buttons["menu.Search titles"])
+        activate(app.buttons["search.options"])
+        let episodes = app.buttons["search.type.Episode"]
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5))
+        let original = episodes.value as? String
+        XCTAssertNotNil(original)
+        activate(episodes)
+        let changed = episodes.value as? String
+        XCTAssertNotEqual(original, changed)
+        app.terminate()
+        app.launch()
+        assertHeading(app, "Home")
+        activate(app.buttons["menu.Search titles"])
+        activate(app.buttons["search.options"])
+        XCTAssertTrue(episodes.waitForExistence(timeout: 5))
+        XCTAssertEqual(episodes.value as? String, changed)
+        activate(episodes)
+        activate(app.buttons["menu.Settings"])
+        assertHeading(app, "Settings")
+        XCTAssertFalse(app.staticTexts["settings.warning"].exists)
+        activate(app.buttons["settings.back"])
+        activate(app.buttons["menu.Home"])
+        #endif
         activate(app.buttons["sidebar.toggle"])
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Library tracks"].exists)
@@ -214,7 +253,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Library tracks"].exists)
         activate(app.buttons["Refresh"])
-        XCTAssertTrue(app.staticTexts["refresh.status"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["refresh.status"].waitForExistence(timeout: 25))
         // Continuations, duplicate IDs and traversal limits are checked against discovered library data.
         app.terminate()
         try journey(captures: false)

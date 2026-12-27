@@ -65,7 +65,11 @@ for (const message of [
 assert.ok(journey.includes('if !volumeOnly {\n            let hidden ='));
 assert.ok(journey.includes('if !volumeOnly {\n            for (id, control)'));
 assert.ok(journey.includes('            #endif\n            }\n            openMenu("volume", in: app)'));
-const originalJourney = journey
+assert.ok(!journey.includes('if play.label == "Play" { activate(play, in: app) }'));
+assert.ok(journey.indexOf("label == 'Pause' AND enabled == true") < journey.indexOf('activate(play, in: app)'));
+assert.ok(!nativeSource.includes('Preparing playback…') && !nativeSource.includes('Text("Buffering")'));
+assert.ok(nativeSource.includes('DotActivity().accessibilityRepresentation { ProgressView("Loading") }'));
+const autoplayJourney = journey
     .replace('        if remoteFocusOnly { app.launchEnvironment["SCREENROOM_E2E_REMOTE_FOCUS_DIAGNOSTIC"] = "1" }\n', '')
     .replace(', remoteFocusOnly: Bool = false', '')
     .replace(' && !remoteFocusOnly', '')
@@ -86,9 +90,9 @@ const originalJourney = journey
     .replace('let progress = app.progressIndicators["playback.busy"]',
         'let progress = app.progressIndicators["Contacting playback gateway"]')
     .replace('Focused actual volume/mute reproduction', 'Focused actual volume/seek/mute reproduction');
-assert.equal(createHash('sha256').update(originalJourney).digest('hex'),
-    '354e9814a466fae8621cde5df92e7a3b9532865c0039a1bb3a1cff801ce432b4',
-    'Normalizing the Stop observer, mode and receipt changes, and progress selectors restores the original journey byte-for-byte');
+assert.equal(createHash('sha256').update(autoplayJourney).digest('hex'),
+    '48648b0644b91a7cdcef7016f64ec40535adbd9a0085f13bef77d04644a3ad2b',
+    'The normalized journey must match the single-press autoplay flow byte-for-byte');
 assert.ok(source.includes('attachClockFields("failure", in: app)'));
 assert.ok(source.includes('receipt["clock_fields"] = clockFieldsReceipt(in: app)'));
 for (const guard of [
@@ -102,7 +106,7 @@ assert.ok(source.includes('func testNosferatuAbsoluteSeek() throws {\n        tr
 assert.ok(source.includes('func testNosferatuTelevisionFocus() throws {\n        try runJourney(volumeOnly: false, remoteFocusOnly: true)'));
 assert.ok(source.includes('if remoteFocusOnly {\n            try observeTelevisionFocus(app)\n            return\n        }'));
 assert.ok(nativeSource.includes('var televisionStageFocusable: Bool { !visible && menu == nil }'));
-assert.ok(nativeSource.includes('.focusable(chrome.televisionStageFocusable)'));
+assert.ok(nativeSource.includes('.disabled(!chrome.televisionStageFocusable)'));
 assert.ok(nativeSource.includes('if chrome.expire(interaction: interaction, visibility: visibility) {\n                focusedControl = "stage"'));
 assert.equal((nativeSource.match(/\.focusSection\(\)/g) ?? []).length, 3, 'TV header/footer connect native focus regions; menus retain their section');
 assert.ok(nativeSource.includes('.focusScope(toolbarFocusScope)\n                            .defaultFocus($focusedControl, defaultTelevisionFocus(layout), priority: .automatic)'));

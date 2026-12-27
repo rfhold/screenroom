@@ -43,6 +43,8 @@ struct HomeView: View {
     @State private var playback: NativePlayback?
     @State private var playbackTitle = ""
     @FocusState private var navigationFocus: String?
+    @State private var searchEntry = 0
+    @State private var submittedSearch: CatalogNavigationKey?
 
     init() {
         let store = CatalogStore()
@@ -115,7 +117,10 @@ struct HomeView: View {
             if requested.screen == "Search" && requested.itemID.isEmpty { settled = nil }
             let accepted = await catalog.visit(requested, options: options, forceBootstrap: refreshing)
             if accepted && requested == viewKey {
-                if screen == "Search" && path.isEmpty { settled = requested }
+                if screen == "Search" && path.isEmpty {
+                    settled = requested
+                    if submittedSearch == requested { focusSearchResult() }
+                }
                 if returnFromPlayer {
                     returnFromPlayer = false
                     navigationFocus = "detail.play"
@@ -132,7 +137,18 @@ struct HomeView: View {
             if let capabilities { options.reconcile(capabilities, preferences: catalog.preferences) }
         }
         .onChange(of: library) { _, _ in saveSettings() }
-        .onChange(of: viewKey) { _, _ in
+        .onChange(of: navigationFocus) { previous, focus in
+            if let focus, focus != "search.query" {
+                submittedSearch = nil
+                #if os(tvOS)
+                if previous == "search.query", focus == "search.options" || focus.hasPrefix("search.mode.") {
+                    navigationFocus = "search.mode.\(mode.rawValue)"
+                }
+                #endif
+            }
+        }
+        .onChange(of: viewKey) { _, key in
+            if submittedSearch != key { submittedSearch = nil }
             if opening != nil || failedOpen != nil { setPath(path) }
         }
         .onChange(of: catalog.scope.sourceId) { _, _ in
@@ -265,6 +281,7 @@ struct HomeView: View {
         options.methods = Set(catalog.capabilities?.methods.filter { $0 != "title_only" } ?? ["text", "fuzzy", "semantic"])
         saveSettings()
         go("Search")
+        searchEntry += 1
     }
 
     private func pickPerson(_ credit: Credit, row: String, focus: String) {
@@ -439,10 +456,6 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if !status.isEmpty { Text(status).foregroundStyle(ScreenroomTheme.status).accessibilityIdentifier("refresh.status") }
-                if !catalog.persistenceWarning.isEmpty {
-                    Text(catalog.persistenceWarning).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.error).accessibilityIdentifier("settings.warning")
-                    Button("Retry saving settings") { catalog.retrySettingsSave() }.accessibilityIdentifier("settings.retry")
-                }
                 if let item = failedOpen {
                     DotGlyph(symbol: "error", size: 36)
                     Text("Couldn’t open \(item.title).").foregroundStyle(ScreenroomTheme.error).accessibilityIdentifier("core.error")
@@ -454,7 +467,9 @@ struct HomeView: View {
                         reload()
                     }.accessibilityIdentifier("core.retry")
                 }
-                if catalog.loading { LoadingLabel(loadingLabel).accessibilityIdentifier("core.loading") }
+                if catalog.loading && (screen != "Search" || !path.isEmpty) {
+                    LoadingLabel(loadingLabel).accessibilityIdentifier("core.loading")
+                }
                 if catalog.loading && screen != "Search" && catalog.rows.isEmpty && catalog.items.isEmpty {
                     let count = compact ? 3 : 5
                     HStack(spacing: 14) {
@@ -505,16 +520,21 @@ struct HomeView: View {
                 if let anchor = catalog.navigationMemory.anchor(for: key) {
                     restorationReader.scrollTo(anchor, anchor: .top)
                 }
-                navigationFocus = catalog.navigationMemory.focus(for: key)
+                if let focus = catalog.navigationMemory.focus(for: key), navigationFocus != "search.query" {
+                    navigationFocus = focus
+                }
             }
         }
         .onChange(of: pageFocus) { _, id in
             guard let id else { return }
+            let initialFocus = navigationFocus
             restorationReader.scrollTo(id, anchor: .center)
             Task { @MainActor in
                 await Task.yield()
                 if pageFocus == id {
-                    navigationFocus = "card.\(id)"
+                    if navigationFocus == initialFocus || navigationFocus == nil {
+                        navigationFocus = "card.\(id)"
+                    }
                     pageFocus = nil
                 }
             }
@@ -835,17 +855,25 @@ struct HomeView: View {
         return mode == .all ? "Titles or people" : "Search \(mode.rawValue.lowercased())"
     }
 
+    private func focusSearchResult() {
+        submittedSearch = nil
+        if let first = catalog.results.first {
+            pageFocus = first.id
+        } else if let first = catalog.people.matches.first {
+            navigationFocus = "person.People.\(first.id).0"
+        } else {
+            navigationFocus = "search.query"
+        }
+    }
+
     private var searchField: some View {
         TextField(searchPrompt, text: $query).accessibilityIdentifier("search.query")
                 .accessibilityLabel("Search \(catalog.libraryTitle(library))")
                 .focused($navigationFocus, equals: "search.query")
                 .submitLabel(.search)
                 .onSubmit {
-                    if settled == viewKey, let first = catalog.results.first {
-                        pageFocus = first.id
-                    } else {
-                        navigationFocus = person == nil ? "search.options" : "search.person"
-                    }
+                    if settled == viewKey { focusSearchResult() }
+                    else { submittedSearch = viewKey }
                 }
                 .textFieldStyle(.plain)
                 .focusEffectDisabled()
@@ -870,7 +898,9 @@ struct HomeView: View {
                         .strokeBorder(navigationFocus == "search.query" ? ScreenroomTheme.cream : ScreenroomTheme.hairline)
                         .allowsHitTesting(false)
                 }
-                .onAppear {
+                .task(id: searchEntry) {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
                     if query.isEmpty && person == nil && catalog.navigationMemory.focus(for: viewKey) == nil {
                         navigationFocus = "search.query"
                     }
@@ -905,6 +935,7 @@ struct HomeView: View {
             Button(action: backFromSearch) {
                 HStack { DotGlyph(symbol: "chevron.left", size: 22 * ScreenroomTheme.scale); Text("Back") }
             }.buttonStyle(DotButtonStyle(kind: .link)).accessibilityIdentifier("search.back")
+                .focused($navigationFocus, equals: "search.back")
             heading("Search")
             if compact, let person { personChip(person) }
             HStack {
@@ -916,6 +947,7 @@ struct HomeView: View {
                         DotGlyph(symbol: "xmark", size: 18 * ScreenroomTheme.scale).frame(width: ScreenroomTheme.controlSize)
                     }.buttonStyle(DotButtonStyle(kind: .row))
                         .accessibilityLabel("Clear search").accessibilityIdentifier("search.clear")
+                        .focused($navigationFocus, equals: "search.clear")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 5).background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 12))
             if person == nil {
@@ -923,6 +955,7 @@ struct HomeView: View {
                     ForEach(SearchMode.allCases, id: \.self) { choice in
                         Button(choice.rawValue) { mode = choice; settings = false }
                             .buttonStyle(DotButtonStyle(kind: .tab, selected: mode == choice))
+                            .focused($navigationFocus, equals: "search.mode.\(choice.rawValue)")
                             .accessibilityAddTraits(mode == choice ? .isSelected : [])
                             .accessibilityIdentifier("search.mode.\(choice.rawValue)")
                     }
@@ -936,6 +969,10 @@ struct HomeView: View {
                         .accessibilityLabel(settings ? "Hide search settings" : "Show search settings")
                         .accessibilityIdentifier("search.options")
                 }
+                #if os(tvOS)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
+                #endif
                 if settings { searchSettings }
             }
             searchResults(compact: compact)
@@ -1007,9 +1044,7 @@ struct HomeView: View {
             searchStatus("Enter \(target) to search \(scope).")
         } else if catalog.error.isEmpty || failedOpen != nil || !catalog.people.matches.isEmpty {
             if settled != viewKey || catalog.loading {
-                if !catalog.loading {
-                    LoadingLabel("Searching…").accessibilityIdentifier("search.status")
-                }
+                LoadingLabel("Searching…").accessibilityIdentifier("search.status")
             } else {
                 if !catalog.searchDegradation.isEmpty {
                     Text("Search by meaning is unavailable. Other search methods still work.")

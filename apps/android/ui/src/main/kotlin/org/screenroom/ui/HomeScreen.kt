@@ -73,6 +73,7 @@ private class FocusReturn(
 ) {
     var target by mutableStateOf(target)
     var last: FocusRequester? = null
+    var focusQuery by mutableStateOf(false)
 }
 private val LocalFocusReturn = compositionLocalOf<FocusReturn?> { null }
 private class EntryRead(val entry: String, val epoch: Int, val pages: EntryPages<Title>, val people: EntryPages<Person>)
@@ -263,7 +264,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             status, sidebarFocus, { focus.last != null && focus.target == null && !loadingHome }, { keyboard?.hide(); expanded = true }, ::leaveMenu, refreshCatalog, select = { target ->
             expanded = false
             if (page.screen == "search" && target == Destination.SEARCH) {
-                leaveMenu()
+                focus.focusQuery = true
                 return@CatalogNavigation
             }
             when (target) {
@@ -735,6 +736,16 @@ private fun SearchPanel(library: String, search: SearchState, tv: Boolean, setLi
         val colors = LocalScreenroomColors.current
         val fieldFocus = remember { FocusRequester() }
         val keyboard = LocalSoftwareKeyboardController.current
+        val focus = LocalFocusReturn.current
+        var firstVisit by rememberSaveable { mutableStateOf(true) }
+        LaunchedEffect(focus?.focusQuery) {
+            val openKeyboard = firstVisit && !tv && person == null
+            firstVisit = false
+            if (focus != null && (focus.focusQuery || openKeyboard && !focus.menuOpen())) {
+                focus.focusQuery = false
+                if (fieldFocus.requestFocus() && !tv) keyboard?.show()
+            }
+        }
         val settingsFocus = remember { FocusRequester() }
         var wasExpanded by remember { mutableStateOf(settings) }
         val physical = keyboardNavigation()
@@ -758,10 +769,15 @@ private fun SearchPanel(library: String, search: SearchState, tv: Boolean, setLi
         BasicTextField(query, { update(it.take(capabilities?.maximumQueryLength?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt() ?: 0)) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .focusRequester(fieldFocus).returnableFocus("search", initial = true).onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent {
-                if (person == null && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && !it.isShiftPressed && !it.isCtrlPressed && !it.isAltPressed) {
-                    keyboard?.hide()
-                    settingsFocus.requestFocus()
-                } else false
+                when {
+                    it.type != KeyEventType.KeyDown || it.isShiftPressed || it.isCtrlPressed || it.isAltPressed -> false
+                    tv && query.isEmpty() && it.key == Key.DirectionLeft -> focus?.sidebar?.requestFocus() == true
+                    person == null && it.key == Key.DirectionDown -> {
+                        keyboard?.hide()
+                        settingsFocus.requestFocus()
+                    }
+                    else -> false
+                }
             }
             .border(1.dp, if (focused) colors.cream else colors.line, RoundedCornerShape(16.dp))
             .background(colors.surface, RoundedCornerShape(16.dp)).padding(14.dp).semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,

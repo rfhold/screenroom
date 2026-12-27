@@ -5,14 +5,12 @@ use std::{rc::Rc, time::Duration};
 
 fn searching(mode: SearchMode) -> gtk::Box {
     let waiting = column(12);
-    waiting.append(&crate::dots::Activity::new());
-    waiting.append(&label(
+    waiting.append(&crate::dots::Activity::status(
         if mode == SearchMode::People {
             "Searching people…"
         } else {
             "Searching titles…"
         },
-        "status",
     ));
     waiting.append(&crate::dots::Loading::new(crate::dots::Shape::Grid));
     waiting
@@ -287,7 +285,6 @@ impl App {
             button.connect_toggled(move |_| {
                 if let Some(app) = weak.upgrade() {
                     app.state.borrow_mut().toggle_type(i);
-                    app.save_preferences();
                     app.options_changed();
                     sync_options(&app, &upgrade(&types), &upgrade(&methods));
                     if let Some(results) = results.upgrade() {

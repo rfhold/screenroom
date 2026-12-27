@@ -54,10 +54,19 @@ fn load_at(path: PathBuf) -> Result<ClientSettings, String> {
 pub fn save(settings: ClientSettings) -> Result<(), String> {
     save_at(path()?, settings)
 }
+fn settings_directory(path: &std::path::Path) -> Result<&std::path::Path, String> {
+    let parent = path.parent().ok_or("Missing settings directory")?;
+    Ok(if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    })
+}
+
 fn save_at(path: PathBuf, settings: ClientSettings) -> Result<(), String> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let settings = validate_settings(settings).map_err(|e| e.to_string())?;
-    let parent = path.parent().ok_or("Missing settings directory")?;
+    let parent = settings_directory(&path)?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -86,6 +95,20 @@ fn save_at(path: PathBuf, settings: ClientSettings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filename_only_override_syncs_the_current_directory_after_rename() {
+        use std::path::Path;
+        assert_eq!(
+            settings_directory(Path::new("settings.json")).unwrap(),
+            Path::new(".")
+        );
+        assert_eq!(
+            settings_directory(Path::new("profile/settings.json")).unwrap(),
+            Path::new("profile")
+        );
+        assert!(settings_directory(Path::new("/")).is_err());
+    }
+
     #[test]
     fn versioned_atomic_settings_are_private_validated_and_isolated() {
         use std::os::unix::fs::PermissionsExt;

@@ -94,6 +94,23 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await page.getByRole('heading', { name: 'Home', exact: true }).waitFor();
     assert.equal(await page.getByText('Loading Screenroom…', { exact: true }).count(), 0);
   }
+  const searchLink = page.getByRole('link', { name: 'Search', exact: true });
+  const query = page.getByRole('searchbox');
+  await searchLink.press('Enter');
+  await page.locator('input[type=search]:focus').waitFor();
+  await page.keyboard.type('movie');
+  await page.locator('main .card').first().waitFor();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await query.evaluate(input => input.selectionStart), 4);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.getByRole('button', { name: 'All', exact: true }).evaluate(button => button === document.activeElement), true);
+  await page.keyboard.press('ArrowUp');
+  await page.locator('input[type=search]:focus').waitFor();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('main .card').first().evaluate(card => card === document.activeElement), true);
+  await searchLink.click();
+  await page.locator('input[type=search]:focus').waitFor();
+  await page.waitForFunction(() => document.querySelector('input[type=search]')?.value === '');
   await page.goto(`${origin}/?screen=browse&library=opaque-library&title=Movie-0&source_id=source`);
   await page.getByRole('heading', { name: 'Movie-0', exact: true }).waitFor();
   assert.match(page.url(), /\/titles\/Movie-0\?/);

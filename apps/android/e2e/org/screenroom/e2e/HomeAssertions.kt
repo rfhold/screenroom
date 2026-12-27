@@ -151,8 +151,16 @@ private fun ComposeTestRule.openDetail(selection: RealSelection, tv: Boolean) {
     assertTrue(header.width >= poster.width)
 }
 
-private fun ComposeTestRule.search(selection: RealSelection) {
-    activate(onNode(hasContentDescription("Search") and hasAnyAncestor(hasTestTag("sidebar"))))
+private fun ComposeTestRule.search(selection: RealSelection, tv: Boolean) {
+    val destination = onNode(hasContentDescription("Search") and hasAnyAncestor(hasTestTag("sidebar")))
+    activate(destination)
+    onNodeWithTag("search-query").assertIsFocused()
+    if (tv) {
+        onNodeWithTag("search-query").performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }
+        onNodeWithContentDescription("Search settings").assertIsFocused()
+        activate(destination)
+        onNodeWithTag("search-query").assertIsFocused()
+    }
     activate(onNodeWithContentDescription("Search settings"))
     val titleOnly = onNodeWithContentDescription("Title only")
     if (titleOnly.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != androidx.compose.ui.state.ToggleableState.On) activate(titleOnly)
@@ -165,7 +173,7 @@ private fun ComposeTestRule.search(selection: RealSelection) {
 }
 
 private fun ComposeTestRule.assertSearchReturn(selection: RealSelection, activity: Activity) {
-    search(selection)
+    search(selection, activity.packageManager.hasSystemFeature("android.software.leanback"))
     openDetail(selection, activity.packageManager.hasSystemFeature("android.software.leanback"))
     activate(onNodeWithContentDescription("Search results"))
     onNodeWithTag("search-query").assertTextEquals(selection.item.title)
@@ -228,7 +236,7 @@ private fun ComposeTestRule.journey(activity: Activity, captures: Boolean) {
     }
     val libraryItems = if (captures) withClient { client -> client.listLibraryItems(SourceLibraryScope("", selection.library.id), Page(100u, "")).items } else emptyList()
     capture("library", captures, libraryItems)
-    search(selection)
+    search(selection, tv)
     runOnIdle { activity.window.decorView.windowInsetsController!!.hide(android.view.WindowInsets.Type.ime()) }
     waitUntil(15_000) { var hidden = false; runOnIdle { hidden = activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == false }; hidden }
     val searchItems = if (captures) withClient { client -> client.search(SearchRequest(selection.item.title, selection.library.id, SearchTypes(true, true, false), SearchMethods(true, true, true, false), "", Page(100u, ""), "")).items } else emptyList()

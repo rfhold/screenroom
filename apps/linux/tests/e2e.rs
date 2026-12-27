@@ -1023,14 +1023,26 @@ async fn settings_failure_recovery(session: &Arc<Session>) -> Result {
     fs::remove_file(&path)?;
     fs::create_dir(&path)?;
     click(session, "Search").await?;
-    visible(session, "Retry saving settings").await?;
+    click(session, "Search settings").await?;
+    activate_settled(session, "//*[@name='Title only']", 0).await?;
+    let retry = session.locate("//Button[@name='Retry saving settings']");
+    retry.wait_for_hidden().await?;
     click(session, "Home").await?;
+    home_ready(session).await?;
+    retry.wait_for_hidden().await?;
+    click(session, "Settings").await?;
     visible(session, "Retry saving settings").await?;
-    fs::remove_dir(&path)?;
     click(session, "Retry saving settings").await?;
     session
-        .locate("//Button[@name='Retry saving settings']")
-        .wait_for_hidden()
+        .locate("//Button[@name='Retry saving settings' and @focused='true']")
+        .wait_for_visible()
+        .await?;
+    fs::remove_dir(&path)?;
+    click(session, "Retry saving settings").await?;
+    retry.wait_for_hidden().await?;
+    session
+        .locate("//Button[@name='Back' and @focused='true']")
+        .wait_for_visible()
         .await?;
     preferences(|settings| settings.scope.is_some()).await
 }
@@ -1072,6 +1084,11 @@ async fn regression_search() -> Result {
         click(&session, "Collapse sidebar").await?;
         click(&session, "Search").await?;
         visible(&session, "Enter a title or person’s name.").await?;
+        session
+            .locate("//*[@editable='true' and @focused='true']")
+            .first()
+            .wait_for_visible()
+            .await?;
         configure_title_search(&session).await?;
         let mut chars = item.title.chars().collect::<Vec<_>>();
         let last = chars
@@ -1123,7 +1140,7 @@ async fn pending_search_action(
     let query = session.locate("//*[@editable='true']").first();
     query.fill(prefix).await?;
     session
-        .locate("//Label[@name='Searching titles…']")
+        .locate("//*[@name='Searching titles…']")
         .wait_for_hidden()
         .await?;
     query.wait_for_text(|text| text == prefix).await?;
@@ -1160,8 +1177,7 @@ async fn pending_search_visible(session: &Arc<Session>, expected: bool) -> Resul
     tokio::time::timeout(session.default_timeout(), async {
         loop {
             let visible = session.cached_accessibles().await?.iter().any(|item| {
-                item.role == "Label"
-                    && item.name.as_deref() == Some("Searching titles…")
+                item.name.as_deref() == Some("Searching titles…")
                     && item.states.iter().any(|state| state == "showing")
             });
             if visible == expected {

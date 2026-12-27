@@ -2,6 +2,17 @@ use std::time::Duration;
 
 pub const IDLE_DELAY: Duration = Duration::from_secs(3);
 
+pub fn inhibit_idle(attached: bool, started: bool, paused: bool, blocked: bool) -> bool {
+    attached && started && !paused && !blocked
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Feedback {
+    None,
+    Loading,
+    Error,
+}
+
 #[derive(Default)]
 pub struct Visibility {
     pub paused: bool,
@@ -10,10 +21,21 @@ pub struct Visibility {
     pub preparing: bool,
     pub scrubbing: bool,
     pub menu: bool,
-    pub keyboard_focus: bool,
 }
 
 impl Visibility {
+    pub fn feedback(&self, buffering: bool) -> Feedback {
+        if self.busy {
+            Feedback::Loading
+        } else if self.blocked {
+            Feedback::Error
+        } else if self.preparing || (buffering && !self.paused) {
+            Feedback::Loading
+        } else {
+            Feedback::None
+        }
+    }
+
     pub fn show(&self, idle: Duration) -> bool {
         self.paused
             || self.busy
@@ -21,8 +43,16 @@ impl Visibility {
             || self.preparing
             || self.scrubbing
             || self.menu
-            || self.keyboard_focus
             || idle < IDLE_DELAY
+    }
+
+    pub fn show_with_focus(
+        &self,
+        idle: Duration,
+        control_focused: bool,
+        focus_stage: impl FnOnce() -> bool,
+    ) -> bool {
+        self.show(idle) || (control_focused && !focus_stage())
     }
 }
 
@@ -46,6 +76,46 @@ pub fn escape(menu: bool, fullscreen: bool) -> Escape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_active_playback_inhibits_idle_sleep() {
+        assert!(inhibit_idle(true, true, false, false));
+        assert!(!inhibit_idle(false, true, false, false));
+        assert!(!inhibit_idle(true, false, false, false));
+        assert!(!inhibit_idle(true, true, true, false));
+        assert!(!inhibit_idle(true, true, false, true));
+    }
+
+    #[test]
+    fn remote_focus_expires_only_after_a_safe_handoff_to_the_stage() {
+        let mut state = Visibility::default();
+        assert!(state.show_with_focus(Duration::ZERO, true, || panic!()));
+        assert!(!state.show_with_focus(IDLE_DELAY, true, || true));
+        assert!(state.show_with_focus(IDLE_DELAY, true, || false));
+        assert!(!state.show_with_focus(IDLE_DELAY, false, || panic!()));
+        state.menu = true;
+        assert!(state.show_with_focus(IDLE_DELAY, true, || panic!()));
+    }
+
+    #[test]
+    fn loading_replaces_errors_only_during_a_retry() {
+        let mut state = Visibility {
+            preparing: true,
+            blocked: true,
+            busy: true,
+            ..Default::default()
+        };
+        assert_eq!(state.feedback(false), Feedback::Loading);
+        state.busy = false;
+        assert_eq!(state.feedback(true), Feedback::Error);
+        state.blocked = false;
+        assert_eq!(state.feedback(false), Feedback::Loading);
+        state.preparing = false;
+        assert_eq!(state.feedback(false), Feedback::None);
+        assert_eq!(state.feedback(true), Feedback::Loading);
+        state.paused = true;
+        assert_eq!(state.feedback(true), Feedback::None);
+    }
 
     #[test]
     fn playing_idle_hides_at_three_seconds() {
@@ -80,10 +150,6 @@ mod tests {
             },
             Visibility {
                 menu: true,
-                ..Default::default()
-            },
-            Visibility {
-                keyboard_focus: true,
                 ..Default::default()
             },
         ] {
@@ -135,5 +201,10 @@ mod tests {
             assert!(close.find(timer).unwrap() < detach);
         }
         assert!(close[..detach].contains("timer.remove()"));
+        let unload = source.split("fn detach(&self)").nth(1).unwrap();
+        assert!(
+            unload.find("self.keep_awake(false)").unwrap()
+                < unload.find("self.media.unload()").unwrap()
+        );
     }
 }

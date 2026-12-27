@@ -2,7 +2,7 @@
 
 Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** shows the connected servers and their syncs.
 Home shows a horizontal **Continue watching** row when available, then rows of recently released movies, recently added movies, recently released TV, and recently added TV, and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
-Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. Scrolling never moves the selection. In Search, Enter moves from the query to the first result.
+Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. Scrolling never moves the selection. Search opens with focus in the query field. Down moves to the active search mode. Enter moves to the first result.
 The Rust WASM client core reads metadata, artwork, credits, ratings, and search through the persistent backend's public gRPC-Web API.
 Managed Jellyfin connections supply real provider data through backend adapters; the app contains no catalog snapshots or image bundles.
 A plain cover with the title, or a dot icon beside a title, stands in for missing or unavailable artwork. Cards near the viewport request artwork first.
@@ -27,7 +27,7 @@ Each action grants a one-use in-memory launch intent and opens `/play/[itemId]` 
 **Back to details** and Escape return to that detail URL; browser Back restores the prior view.
 Direct entry, reload, and browser Forward show an explicit **Play** button without creating a session.
 The black stage preserves the video aspect ratio, with compact title and playback-control overlays.
-Loading and unavailable states show a concise central message and relevant actions.
+Dots appear until video starts and whenever it buffers. Screen readers announce each state. Playback errors show a message and recovery actions.
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
 Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
 On narrow screens the 30-second jumps and Play or Pause sit at the center. The seek bar shows the target time on hover, drag or keyboard focus.

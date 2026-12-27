@@ -78,7 +78,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
     fun selectionEvidence(node: SemanticsNodeInteraction) = trackSelectionEvidence(
         selected = node.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected) == true,
         controlsEnabled = node.isEnabled() && onNodeWithContentDescription("Playback position").isEnabled(),
-        preparing = text("Preparing playback…"),
+        preparing = exists(hasContentDescription("Loading video")),
         loading = progressVisible(),
         mediaError = errorVisible(),
         transportUnconfirmed = text("Could not confirm the playback change."),

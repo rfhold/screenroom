@@ -499,15 +499,28 @@ private struct OperationBudget: Sendable {
 }
 
 private struct SettingsFile {
-    let url: URL
-    let write: (Data, URL) throws -> Void
+    let url: URL?
+    let key: String
+    let writer: (Data, URL) throws -> Void
 
     init(namespace: String, url: URL?, write: ((Data, URL) throws -> Void)?) throws {
         guard namespace.utf8.count <= 64 else { throw CocoaError(.fileWriteInvalidFileName) }
+        key = "screenroom.settings.v1.\(namespace)"
+        writer = write ?? Self.atomicWrite
+        #if os(tvOS)
+        self.url = url
+        #else
         let name = namespace.utf8.map { String(format: "%02x", $0) }.joined()
-        self.url = try url ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        self.url = try url ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
             .appendingPathComponent("Screenroom/Settings", isDirectory: true).appendingPathComponent("settings-v1-\(name).json")
-        self.write = write ?? Self.atomicWrite
+        #endif
+    }
+
+    func write(_ data: Data) throws {
+        if let url { return try writer(data, url) }
+        guard data.count <= 64 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
+        UserDefaults.standard.set(data, forKey: key)
+        guard UserDefaults.standard.data(forKey: key) == data else { throw CocoaError(.fileWriteUnknown) }
     }
 
     static func atomicWrite(_ data: Data, _ url: URL) throws {
@@ -721,11 +734,11 @@ final class CatalogStore {
         do {
             let file = try SettingsFile(namespace: namespace, url: settingsURL, write: settingsWriter)
             settingsFile = file
-            if FileManager.default.fileExists(atPath: file.url.path) {
-                preferences = try JSONDecoder().decode(StoredSettings.self, from: Data(contentsOf: file.url)).validated()
-            } else if let legacy = UserDefaults.standard.data(forKey: "screenroom.settings.v1.\(namespace)") {
+            if let url = file.url, FileManager.default.fileExists(atPath: url.path) {
+                preferences = try JSONDecoder().decode(StoredSettings.self, from: Data(contentsOf: url)).validated()
+            } else if let legacy = UserDefaults.standard.data(forKey: file.key) {
                 preferences = try JSONDecoder().decode(StoredSettings.self, from: legacy).validated()
-                try file.write(try JSONEncoder().encode(StoredSettings(preferences!)), file.url)
+                if file.url != nil { try file.write(try JSONEncoder().encode(StoredSettings(preferences!))) }
             }
         } catch { persistenceWarning = "Couldn’t restore your saved settings." }
         scope = preferences?.scope ?? SourceLibraryScope(sourceId: "", libraryId: "")
@@ -1007,7 +1020,7 @@ final class CatalogStore {
     func retrySettingsSave() {
         do {
             guard let file = settingsFile, let preferences else { throw CocoaError(.fileWriteUnknown) }
-            try file.write(try JSONEncoder().encode(StoredSettings(preferences)), file.url)
+            try file.write(try JSONEncoder().encode(StoredSettings(preferences)))
             persistenceWarning = ""
         } catch { persistenceWarning = "Couldn’t save your settings. Your choices still apply until you close Screenroom." }
     }

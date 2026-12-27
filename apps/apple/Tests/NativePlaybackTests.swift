@@ -158,10 +158,9 @@ struct NativePlaybackTests {
         precondition(creations[0].startPolicy == .resume && creations[0].positionMs == nil)
         precondition(creations[0].scope?.libraryId == "library" && creations[0].clientCapabilities?.webvtt == true)
         precondition(media.seconds == 30 && media.installs == 1)
-        await owner.heartbeat()
-        let reportsBeforeStart = await probe.reports
-        precondition(reportsBeforeStart.isEmpty, "No personal report or heartbeat before explicit Play")
-        await owner.toggle()
+        let startup = await probe.reports
+        precondition(startup.map(\.kind) == [.started] && !startup[0].paused && startup[0].positionMs == "40000")
+        precondition(!owner.paused && !owner.busy && owner.message.isEmpty)
         let originalPlayer = owner.player
         let originalSessionID = owner.session?.sessionId
         for _ in 0..<3 {
@@ -178,6 +177,12 @@ struct NativePlaybackTests {
         let presentationStops = await probe.stops
         precondition(owner.player === originalPlayer && owner.session?.sessionId == originalSessionID)
         precondition(!owner.closed && !owner.paused && presentationCreates == 2 && presentationReports == 1 && presentationStops.isEmpty)
+        var display = PlaybackDisplayHold()
+        precondition(display.update(active: true, disabled: false))
+        precondition(display.update(active: true, disabled: true))
+        precondition(!display.update(active: false, disabled: true))
+        precondition(display.update(active: true, disabled: true))
+        precondition(display.update(active: false, disabled: true))
         var chrome = NativePlayerChromeState()
         for _ in 0..<10 {
             chrome.rememberFocus("mute")
@@ -238,9 +243,8 @@ struct NativePlaybackTests {
 
         let uncertainProbe = PlaybackProbe()
         let uncertain = MediaProbe().owner(uncertainProbe)
-        await uncertain.start()
         await uncertainProbe.fail("report")
-        await uncertain.toggle()
+        await uncertain.prepareOnPresentation()
         precondition(uncertain.blocked && uncertain.paused)
         await uncertain.check()
         await uncertain.toggle()
@@ -255,6 +259,7 @@ struct NativePlaybackTests {
         let delayed = MediaProbe().owner(delayedProbe)
         let creation = Task { await delayed.start() }
         while await delayedProbe.createGate == nil { await Task.yield() }
+        precondition(delayed.showsBusy && delayed.message.isEmpty)
         let close = Task { await delayed.close(reason: "profile_changed") }
         while !delayed.closed { await Task.yield() }
         await delayedProbe.releaseCreate()
@@ -267,6 +272,25 @@ struct NativePlaybackTests {
         precondition(delayedStops >= 1, "Late creation must be stopped")
         precondition(delayedReason == "profile_changed")
         precondition(delayedReports.isEmpty)
+
+        let closingProbe = PlaybackProbe()
+        await closingProbe.fail("delayReport")
+        let closing = MediaProbe().owner(closingProbe)
+        let autoplay = Task { await closing.prepareOnPresentation() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await closingProbe.reportGate == nil {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        let exit = Task { await closing.close(reason: "background") }
+        while !closing.closed { await Task.yield() }
+        await closingProbe.releaseReport()
+        await autoplay.value
+        await exit.value
+        let closingStops = await closingProbe.stops
+        precondition(closing.paused && closing.closed && closingStops.count == 1 && closingStops[0].finalSequence == 1,
+                     "A late start report cannot restart a closed player")
+
         let trackProbe = PlaybackProbe()
         let tracks = MediaProbe().owner(trackProbe)
         await tracks.start()
@@ -285,16 +309,15 @@ struct NativePlaybackTests {
         await early.close()
         let remoteProbe = PlaybackProbe()
         let remote = MediaProbe().owner(remoteProbe)
-        await remote.start()
         await remoteProbe.fail("delayReport")
-        let remoteStart = Task { await remote.handleRemotePlayPause() }
+        let remoteStart = Task { await remote.prepareOnPresentation() }
         let remoteDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while await remoteProbe.reportGate == nil {
             precondition(ContinuousClock.now < remoteDeadline)
             await Task.yield()
         }
         await remote.handleRemotePlayPause()
-        precondition(remote.paused && remote.busy, "Remote Play waits for its personal report before native playback")
+        precondition(remote.paused && remote.showsBusy && remote.message.isEmpty, "Autoplay waits for the personal report")
         await remoteProbe.releaseReport()
         await remoteStart.value
         precondition(!remote.paused)
@@ -342,7 +365,6 @@ struct NativePlaybackTests {
             let media = MediaProbe()
             let owner = media.owner(probe)
             await owner.prepareOnPresentation()
-            await owner.toggle()
             await owner.toggle()
             media.seekAdjustment = 7
             let raw = 90_000.75
@@ -402,7 +424,6 @@ struct NativePlaybackTests {
         let invalidMedia = MediaProbe()
         let invalidOwner = invalidMedia.owner(invalidProbe)
         await invalidOwner.prepareOnPresentation()
-        await invalidOwner.toggle()
         await invalidOwner.toggle()
         for adjustment in [Double.nan, .infinity, -.infinity, -100] {
             invalidMedia.seekAdjustment = adjustment
@@ -491,7 +512,6 @@ struct NativePlaybackTests {
         let probe = PlaybackProbe()
         let owner = MediaProbe().owner(probe)
         await owner.prepareOnPresentation()
-        await owner.toggle()
         await owner.toggle()
         let reports = await probe.reports.count
         let session = owner.session?.sessionId
@@ -691,7 +711,7 @@ struct NativePlaybackTests {
         precondition(menuReturn.preservesEngagement(interaction: 1, visible: true, menuOpen: false, closed: false, active: true))
         precondition(!menuReturn.preservesEngagement(interaction: 2, visible: true, menuOpen: false, closed: false, active: true))
         var engagedReturn = NativePlayerChromeState()
-        engagedReturn.televisionInput(.navigation, focus: "volume")
+        engagedReturn.televisionInput(.keyboard, focus: "volume")
         if !menuReturn.preservesEngagement(interaction: 1, visible: true, menuOpen: false, closed: false, active: true) {
             engagedReturn.releaseTelevisionFocus()
         }
@@ -846,18 +866,16 @@ struct NativePlaybackTests {
         engaged.rememberFocus("forward")
         let navigationFocus = NativePlayerChromeState.focusPinsControls(television: true, keyboardInput: false,
             voiceOver: false, focus: "forward", televisionControlEngaged: engaged.televisionControlEngaged)
-        precondition(navigationFocus && !engaged.expire(interaction: engaged.interaction, visibility: NativePlayerVisibility(controlFocused: navigationFocus)),
-                      "Human D-pad navigation pins the intentional control focus before Select")
+        let navigation = engaged.interaction
+        precondition(!navigationFocus && navigation > 0, "Remote navigation resets the timer without pinning controls")
         precondition(!engaged.televisionStageFocusable,
                      "Intentional toolbar navigation cannot enter the stage and restore the previous control")
         engaged.televisionInput(.select, focus: "forward")
         let selectedFocus = NativePlayerChromeState.focusPinsControls(television: true, keyboardInput: false,
             voiceOver: false, focus: "forward", televisionControlEngaged: engaged.televisionControlEngaged)
-        precondition(selectedFocus && !engaged.expire(interaction: engaged.interaction, visibility: NativePlayerVisibility(controlFocused: selectedFocus)),
-                     "Human D-pad navigation then Select preserves usable controls through idle")
-        engaged.releaseTelevisionFocus()
-        precondition(!engaged.televisionControlEngaged, "Pointer or stage focus exit releases intentional TV engagement")
-        precondition(engaged.expire(interaction: engaged.interaction, visibility: NativePlayerVisibility()))
+        precondition(!selectedFocus && !engaged.expire(interaction: navigation, visibility: playing))
+        precondition(engaged.expire(interaction: engaged.interaction, visibility: playing))
+        precondition(engaged.televisionStageFocusable && engaged.revealFocus == "forward")
         engaged.reveal()
         engaged.televisionInput(.keyboard, focus: "play")
         precondition(engaged.televisionControlEngaged)
@@ -868,6 +886,7 @@ struct NativePlaybackTests {
         precondition(compact.transport == [.backward, .play, .forward])
         let television = NativePlayerStageLayout(size: CGSize(width: 1440, height: 810), television: true)
         precondition(television.transport == [.backward, .play, .forward])
+        precondition(television.popup(for: .volume).midX == television.size.width / 2 + television.target + television.gap)
         precondition(television.utilities == [.mute, .volume, .tracks, .session])
         precondition(television.popup(for: .tracks).midX > 720)
         precondition(NativePlayerStageLayout.sessionMenus.contains(.volume) && NativePlayerStageLayout.sessionMenus.contains(.tracks),

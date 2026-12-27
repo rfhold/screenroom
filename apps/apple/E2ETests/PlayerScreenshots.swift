@@ -583,7 +583,6 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
                 missing(id, id.replacingOccurrences(of: "-", with: " "), "blocked", "Visible natural playback error prevents observing this state.")
             }
         } else {
-            if play.label == "Play" { activate(play, in: app) }
             XCTAssertTrue(wait(play, "label == 'Pause' AND enabled == true"))
             capture(app, "playing", "Playing", "Enabled Pause control confirms the player reports playing; decoded-frame quality is not asserted.")
             if !volumeOnly {
@@ -825,16 +824,14 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         let play = app.buttons["playback.play"]
         let position = app.sliders["playback.position"]
         let progress = app.progressIndicators["playback.busy"]
-        if wait(play, "enabled == true AND label == 'Play'"), activate(play, in: app) {
-            if wait(play, "enabled == true AND label == 'Pause'"), activate(play, in: app) {
-                let paused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                    play.exists && play.isEnabled && play.label == "Play" && !progress.exists
-                }, object: app)
-                if XCTWaiter.wait(for: [paused], timeout: 15) != .completed {
-                    issues.append("Explicit Pause did not settle with enabled Play and no gateway progress")
-                }
-            } else { issues.append("One explicit Play did not expose enabled Pause") }
-        } else { issues.append("Preparation did not expose enabled Play") }
+        if wait(play, "enabled == true AND label == 'Pause'"), activate(play, in: app) {
+            let paused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                play.exists && play.isEnabled && play.label == "Play" && !progress.exists
+            }, object: app)
+            if XCTWaiter.wait(for: [paused], timeout: 15) != .completed {
+                issues.append("Explicit Pause did not settle with enabled Play and no gateway progress")
+            }
+        } else { issues.append("Autoplay did not expose enabled Pause") }
         let before = absoluteClock(in: app)
         let plan = issues.isEmpty ? PlaybackCapturePolicy.absoluteSeekPlan(before) : nil
         attachAbsoluteSeek("before", absoluteSeekSnapshot(app, clock: before, requested: nil))
@@ -926,11 +923,8 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
             receipt?["closed"] == "false" && receipt?["session"] == "true"
         if ready {
             let play = app.buttons["playback.play"]
-            if wait(play, "enabled == true AND label == 'Play'") {
-                activate(play, in: app)
-                let started = wait(play, "enabled == true AND label == 'Pause'")
-                if !started { issues.append("Explicit player Play did not reach enabled Pause") }
-                if started, let before = advancingTimeline(in: app) {
+            if wait(play, "enabled == true AND label == 'Pause'") {
+                if let before = advancingTimeline(in: app) {
                     let advanced = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                         guard let after = self.advancingTimeline(in: app) else { return false }
                         return PlaybackCapturePolicy.timelineAdvanced(before, after) && play.isEnabled && play.label == "Pause"
@@ -938,10 +932,10 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
                     if XCTWaiter.wait(for: [advanced], timeout: 15) != .completed {
                         issues.append("Actual playback timeline did not advance with enabled Pause")
                     } else {
-                        capture(app, "preparation-playing", "Playback after preparation", "Enabled Pause and an actual changed timeline confirm playback after explicit Play; no old failure cause is inferred.")
+                        capture(app, "preparation-playing", "Playback after preparation", "Enabled Pause and an advancing timeline confirm autoplay after detail Play.")
                     }
-                } else if started { issues.append("Actual playback timeline was unreadable") }
-            } else { issues.append("Prepared player did not expose enabled Play") }
+                } else { issues.append("Actual playback timeline was unreadable") }
+            } else { issues.append("Autoplay did not expose enabled Pause") }
             openMenu("session", in: app)
             let stop = app.buttons["Stop playback"]
             if stop.exists && stop.isEnabled {
@@ -980,13 +974,18 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
     @MainActor private func observeTelevisionFocus(_ app: XCUIApplication) throws {
         #if os(tvOS)
         let play = app.buttons["playback.play"]
-        XCTAssertTrue(wait(play, "enabled == true"))
-        XCTAssertEqual(play.label, "Play")
-        guard activate(play, in: app) else { return }
         XCTAssertTrue(wait(play, "label == 'Pause' AND enabled == true"))
+        XCTAssertTrue(play.hasFocus)
+        XCUIRemote.shared.press(.right)
+        let forward = app.buttons["playback.forward"]
+        XCTAssertTrue(forward.hasFocus)
+        XCTAssertTrue(forward.waitForNonExistence(timeout: 10), "Idle controls must hide after navigation")
+        XCUIRemote.shared.press(.down)
+        XCTAssertTrue(forward.waitForExistence(timeout: 3) && forward.hasFocus)
+        XCTAssertEqual(play.label, "Pause", "Wake must preserve playback")
         guard activate(play, in: app) else { return }
         XCTAssertTrue(wait(play, "label == 'Play' AND enabled == true"))
-        capture(app, "remote-paused", "Paused remote focus probe", "Normal remote Select started then paused playback; enabled Play confirms paused state.")
+        capture(app, "remote-paused", "Paused remote focus probe", "Remote Select paused autoplay; enabled Play confirms paused state.")
         for identifier in ["playback.backward", "playback.forward", "playback.mute", "playback.volume",
                            "playback.tracks", "playback.session", "playback.back"] {
             XCTAssertTrue(focus(app.buttons[identifier], in: app), "Every current toolbar control and Back must accept real remote focus")

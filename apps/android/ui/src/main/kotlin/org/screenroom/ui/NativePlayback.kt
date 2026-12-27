@@ -56,7 +56,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         startPolicy, null)
     var session by mutableStateOf<PlaybackSession?>(null)
         private set
-    var message by mutableStateOf("Preparing playback…")
+    var message by mutableStateOf("")
         private set
     var busy by mutableStateOf(true)
         private set

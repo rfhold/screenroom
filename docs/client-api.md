@@ -398,8 +398,9 @@ The backend has no PreferencesService. `ClientSettings`, `default_settings`, and
 `ClientSettings` contains four fields: `scope`, `source`, `types`, and `methods`.
 Version-1 platform stores persist scope, provider, types, and methods:
 
-- Apple uses Foundation atomic JSON in Application Support, with errors and a save-retry action.
-- Apple migrates legacy UserDefaults only when no settings file exists.
+- tvOS stores a small versioned JSON value in UserDefaults under the settings namespace.
+- iOS and macOS use atomic JSON in Application Support and migrate UserDefaults when the file is absent.
+- Apple shows storage warnings and a manual save action in Settings.
 - Android validates SharedPreferences JSON and uses synchronous `commit` to detect write failure.
 - Linux validates private XDG JSON and uses atomic file replacement.
 - Web validates localStorage under an origin/endpoint/user/namespace key and retains choices in memory after write failure.

@@ -43,7 +43,8 @@ After an uncertain change, **Check linked profile** reads the current link witho
 Both profile actions remain hidden while the link state is unknown. These controls provide no sign-in or operator interface.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
 Search uses the current library and a 350 ms debounce. **All** searches titles and people independently. **Titles** and **People** show one result type. Catalog, title type and method filters apply to ordinary title search.
-The **Filters** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to Filters.
+The **Filters** panel starts closed and contains library, catalog, title type, and search method filters.
+Search opens with focus on the query. On TV, press Down for Filters or Left from an empty query for the sidebar.
 Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
 Title details show the rating provider and scale, valid provider links, listing warnings, runtime notes and metadata dates. Identifiers without a link or a warning stay out of the provider row.
 Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Missing ratings remain distinct from missing metadata dates.
@@ -79,6 +80,9 @@ The gateway reads the current personal profile's resume position; catalog percen
 Playback settings offer gateway audio/subtitle choices, explicit Off, session checks, exact-request retries, and one compatible-transcode fallback.
 Unknown personal-state outcomes stop media and block automatic report replay.
 Controls include a seek bar, touch input, keyboard focus, Android TV remote buttons, and media play/pause/seek keys.
+One press of Play or Resume starts playback. Dots indicate a wait, and screen readers announce “Loading video”.
+Controls hide after three seconds of uninterrupted playback without input. An open menu or an active scrub keeps them visible.
+When controls disappear, the first directional or Select press reveals them.
 Compact touch layouts center the 30-second skip and play/pause controls. Wider layouts and TV group them below the dotted seek bar, opposite volume, tracks, settings and fullscreen. Scrubbing shows the target time.
 Catalog history retains bounded entry-owned results, continuation tokens, query/options/scope, scroll positions, and the last focused TV control across detail and player visits.
 Refresh and profile/client changes invalidate those reads. Scroll restoration has a finite wait.

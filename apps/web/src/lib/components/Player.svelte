@@ -14,9 +14,10 @@
   let video: HTMLVideoElement;
   let playback = $state<Playback>();
   let session = $state<PlaybackSession | null>(null);
-  let status = $state('Preparing playback…');
+  let status = $state('');
   let busy = $state(true);
   let autoplayBlocked = $state(false);
+  let restoredPaused = $state(false);
   let paused = $state(true);
   let muted = $state(false);
   let volume = $state(1);
@@ -39,7 +40,7 @@
   let settingsPanel = $state<HTMLDivElement>();
   let idle = $state(false);
   let keyboardFocus = $state(false);
-  let keyboardInteraction = false;
+  let tabNavigation = false;
   let scrubbing = $state(false);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const controlsVisible = $derived(!idle || paused || busy || buffering || !ready || blocked || autoplayBlocked || detailsOpen || scrubbing || keyboardFocus);
@@ -75,7 +76,7 @@
     settingsPanel?.focus({ preventScroll: true });
   }
   function pointerDown(event: PointerEvent) {
-    keyboardInteraction = false;
+    tabNavigation = false;
     keyboardFocus = false;
     reveal();
     if (detailsOpen && !settingsPanel?.contains(event.target as Node) && !settingsButton?.contains(event.target as Node) && !subtitlesButton?.contains(event.target as Node)) dismissMenu();
@@ -85,8 +86,10 @@
     const key = remoteKey(event);
     const active = document.activeElement;
     const hidden = !controlsVisible;
-    keyboardInteraction = true;
-    keyboardFocus = isChromeFocus(active);
+    const adjusting = active instanceof HTMLInputElement && active.type === 'range' && (key === 'ArrowLeft' || key === 'ArrowRight');
+    if (event.key === 'Tab') tabNavigation = true;
+    else if (key === 'Select' || (key?.startsWith('Arrow') && !adjusting)) tabNavigation = false;
+    keyboardFocus = tabNavigation && isChromeFocus(active);
     flushSync(reveal);
     if (!key) return;
     if (hidden && (key === 'Enter' || key === 'Select')) {
@@ -106,7 +109,7 @@
       }
     } else if (key.startsWith('Arrow')) {
       if (!hidden) {
-        if (active === surface && !disabled) focusControl(playButton);
+        if (active === surface && !playDisabled) focusControl(playButton);
         else if (active === timeline && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           const jump = Math.min(10, (duration - offset) / 10);
           seek(video.currentTime + offset + (key === 'ArrowRight' ? jump : -jump));
@@ -144,7 +147,9 @@
   const duration = $derived(session?.transport?.duration_ms ? seconds(session.transport.duration_ms) : mediaDuration + offset);
   const logicalTime = $derived(Math.min(duration || Infinity, Math.max(0, currentTime + offset)));
   const played = $derived(duration > offset ? (logicalTime - offset) / (duration - offset) * 100 : 0);
-  const disabled = $derived(!ready || busy || blocked || !session?.transport);
+  const canStart = $derived(ready || autoplayBlocked || restoredPaused);
+  const playDisabled = $derived(!canStart || busy || blocked || !session?.transport);
+  const disabled = $derived(!ready || playDisabled);
   const unavailable = $derived(!busy && (!session?.transport || blocked));
   function showTime(event: PointerEvent) {
     const box = timeline.getBoundingClientRect();
@@ -162,10 +167,22 @@
     const hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60;
     return `${hours ? `${hours}:` : ''}${String(hours ? minutes : Math.floor(total / 60)).padStart(hours ? 2 : 1, '0')}:${String(total % 60).padStart(2, '0')}`;
   }
+  function startVideo() {
+    const generation = mediaGeneration;
+    autoplayBlocked = false;
+    restoredPaused = false;
+    void video.play().catch(error => {
+      if (generation !== mediaGeneration || playback?.closed || error?.name === 'AbortError') return;
+      autoplayBlocked = true;
+    });
+  }
   function togglePlay() {
-    if (disabled) return;
+    if (playDisabled) return;
     if (!video.paused) video.pause();
-    else void video.play().catch(() => { autoplayBlocked = true; });
+    else {
+      if (document.activeElement === playButton) keyboardFocus = false;
+      startVideo();
+    }
   }
   function toggleMute() {
     if (disabled) return;
@@ -196,6 +213,8 @@
   const { endpoint } = webConfig();
   function detach() {
     buffering = false;
+    autoplayBlocked = false;
+    restoredPaused = false;
     mediaGeneration++;
     installing = true;
     hls?.destroy(); hls = undefined;
@@ -217,8 +236,8 @@
       if (generation !== mediaGeneration || playback?.closed) return;
       video.currentTime = start;
       installing = false;
-      if (restore?.paused) { video.pause(); return; }
-      void video.play().catch(() => { autoplayBlocked = true; });
+      if (restore?.paused) { video.pause(); syncMedia(); restoredPaused = true; return; }
+      startVideo();
     };
     video.addEventListener('loadedmetadata', ready, { once: true });
     for (const track of next.tracks.filter(t => t.selected && t.available && t.subtitle_mode === 'webvtt' && t.media_url)) {
@@ -297,7 +316,7 @@
 <svelte:window onkeydown={keyDown} onpointerup={() => { scrubbing = false; preview = undefined; }} onpointercancel={() => { scrubbing = false; preview = undefined; }} />
 <section bind:this={surface} aria-label={`${title} player`} tabindex="-1"
   onpointermove={reveal} onpointerdown={pointerDown}
-  onfocusin={event => { keyboardFocus = keyboardInteraction && isChromeFocus(event.target); }}
+  onfocusin={event => { keyboardFocus = tabNavigation && isChromeFocus(event.target); }}
   onfocusout={event => { if (!isChromeFocus(event.relatedTarget)) keyboardFocus = false; }}>
   <header class:hidden={!controlsVisible} inert={!controlsVisible}>
     <button class="icon" data-player-back onclick={() => { dismissMenu(); onClose(); }} aria-label="Back to details" title="Back to details"><PlayerIcon name="back" /></button>
@@ -316,17 +335,20 @@
     onerror={() => { if (video.getAttribute('src')) void playback?.update(null, true); }}>
     Your browser does not support video playback.
   </video>
-  {#if !ready || unavailable || buffering || busy}
+  {#if playDisabled || buffering}
     <div class="state" role="status">
       <div class="state-content">
-        {#if unavailable}<span class="problem"><PlayerIcon name="close" size={68} /></span>{:else}<PlayerIcon name="play" size={76}/><span class="sweep" aria-hidden="true"></span>{/if}
-        <h2>{unavailable ? session ? 'Playback stopped' : 'Unable to start playback' : buffering ? 'Buffering' : 'Preparing playback'}</h2>
         {#if unavailable}
+          <span class="problem"><PlayerIcon name="close" size={68} /></span>
+          <h2>{session ? 'Playback stopped' : 'Unable to start playback'}</h2>
           <p>{status}</p>
           <div class="state-actions">
             {#if playback?.canRetryCreate}<button onclick={() => playback?.retryCreate()}>Retry playback</button>{/if}
             <button onclick={onClose}>Return to details</button>
           </div>
+        {:else}
+          <span class="sweep" aria-hidden="true"></span>
+          <span class="sr-only">{buffering ? 'Buffering' : 'Loading video'}</span>
         {/if}
       </div>
     </div>
@@ -347,9 +369,9 @@
       <span class="time">{formatTime(duration)}</span>
     </div>
     <div class="toolbar">
-      <div class="transport" class:covered={unavailable || buffering || busy || !ready || detailsOpen || scrubbing}>
+      <div class="transport" class:covered={playDisabled || buffering || detailsOpen || scrubbing}>
         <button class="icon" disabled={disabled} onclick={() => seek(logicalTime - 30)} aria-label="Back 30 seconds" title="Back 30 seconds"><PlayerIcon name="rewind" size={39} /></button>
-        <button bind:this={playButton} class="icon play" disabled={disabled} onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}><PlayerIcon name={paused ? 'play' : 'pause'} size={42} /></button>
+        <button bind:this={playButton} class="icon play" disabled={playDisabled} onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}><PlayerIcon name={paused ? 'play' : 'pause'} size={42} /></button>
         <button class="icon" disabled={disabled} onclick={() => seek(logicalTime + 30)} aria-label="Forward 30 seconds" title="Forward 30 seconds"><PlayerIcon name="forward" size={39} /></button>
       </div>
       <button bind:this={muteButton} class="icon" disabled={disabled} onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'} title={muted || volume === 0 ? 'Unmute' : 'Mute'}><PlayerIcon name={muted || volume === 0 ? 'muted' : 'volume'} /></button>

@@ -81,7 +81,7 @@ function exitStatus(reason: string, progress: string) {
 
 export class Playback {
   session: PlaybackSession | null = null;
-  status = 'Preparing playback…';
+  status = '';
   busy = false;
   closed = false;
   started = false;
@@ -178,7 +178,7 @@ export class Playback {
     if (!this.creation || this.session || this.closed) return;
     return this.enqueue(async () => {
       if (this.session || this.closed) return;
-      this.busy = true; this.status = 'Preparing playback…'; this.notify();
+      this.busy = true; this.status = ''; this.notify();
       try {
         const response = await observeOperation('playback.create', traceParent => this.client.create_playback_session(this.creation!, traceParent), this.traceContext);
         await this.accept(response.session, true);

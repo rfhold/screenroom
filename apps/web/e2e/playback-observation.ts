@@ -39,7 +39,7 @@ export async function observe(page: Page) {
       detailPlayVisible: [...document.querySelectorAll('article button')].some(node => node.textContent?.trim() === 'Play' && node.checkVisibility()),
       loadingVisible: [...document.querySelectorAll('[role="status"]')].some(node => node.textContent?.includes('Loading Screenroom') && node.checkVisibility()),
       error: [...document.querySelectorAll('dialog[open] h2')].some(node => /^(Playback stopped|Unable to start playback)$/.test(node.textContent || '') && node.checkVisibility()),
-      preparing: [...document.querySelectorAll('dialog[open] h2')].some(node => node.textContent === 'Preparing playback' && node.checkVisibility()),
+      preparing: !!document.querySelector('dialog[open] .state .sweep')?.checkVisibility() && !video?.videoWidth,
     };
   });
 }
