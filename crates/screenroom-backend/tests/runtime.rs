@@ -35,7 +35,7 @@ async fn postgres_recent_titles() {
         .configure_source("recent", "jellyfin", &json!({}), &json!({}))
         .await
         .unwrap();
-    let library = catalog
+    catalog
         .configure_library(source.id, "recent-library", "recent-library", "Recent")
         .await
         .unwrap();
@@ -50,6 +50,14 @@ async fn postgres_recent_titles() {
     let claim = ingest.claim("recent", 60).await.unwrap().unwrap();
     let dated = |id: &str, kind: &str, parent: Option<&str>, released: Value, added: Value| {
         let mut write = item(id, kind, "recent-library", id);
+        if id == "movie-old" {
+            let mut namesake = write.credits[0].clone();
+            namesake.external_id = "another-person".into();
+            write.credits.push(namesake);
+            write.credits[0].metadata = json!({"portrait_tag":"first"});
+        } else if id == "show-flat" {
+            write.credits[0].metadata = json!({"portrait_tag":"last"});
+        }
         write.parent_public_id = parent.map(Into::into);
         write.metadata["release_date"] = released;
         write.metadata["added_at"] = added;
@@ -171,10 +179,47 @@ async fn postgres_recent_titles() {
         let ids: Vec<_> = rows.iter().map(|row| row.public_id.as_str()).collect();
         assert_eq!(ids, expected, "{recent:?}");
     }
+    let tagged = catalog.credits(&scope, "movie-new", None, 1).await.unwrap();
+    assert_eq!(tagged[0].metadata["portrait_tag"], "last");
+    let first = catalog
+        .search_people(&scope, "synthetic person", None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    let second = catalog
+        .search_people(
+            &scope,
+            "synthetic person",
+            Some(&(first.name.clone(), first.person_id)),
+            1,
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(first.name, second.name);
+    assert_ne!(first.person_id, second.person_id);
+    let mut totals = vec![];
+    for person in [&first, &second] {
+        let titles = catalog
+            .person_titles(&scope, person.person_id, "", None, 100)
+            .await
+            .unwrap();
+        assert!(titles.windows(2).all(|w| w[0].0 >= w[1].0));
+        totals.push(titles.len());
+    }
+    totals.sort();
+    assert_eq!(totals, [1, 12]);
     let elsewhere = Scope {
         library_ids: vec!["other".into()],
         ..scope
     };
+    assert!(
+        catalog
+            .search_people(&elsewhere, "Person", None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     for recent in [Recent::ReleasedMovies, Recent::AddedShows] {
         assert!(
             catalog

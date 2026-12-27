@@ -62,6 +62,7 @@ pub struct State {
     pub replacement_server: AtomicUsize,
     /// Every title also offers a backdrop and a logo.
     pub extra_art: AtomicUsize,
+    pub portrait: AtomicUsize,
     /// One-based index of the movie whose image is gone; zero for none.
     pub gone_image: AtomicUsize,
     /// Milliseconds every response takes.
@@ -259,6 +260,11 @@ impl Http {
                                  let i=if state.repeated_page.load(Ordering::SeqCst)>0 {0}else{i};
                                  let tag=if state.single_changed.load(Ordering::SeqCst)>0 && i>0 {"a"}else{tag};
                                 if parent=="shows" {json!({"Id":format!("episode{i}"),"Name":format!("Episode {i}"),"Type":"Episode","ParentId":"season"})}
+                                else if state.portrait.load(Ordering::SeqCst)>0 {
+                                    json!({"Id":format!("movie{i}"),"Name":format!("Item movie{i}"),"Type":"Movie","ParentId":"movies",
+                                        "People":[{"Id":"shared","Name":"Person","Type":"Actor","Role":"Lead","PrimaryImageTag":state.portrait.load(Ordering::SeqCst).to_string()},
+                                            {"Id":"shared","Name":"Person","Type":"Director"}]})
+                                }
                                 else if state.extra_art.load(Ordering::SeqCst)>0 {json!({"Id":format!("movie{i}"),"Name":format!("Item movie{i}"),"Type":"Movie","ParentId":"movies","ImageTags":{"Primary":tag,"Logo":tag},"BackdropImageTags":[tag]})}
                                 else {json!({"Id":format!("movie{i}"),"Name":format!("Item movie{i}"),"Type":"Movie","ParentId":"movies","ImageTags":{"Primary":tag}})}
                             }).collect();

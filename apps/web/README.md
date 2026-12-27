@@ -30,6 +30,9 @@ The black stage preserves the video aspect ratio, with compact title and playbac
 Loading and unavailable states show a concise central message and relevant actions.
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
 Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
+On narrow screens the 30-second jumps and Play or Pause sit at the center. The seek bar shows the target time on hover, drag or keyboard focus.
+**Subtitle tracks** offers direct selection when the session includes subtitles. **Playback settings** retains the native audio and subtitle selectors and session information.
+Reduced motion disables the dot animation on placeholders and the player fade.
 **Playback settings** contains track choices and expandable session information with explicit check/retry actions.
 Audio and subtitle choices renegotiate transport. Subtitle options mark tracks shown in the video and unavailable tracks, and include **Off**.
 The initial conservative profile targets H.264/AAC MP4 and HLS through native video or pinned `hls.js`.
@@ -252,7 +255,13 @@ Rendered screens receive no push updates; refresh or another read obtains curren
 See the [watched contract](../../docs/client-api.md#watched-state) for unknown values, source selection, and freshness.
 Backend acquisition requires separate [configuration and activation approval](../../docs/backend.md#watched-snapshots).
 
-Title details place the poster beside the title. On narrow screens the actions and synopsis span the full width below them. **Catalog details** shows available provider links, reference status, ratings, scale and votes. Cast and Crew are rows that scroll sideways. Character stills retain their labels.
+Title details place the poster beside the title. On narrow screens the actions and synopsis span the full width below them. Ratings, scale, votes and valid IMDb and TMDB links appear beside the title metadata. Each provider icon opens its title page in a new tab.
+
+**Crew** and **Cast** scroll sideways in separate rows. Portraits use initials when artwork fails or the server has no image. Character stills retain their labels.
+
+Select a person to see their titles in the current source and library. Type part of a title to narrow that list. Remove the person filter to return to ordinary Search. Back restores the prior view.
+
+**All** searches titles and people. **Titles** uses the ordinary search filters. **People** searches names. The public client calls `search_people` and `list_person_titles` with the source and library scope. Each result list has its own page token and retry state.
 
 Home covers all libraries. Browse and Search use the selected library. Back restores the prior screen; breadcrumb links open specific ancestors. Search waits 350 ms after query edits and cancels stale timers. Movies and Shows default on; Episodes defaults off. At least one type and one search method remain selected.
 
@@ -280,6 +289,8 @@ The [SPA routes](#run) encode the destination in the path and retain context in 
 - `/libraries/<public-library-id>` — browse a server-supplied library.
 - `/titles/<public-item-id>` — open a title or browse its children.
 - `/search?library=<public-library-id>&q=<query>` — library-scoped search.
+- `mode=Titles` or `mode=People` — limit search results. The default is **All**.
+- `person=<credit-id>&name=<display-name>` — filter by person ID. The name labels the filter. The optional `q` parameter narrows the title list.
 - `source=<supported-provider>` — catalog filter. A fresh search uses `all`; a direct link without a filter can use the saved setting.
 - `types=Movie,Series,Episode` — enabled search types; `methods=text,fuzzy,semantic` — enabled methods, with optional `titleOnly`.
 

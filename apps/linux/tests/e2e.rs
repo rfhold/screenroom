@@ -895,7 +895,7 @@ async fn journey(captures: bool) -> Result {
         click(&session, "Collapse sidebar").await?;
         shots.push(("library", capture(&session, "library").await?));
         click(&session, "Search").await?;
-        visible(&session, "Enter words to find a title.").await?;
+        visible(&session, "Enter a title or person’s name.").await?;
         configure_title_search(&session).await?;
         session
             .locate("//*[@editable='true']")
@@ -1071,7 +1071,7 @@ async fn regression_search() -> Result {
             .await?;
         click(&session, "Collapse sidebar").await?;
         click(&session, "Search").await?;
-        visible(&session, "Enter words to find a title.").await?;
+        visible(&session, "Enter a title or person’s name.").await?;
         configure_title_search(&session).await?;
         let mut chars = item.title.chars().collect::<Vec<_>>();
         let last = chars
@@ -1082,7 +1082,7 @@ async fn regression_search() -> Result {
         pending_search_action(&session, &prefix, &last, "Search settings").await?;
         visible(&session, &item.title).await?;
         click(&session, "Clear query").await?;
-        visible(&session, "Enter words to find a title.").await?;
+        visible(&session, "Enter a title or person’s name.").await?;
         click(&session, "Home").await?;
         home_ready(&session).await?;
         click(&session, "Expand sidebar").await?;

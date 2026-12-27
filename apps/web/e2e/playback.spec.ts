@@ -71,7 +71,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
     await reveal(page);
     if ((await observe(page)).media!.paused !== value) await button(value ? 'Pause' : 'Play').click();
     await expect.poll(async () => (await observe(page)).media?.paused).toBe(value);
-    await expect.poll(async () => value ? (await observe(page)).playIcon : (await observe(page)).pauseIcon).toBe(value ? 'm8 5 11 7-11 7Z' : 'M8 5v14M16 5v14');
+    await expect.poll(async () => value ? (await observe(page)).playIcon : (await observe(page)).pauseIcon).toBe(value ? 15 : 78);
     await settled(page);
   }
   async function settings(open: boolean) {
@@ -124,14 +124,14 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
       const playingTime = (await observe(page)).media!.currentTime;
       await expect.poll(async () => (await observe(page)).media!.currentTime, { timeout: 10_000 }).toBeGreaterThan(playingTime);
       await reveal(page);
-      await capture('playing', 'Playing with settled Pause control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(false); expect(state.pauseIcon).toBe('M8 5v14M16 5v14'); });
+      await capture('playing', 'Playing with settled Pause control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(false); expect(state.pauseIcon).toBe(78); });
       const size = page.viewportSize()!;
       await page.mouse.click(size.width / 2, size.height / 2);
       await page.mouse.move(1, size.height / 2);
       await settled(page, true);
       await capture('idle', 'Playing with fully hidden idle chrome', state => { ready(state); assertChrome(state, true); expect(state.media!.paused).toBe(false); });
       await pause(true);
-      await capture('paused', 'Paused with Play control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(true); expect(state.playIcon).toBe('m8 5 11 7-11 7Z'); });
+      await capture('paused', 'Paused with Play control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(true); expect(state.playIcon).toBe(15); });
       for (const [id, name, delta] of [['seek-forward', 'Forward 30 seconds', 30], ['seek-back', 'Back 30 seconds', -30]] as const) {
         const before = await observe(page);
         const target = Math.max(before.minimum!, Math.min(before.maximum!, before.logicalTime! + delta));

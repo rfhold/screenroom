@@ -261,6 +261,18 @@ private final class NavigationClient: Client, @unchecked Sendable {
     override func listLibraryItems(scope: SourceLibraryScope, page: Page) async throws -> ItemPage {
         try await probe.page(scope: scope, token: page.token)
     }
+    override func searchPeople(query: String, page: Page, scope: SourceLibraryScope) async throws -> CreditPage {
+        precondition(query == "query" && scope.sourceId == "source-a" && scope.libraryId == "movies")
+        let first = Credit(id: "one", name: "Same name", role: "Director", department: "Crew", artwork: nil)
+        let second = Credit(id: "two", name: "Same name", role: "", department: "Cast", artwork: nil)
+        return page.token.isEmpty ? CreditPage(credits: [first], nextPageToken: "next") :
+            CreditPage(credits: [first, second], nextPageToken: "")
+    }
+    override func listPersonTitles(personId: String, query: String, page: Page, scope: SourceLibraryScope) async throws -> ItemPage {
+        precondition(personId == "two" && scope.sourceId == "source-a" && scope.libraryId == "movies")
+        return ItemPage(items: [testItem(query + (page.token.isEmpty ? "first" : "second"))],
+                        nextPageToken: page.token.isEmpty ? "next" : "")
+    }
     override func search(request: SearchRequest) async throws -> SearchPage {
         let values = try await probe.page(scope: SourceLibraryScope(sourceId: request.sourceId, libraryId: request.libraryId),
             token: request.page?.token ?? "", search: request)
@@ -326,6 +338,27 @@ private struct CatalogStateTests {
         await store.loadMore(search: true)
         let resumedSearch = await probe.requests
         precondition(resumedSearch.last == "search|source-a|movies|third|query")
+
+        var byName = search
+        byName.mode = .people
+        await store.visit(byName, options: options)
+        precondition(store.results.isEmpty && store.people.matches.map(\.id) == ["one"])
+        await store.loadMorePeople()
+        precondition(store.people.matches.map(\.id) == ["one", "two"] && store.people.page.token.isEmpty)
+        var filtered = search
+        filtered.personID = "two"
+        await store.visit(filtered, options: options)
+        precondition(store.people.matches.isEmpty && store.results.map(\.id) == ["queryfirst"])
+        let unfiltered = CatalogNavigationKey(screen: "Search", library: "movies", itemID: "", query: "",
+            source: "all", types: ["Movie"], methods: ["text"], titleOnly: false, sourceID: "source-a", personID: "two")
+        await store.visit(unfiltered, options: options)
+        await store.loadMore(search: true)
+        precondition(store.results.map(\.id) == ["first", "second"] && store.searchPage.token.isEmpty)
+        await store.visit(byName, options: options)
+        precondition(store.people.matches.map(\.id) == ["one", "two"] && store.results.isEmpty)
+        byName.mode = .all
+        await store.visit(byName, options: options)
+        precondition(store.people.matches.map(\.id) == ["one"] && store.results.map(\.id) == ["search-1"])
 
         var alternateOptions = options
         alternateOptions.methods = ["fuzzy"]
@@ -653,7 +686,16 @@ private struct CatalogStateTests {
         precondition(externalURL("") == nil && externalURL("relative/path") == nil && externalURL("https://example.com") != nil)
         precondition(externalURL("https://user:secret@example.com") == nil)
         precondition(externalURL("javascript:alert(1)") == nil)
-        precondition(providerStatus("source_supplied") == "Reference from Jellyfin")
+        func link(_ name: String, _ url: String) -> URL? {
+            providerLink(ProviderReference(provider: name, status: "source_supplied", url: url))
+        }
+        precondition(link("IMDb", "https://www.imdb.com/title/tt0123456/") != nil)
+        precondition(link("TMDB", "https://www.themoviedb.org/movie/123") != nil)
+        precondition(link("tmdb", "https://www.themoviedb.org/tv/123") != nil)
+        precondition(link("TMDB", "https://www.imdb.com/title/tt0123456/") == nil)
+        precondition(link("imdb", "https://imdb.com.example.org/title/tt0123456/") == nil)
+        precondition(link("imdb", "https://imdb.com/title/tt0123456/?other") == nil)
+        precondition(link("imdb", "http://imdb.com/title/tt0123456/") == nil)
         precondition(MetadataRecord(date: "", rating: Rating(provider: "Invalid", value: .nan, scale: 0, votes: nil, retrievedAt: ""), providers: [], retrievedAt: "").score == "—")
         var navigation = CatalogNavigationMemory()
         func key(_ library: String, _ item: String = "", _ query: String = "query") -> CatalogNavigationKey {

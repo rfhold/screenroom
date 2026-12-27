@@ -14,7 +14,7 @@
     expanded: boolean;
     refresh: () => void;
   } = $props();
-  const searchHref = $derived(href(location, { screen: 'search', query: '', source: 'all', methods: defaultMethods(), types: undefined, title: undefined }));
+  const searchHref = $derived(href(location, { screen: 'search', query: '', mode: 'All', person: undefined, source: 'all', methods: defaultMethods(), types: undefined, title: undefined }));
   const maintenance = $derived(location.screen === 'maintenance');
   const profile = $derived((page.state as { profile?: boolean }).profile);
   let profileButton: HTMLButtonElement;

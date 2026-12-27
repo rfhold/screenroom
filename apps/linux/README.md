@@ -17,29 +17,29 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - Profile tasks end when the panel departs. Later reads reconcile uncertain writes; profile reads never invalidate the catalog client's requests.
 - The sidebar expands within the layout and stays available across Home, libraries, search, and details.
 - Libraries contain responsive poster grids; series open seasons, and seasons open episodes.
-- Title details place the poster beside the summary and synopsis, followed by full-width Cast and Crew sections. Below 600 logical content pixels, the header stacks.
+- Title details place the poster beside the summary and synopsis. Below 600 logical content pixels, the header stacks. Valid TMDB and IMDb links open in the system browser. If the browser cannot open the link, scan the locally generated QR code on your phone. Ratings and release dates appear inline when available.
+- Scroll Crew and Cast separately. Select a portrait to see titles with that person in the current library. Initials stand in for missing portraits.
 - Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** appears beside **Resume** and starts at zero.
 - General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
 - People use adaptive grids with 140×140 portraits or honest placeholders, wrapping names and roles, and labels identifying character stills.
 - The provider row uses server identities, statuses, URLs, rating provider and scale. Its native disclosure shows vote counts, snapshot dates, and provider references; unknown votes, zero votes, and absent ratings remain distinct.
 - Clickable breadcrumbs return to libraries, series, seasons, or search results.
-- Search preserves its scope, query, and options across detail navigation.
+- Search offers **All**, **Titles**, and **People**. Choosing a person opens their titles with a removable name chip. Type to narrow those titles or clear the text to see them all. Back restores the previous query, filters, loaded pages, and focus.
 - Arrow keys, Enter and Back reach every screen. Focus shows as a warm outline, and scrolling glides to it. The wheel and touchpad scroll without moving focus.
 - A page chosen by key closes the expanded sidebar; a page chosen by pointer leaves it open.
 - Arrow keys move through cards and sidebar controls. Enter opens the selection. Escape closes open options first. Back and Alt+Left restore native view history, scope, search options, pages, scroll position, and title/search focus.
 - The app retains at most eight view snapshots in memory. Profile changes clear these snapshots.
 - Search waits 350 milliseconds after query edits and supports clear, blank, and no-results states.
 - Search types start from local settings. At least one supported type stays enabled.
-- **Search settings** includes the library selector. Server capabilities determine the source, content types, search methods, query limit and Semantic description.
+- **Search settings** includes the library selector. For ordinary title searches, server capabilities determine the source, content types, search methods, query limit and Semantic description.
 - Inline settings offer PostgreSQL full-text search, title similarity, and exact vector Semantic search with explicit lexical degradation.
 - Title only disables Semantic. Its later removal does not restore Semantic automatically.
 - Search settings persist in validated version-1 private XDG JSON through atomic file replacement.
 - **Refresh** in the expanded sidebar aborts prior loads and searches, invalidates core reads, and reloads server data. Loading, completion, and errors reflect actual reads; there is no mock refresh counter or authentication flow.
 
-The app uses native GTK widgets and server artwork without a web view. A missing poster shows the title on a plain plate.
+The app uses native GTK widgets and server artwork without a web view. A missing poster shows the title over a faint dot pattern.
 `src/theme.css` holds the dot theme: a black background, near-black plates, warm white for the person's place, blue for status and progress, and coral for problems.
-`src/dots.rs` draws dot levels, numerals, icons, activity and loading blocks from cached textures. Only activity and loading blocks animate, and only while visible.
-Posters and video carry no dots.
+`src/dots.rs` draws levels, numerals, icons, activity and loading blocks. Activity and loading blocks animate while visible when GTK animations are enabled. The dot pattern stays behind loaded artwork.
 Navigation state resets when the process exits. Device-local preferences survive app and backend restarts independently.
 The default settings path is `$XDG_CONFIG_HOME/screenroom/settings.json`, or `$HOME/.config/screenroom/settings.json`.
 `SCREENROOM_SETTINGS_PATH` overrides the path; `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates test files.
@@ -48,7 +48,7 @@ Old settings files ignore the obsolete subtitle field; player track choices rema
 The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid settings.
 
 `src/catalog.rs` maps core records into thin UI records. The app does not embed catalog JSON or title artwork.
-All catalog artwork, including branding, comes from core-loaded server bytes. There are no local catalog, provenance, or artwork bundles; native application icons, CSS, system glyphs and generic placeholders remain local.
+Catalog artwork comes from core-loaded server bytes. Application icons, TMDB and IMDb link logos, CSS, system glyphs and generic placeholders remain local.
 The core owns all RPC and artwork HTTP requests; no API key participates.
 A two-thread Tokio runtime executes requests and raster image decode outside GTK's main thread.
 GTK's main context publishes metadata before artwork. A serial, bounded artwork task prioritizes cards near the viewport and updates native pictures as bytes arrive.
@@ -138,7 +138,7 @@ Metadata choices and credits still consume their continuations before display.
 The default `native-ui` feature requires the real GTK/GStreamer libraries.
 The headless library target tests presentation, navigation, pagination, timeline offsets, final positions, and report order without those libraries.
 
-The player offers play/pause, seek, time labels, mute, volume, fullscreen, audio choices, subtitle choices, and explicit Off.
+The player places 30-second skips around Play/Pause below the dotted timeline. Hover or focus the timeline to see a timestamp. Wider windows show volume beside mute and a shortcut to subtitles. Playback settings always offer volume, audio and subtitle choices, including Off. Fullscreen sits at the right end of the transport row.
 Playback opens fullscreen in the main window. Closing the player returns to the same details page and restores the previous fullscreen state.
 The gateway negotiates track changes, except embedded audio during direct play, which the player switches itself.
 WebVTT uses gateway subtitle URLs, and GTK draws the captions; burn-in remains a gateway transport choice.

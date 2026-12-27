@@ -1,5 +1,13 @@
 import type { PageSnapshot } from './pagination';
+import type { PersonCredit } from './models';
 
+const people = new Map<string, PersonCredit>();
+export function rememberPerson(person: PersonCredit) {
+  people.delete(person.id);
+  people.set(person.id, person);
+  if (people.size > 32) people.delete(people.keys().next().value!);
+}
+export function rememberedPerson(id: string) { return people.get(id); }
 const pages = new Map<string, PageSnapshot<{ id: string }>>();
 const positions = new Map<string, {
   x: number;
@@ -17,8 +25,8 @@ export function savePages<T extends { id: string }>(key: string, value: PageSnap
   pages.delete(key); pages.set(key, value);
   while (pages.size > 8) pages.delete(pages.keys().next().value!);
 }
-export function savedPages<T extends { id: string }>(key: string): PageSnapshot<T> | undefined {
-  return restoring === key ? pages.get(key) as PageSnapshot<T> | undefined : undefined;
+export function savedPages<T extends { id: string }>(key: string, viewKey = key): PageSnapshot<T> | undefined {
+  return restoring === viewKey ? pages.get(key) as PageSnapshot<T> | undefined : undefined;
 }
 export function rememberView(key: string) {
   const element = document.activeElement;
@@ -63,4 +71,4 @@ export function viewReady(key: string) {
     document.querySelector<HTMLElement>('main [data-entry], main .card, main [role="alert"] button')?.focus();
   }
 }
-export function clearViews() { pages.clear(); positions.clear(); restoring = ''; enterContent = false; }
+export function clearViews() { pages.clear(); people.clear(); positions.clear(); restoring = ''; enterContent = false; }

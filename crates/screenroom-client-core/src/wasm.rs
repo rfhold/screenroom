@@ -343,6 +343,37 @@ impl WasmClient {
                 .map_err(js_error)?,
         )
     }
+    #[wasm_bindgen(unchecked_return_type = "CreditPage")]
+    pub async fn search_people(
+        &self,
+        query: String,
+        #[wasm_bindgen(unchecked_param_type = "Page")] page: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "SourceLibraryScope")] scope: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            self.inner
+                .clone()
+                .search_people(query, from_js(page)?, from_js(scope)?)
+                .await
+                .map_err(js_error)?,
+        )
+    }
+    #[wasm_bindgen(unchecked_return_type = "ItemPage")]
+    pub async fn list_person_titles(
+        &self,
+        person_id: String,
+        query: String,
+        #[wasm_bindgen(unchecked_param_type = "Page")] page: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "SourceLibraryScope")] scope: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            self.inner
+                .clone()
+                .list_person_titles(person_id, query, from_js(page)?, from_js(scope)?)
+                .await
+                .map_err(js_error)?,
+        )
+    }
     #[wasm_bindgen(unchecked_return_type = "SearchPage")]
     pub async fn search(
         &self,

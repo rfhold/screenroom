@@ -34,7 +34,7 @@
   {#if source}
     <img src={source} alt={art.label} decoding="async" onerror={() => { missing = true; source = ''; }} />
   {:else}
-    <span class:image-state={visible} role={art.label ? 'img' : undefined} aria-hidden={!art.label}
+    <span class:image-state={visible} class:pending={visible && !missing} role={art.label ? 'img' : undefined} aria-hidden={!art.label}
       aria-label={art.label ? (missing ? `${art.label}: artwork unavailable` : art.label) : undefined}>
       {@render children?.()}
     </span>
@@ -42,4 +42,10 @@
 </span>
 <style>
   img, span { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+  .pending { position: relative; overflow: hidden; }
+  .pending::after { content: ''; position: absolute; inset: 0; background: var(--unlit); }
+  @media (prefers-reduced-motion: no-preference) {
+    .pending::after { background: linear-gradient(105deg, transparent 38%, var(--system), transparent 62%) 0 0 / 300% 100%; mask: radial-gradient(circle, black 1.3px, transparent 1.8px) 50% / 7px 7px; animation: glint 1.65s linear infinite; }
+  }
+  @keyframes glint { from { background-position: 100% 0; } to { background-position: 0 0; } }
 </style>

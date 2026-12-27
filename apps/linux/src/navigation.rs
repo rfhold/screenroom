@@ -200,6 +200,22 @@ pub(super) fn focus_after_layout(widget: &Widget) {
     });
 }
 
+pub(crate) fn restore_people_focus(output: &gtk::Box, name: &str, next_index: usize) {
+    let widgets = controls(output);
+    let first_new = if name == "more-people" {
+        widgets
+            .iter()
+            .filter(|w| w.has_css_class("person"))
+            .nth(next_index)
+    } else {
+        None
+    };
+    let saved = widgets.iter().find(|w| w.widget_name() == name);
+    if let Some(target) = first_new.or(saved).or_else(|| widgets.last()) {
+        focus_after_layout(target);
+    }
+}
+
 // Use allocated positions so wrapping, zoom and independent shelf offsets all count.
 pub fn move_focus(root: &impl IsA<Widget>, key: Key) -> bool {
     let widgets = controls(root);
@@ -221,6 +237,9 @@ fn move_from(root: &impl IsA<Widget>, widgets: &[Widget], from: &Widget, key: Ke
     };
     let next = widgets
         .iter()
+        // A remote can reach the same volume adjustment in Settings. The inline
+        // slider consumes Left and Right, so leave it in the Tab order only.
+        .filter(|widget| !widget.has_css_class("inline-volume"))
         .filter_map(|widget| {
             let bounds = widget.compute_bounds(root)?;
             let dx = bounds.x() - origin.x();
@@ -282,7 +301,7 @@ impl App {
         }
     }
 
-    pub(super) fn focus_content(&self) {
+    pub(crate) fn focus_content(&self) {
         let items = controls(&self.page);
         if let Some(widget) = items
             .iter()
@@ -392,12 +411,7 @@ impl App {
                     app.set_sidebar(false, "rail-toggle");
                 } else if let Some(settings) = controls(&app.page)
                     .iter()
-                    .find(|w| {
-                        matches!(
-                            w.widget_name().as_str(),
-                            "search-options" | "catalog-details"
-                        )
-                    })
+                    .find(|w| w.widget_name() == "search-options")
                     .and_then(|w| w.downcast_ref::<gtk::ToggleButton>())
                     .filter(|button| button.is_active())
                 {
@@ -425,7 +439,10 @@ impl App {
             };
             if select(key) {
                 if widget.is::<gtk::Entry>() {
-                    if let Some(first) = widgets.iter().find(|w| w.has_css_class("poster-card")) {
+                    if let Some(first) = widgets
+                        .iter()
+                        .find(|w| w.has_css_class("poster-card") || w.has_css_class("person"))
+                    {
                         reveal(first);
                         return Propagation::Stop;
                     }

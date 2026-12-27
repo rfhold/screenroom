@@ -14,6 +14,8 @@ service CatalogService {
   rpc GetItem(GetItemRequest) returns (GetItemResponse);
   rpc ListChildren(ListChildrenRequest) returns (ListChildrenResponse);
   rpc ListCredits(ListCreditsRequest) returns (ListCreditsResponse);
+  rpc SearchPeople(SearchPeopleRequest) returns (SearchPeopleResponse);
+  rpc ListPersonTitles(ListPersonTitlesRequest) returns (ListPersonTitlesResponse);
   rpc ListArtwork(ListArtworkRequest) returns (ListArtworkResponse);
 }
 service SearchService {
@@ -181,6 +183,26 @@ message ListCreditsRequest {
 }
 message ListCreditsResponse {
   repeated Credit credits = 1;
+  string next_page_token = 2;
+}
+message SearchPeopleRequest {
+  string query = 1;
+  Page page = 2;
+  screenroom.common.v1.SourceLibraryScope scope = 3;
+}
+message SearchPeopleResponse {
+  // One representative credit per person with a visible title in scope.
+  repeated Credit credits = 1;
+  string next_page_token = 2;
+}
+message ListPersonTitlesRequest {
+  string person_id = 1; // Credit.id
+  string query = 2; // Empty lists all titles credited to the person in scope.
+  Page page = 3;
+  screenroom.common.v1.SourceLibraryScope scope = 4;
+}
+message ListPersonTitlesResponse {
+  repeated Item items = 1;
   string next_page_token = 2;
 }
 message ListArtworkRequest {

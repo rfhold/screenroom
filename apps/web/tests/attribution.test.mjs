@@ -36,13 +36,15 @@ test('item details omit rights and provenance panels while retaining item conten
   const render = await renderer('Detail');
   const art = { id: 'portrait', label: 'Portrait', creator: 'Portrait author', license: 'CC BY 3.0', licenseUrl: 'https://example.org/license', source: 'https://example.org/source' };
   const rights = { label: 'Title rights', note: 'Title terms', attribution: 'Title author' };
-  const html = render({ item: {
+  const html = render({ personLink: person => `/search?person=${person.id}`, item: {
     id: 'item', title: 'Example title', kind: 'Movie', year: 2030, meta: 'Example metadata',
     overview: 'Example overview', colors: ['#000000', '#ffffff'], providers: [
       { provider: 'Imdb', status: 'source_supplied', url: 'https://www.imdb.com/title/tt123/' },
       { provider: 'Tmdb', status: 'source_supplied', url: 'https://www.themoviedb.org/movie/123' },
       { provider: 'Unverified provider', status: 'unverified', url: '' },
       { provider: 'Other provider', status: 'future_status', url: '' },
+      { provider: 'IMDb', status: 'verified', url: 'https://www.imdb.com.example.org/title/tt123/' },
+      { provider: 'TMDB', status: 'verified', url: 'https://www.themoviedb.org/movie/123?redirect=bad' },
     ],
     rights, metadataRights: { label: 'Metadata terms', attribution: 'Metadata author' },
     provenanceNotes: ['Server correction'], metadataRetrievedAt: '2030-01-01',
@@ -51,10 +53,10 @@ test('item details omit rights and provenance panels while retaining item conten
     crew: [{ id: 'crew', name: 'Crew member', role: 'Director', artwork: art }],
   } });
   for (const text of ['Example title', 'Example overview', 'Cast member', 'Crew member']) assert.ok(html.includes(text), text);
-  for (const text of ['Imdb', 'Tmdb', 'Jellyfin supplied this catalog reference.', 'https://www.imdb.com/title/tt123/', 'https://www.themoviedb.org/movie/123']) assert.ok(html.includes(text), text);
-  const content = html.replace(/<!--[\s\S]*?-->/g, '');
-  assert.ok(content.includes('Unverified provider · Catalog reference not verified. · Link unavailable'));
-  assert.ok(content.includes('Other provider · Catalog status unknown. · Link unavailable'));
+  for (const text of ['/imdb.svg', '/tmdb.svg', 'https://www.imdb.com/title/tt123/', 'https://www.themoviedb.org/movie/123', '/search?person=crew', '/search?person=cast']) assert.ok(html.includes(text), text);
+  assert.ok(html.indexOf('Crew member') < html.indexOf('Cast member'));
+  assert.equal(html.match(/rel="noopener noreferrer"/g)?.length, 2);
+  assert.doesNotMatch(html, /supplied|Catalog details|<details|imdb\.com\.example|redirect=bad/);
   assert.doesNotMatch(html, /source_supplied|future_status|<a[^>]*>[^<]*(?:Unverified|Other) provider/);
   assert.doesNotMatch(html, /<footer|provider-attribution|Data &amp; artwork credits/);
   for (const text of ['Title rights', 'Metadata rights', 'Artwork rights', 'Rights not supplied', 'Title terms', 'Metadata terms', 'Title author', 'Metadata author', 'Server correction', 'Metadata retrieved', '2030-01-01', 'Poster author', 'Portrait author', 'CC BY 3.0', 'https://example.org/license', 'https://example.org/source', 'Cropped for display', 'Source &amp; provenance']) assert.ok(!html.includes(text), text);

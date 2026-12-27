@@ -86,7 +86,7 @@ private fun discoverHierarchy(): RealHierarchy = withClient { client ->
 private fun ComposeTestRule.awaitData() {
     waitForIdle()
     val pending = listOf("Refreshing catalog…", "Saving preferences…", "Loading details…", "Loading titles…",
-        "Loading seasons…", "Loading episodes…", "Searching titles…")
+        "Loading seasons…", "Loading episodes…", "Searching titles…", "Searching people…")
         .map { hasText(it) }.fold(hasTestTag("data-loading")) { matcher, status -> matcher or status }
     waitUntil(15_000) { onAllNodes(pending).fetchSemanticsNodes().isEmpty() }
 }
@@ -170,7 +170,7 @@ private fun ComposeTestRule.assertSearchReturn(selection: RealSelection, activit
     activate(onNodeWithContentDescription("Search results"))
     onNodeWithTag("search-query").assertTextEquals(selection.item.title)
     activate(onNodeWithContentDescription("Clear query"))
-    onNodeWithText("Enter a title to search ${selection.library.title}.").assertExists()
+    onNodeWithText("Enter a title or name to search ${selection.library.title}.").assertExists()
     onNode(hasContentDescription(selection.item.title, substring = true) and hasAnyAncestor(hasTestTag("content")) and hasClickAction()).assertDoesNotExist()
     activate(onNodeWithContentDescription("Search settings"))
     val movie = onNode(hasContentDescription("Movies") and isToggleable())

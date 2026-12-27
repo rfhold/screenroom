@@ -69,9 +69,29 @@ pub fn safe_external_url(value: &str) -> bool {
             && url.password().is_none()
     })
 }
+pub fn provider_link(provider: &str, url: &str) -> Option<&'static str> {
+    let digits = |v: &str| {
+        (1..=20).contains(&v.len())
+            && v.bytes().all(|b| b.is_ascii_digit())
+            && v.bytes().any(|b| b != b'0')
+    };
+    if provider.eq_ignore_ascii_case("tmdb") {
+        let path = url.strip_prefix("https://www.themoviedb.org/")?;
+        let id = path
+            .strip_prefix("movie/")
+            .or_else(|| path.strip_prefix("tv/"))?;
+        return digits(id).then_some("TMDB");
+    }
+    if provider.eq_ignore_ascii_case("imdb") {
+        let path = url.strip_prefix("https://www.imdb.com/title/tt")?;
+        let id = path.strip_suffix('/').unwrap_or(path);
+        return digits(id).then_some("IMDb");
+    }
+    None
+}
 pub fn reference_status(value: &str) -> String {
     if value == "source_supplied" {
-        "Provided by Jellyfin".into()
+        String::new()
     } else {
         value.replace('_', " ")
     }
@@ -79,6 +99,27 @@ pub fn reference_status(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn links_match_the_provider_and_title_id() {
+        let imdb = "https://www.imdb.com/title/tt001/";
+        assert_eq!(provider_link("IMDB", imdb), Some("IMDb"));
+        for path in ["movie/41", "tv/14"] {
+            assert_eq!(
+                provider_link("tmdb", &format!("https://www.themoviedb.org/{path}")),
+                Some("TMDB")
+            );
+        }
+        assert_eq!(provider_link("tmdb", imdb), None);
+        for bad in [
+            "http://www.imdb.com/title/tt1",
+            "https://www.imdb.com.evil/title/tt1",
+            "https://www.imdb.com/title/tt0",
+            "https://www.imdb.com/title/tt1?foo",
+            "https://www.imdb.com/title/tt1/../../",
+        ] {
+            assert_eq!(provider_link("IMDb", bad), None);
+        }
+    }
     #[test]
     fn external_links_reject_credentials_and_non_web_schemes() {
         assert!(safe_external_url("https://example.com/title/123"));

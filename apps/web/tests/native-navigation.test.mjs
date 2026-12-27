@@ -29,6 +29,13 @@ const api = {
  get_home: async () => [...window.watching ? [{ id: 'continue-watching', title: 'Continue watching', items: catalog.slice(0, 14).map(x => ({ ...x, id: x.id + '-watching', progress: 40 })) }] : [], { title: 'Recent', items: catalog.slice(0, 3) }],
  list_library_items: async (_context, page) => ({ items: catalog.slice(page.token ? 12 : 0, page.token ? 24 : 12), next_page_token: page.token ? '' : 'next' }),
  list_children: async id => ({ items: catalog.filter(x => x.parent === id), next_page_token: '' }),
+ search_people: async (query, page) => query === 'Morgan'
+   ? { credits: [{ id: page.token ? 'second' : 'first', name: page.token ? 'Morgan Lee' : 'Morgan Jones' }], next_page_token: page.token ? '' : 'next' }
+   : { credits: [], next_page_token: '' },
+ list_person_titles: async (id, query, page, context) => {
+   window.calls.push(['person', id, query, context]);
+   return { items: catalog.slice(1, 2), next_page_token: '' };
+ },
  search: async request => { window.calls.push(['search', request]); return { items: catalog.slice(request.page.token ? 12 : 0, request.page.token ? 24 : 12), next_page_token: request.page.token ? '' : 'next', effective_methods: { text: true } }; },
  create_playback_session: async request => { window.calls.push(['create', request]); throw new Error('Owned fixture unavailable'); },
  cancel_all() {}, invalidate_reads() {}, free() {}
@@ -53,6 +60,25 @@ async function serve(t) {
   t.after(() => server.close());
   return `http://127.0.0.1:${server.httpServer.address().port}`;
 }
+
+test('last people page hands focus to the new portrait and filters by ID', { timeout: 45_000 }, async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  });
+  await page.goto(`${origin}/search?q=Morgan&mode=People&library=opaque-library&source_id=source`);
+  await page.getByRole('button', { name: 'Load more people' }).press('Enter');
+  await page.waitForFunction(() => document.activeElement?.textContent.includes('Morgan Lee'));
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Remove Morgan Lee filter' }).waitFor();
+  await page.locator('main .card').first().waitFor();
+  assert.deepEqual(await page.evaluate(() => window.calls.find(x => x[0] === 'person')),
+    ['person', 'second', '', { source_id: 'source', library_id: 'opaque-library' }]);
+});
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) test(`native Kit routes, history snapshots and ephemeral playback ${viewport.width}`, { timeout: 90_000 }, async t => {
   const origin = await serve(t);
@@ -187,9 +213,8 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 
   await page.goto(`${origin}/libraries/opaque-library`); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('library', 'main .card');
   for (const id of ['Show', 'Season', 'Movie-0']) {
     await page.goto(`${origin}/titles/${id}?library=opaque-library`); await walk(id, 'article.detail');
-    await page.locator('main summary').press('Enter'); await walk(`${id} with details open`, 'main details a');
-    await page.locator('main details a').focus(); await page.keyboard.press('Escape');
-    assert.equal(await page.locator('main summary').evaluate(e => e === document.activeElement && !e.parentElement.open), true);
+    assert.equal(await page.locator('main details').count(), 0);
+    assert.equal(await page.getByRole('link', { name: /View on IMDb/ }).count(), 1);
   }
   await page.goto(`${origin}/search`); await page.getByRole('searchbox').fill('movie'); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('search', 'main .card');
   await page.getByRole('button', { name: 'Search settings' }).press('Enter'); await walk('search settings', '#search-settings');

@@ -167,7 +167,7 @@ async fn load_snapshot(
     let mut next = String::new();
     if let Some(id) = target {
         let item = client.clone().get_item(id.clone(), scope.clone()).await?;
-        let credits = if detail {
+        let credits = {
             paginate(|page| {
                 let client = client.clone();
                 let id = id.clone();
@@ -178,8 +178,6 @@ async fn load_snapshot(
                 }
             })
             .await?
-        } else {
-            Vec::new()
         };
         let mut parent = item.parent_id.clone();
         data.items.push(catalog::map_item(item, credits));

@@ -1,6 +1,6 @@
 package org.screenroom.ui
 
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -29,7 +29,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class ScreenroomColors(
@@ -38,8 +37,8 @@ internal data class ScreenroomColors(
     val raised: Color = Color(0xFF111114),
     val line: Color = Color(0xFF1C1D20),
     val text: Color = Color(0xFFC4C7CD),
-    val bright: Color = Color(0xFFF1F3F7),
-    val secondary: Color = Color(0xFF959AA2),
+    val bright: Color = Color(0xFFFAF5EB),
+    val secondary: Color = Color(0xFFB9BBC5),
     val accent: Color = Color(0xFFB3C7E6),
     val cream: Color = Color(0xFFFAF5EB),
     val error: Color = Color(0xFFFF7A69),
@@ -61,18 +60,17 @@ internal fun SelectionDot(modifier: Modifier = Modifier) {
 
 @Composable
 internal fun Modifier.dotControl(
-    focused: Boolean, shape: Shape = RoundedCornerShape(14.dp),
+    focused: Boolean, shape: Shape = RoundedCornerShape(10.dp),
     outlined: Boolean = false, plated: Boolean = false, primary: Boolean = false,
 ): Modifier {
     val colors = LocalScreenroomColors.current
     val outline = when {
         focused && outlined -> colors.cream.copy(alpha = .85f)
-        primary -> colors.cream.copy(alpha = .35f)
-        plated -> colors.line
         else -> Color.Transparent
     }
-    val base = clip(shape).border(1.dp, outline, shape)
-    if (!focused) return if (plated) base.background(colors.surface) else base
+    val base = clip(shape).border(2.dp, outline, shape)
+    val plate = if (primary) Color(0xFF252427) else Color(0xFF141417)
+    if (!focused) return if (plated) base.background(plate) else base
     return base.drawWithCache {
         val pitch = 6.dp.toPx()
         val extent = minOf(size.width, 280.dp.toPx())
@@ -88,7 +86,7 @@ internal fun Modifier.dotControl(
         }
         val fade = Brush.horizontalGradient(listOf(colors.cream.copy(alpha = .46f), colors.cream.copy(alpha = 0f)), endX = extent)
         onDrawBehind {
-            drawRect(colors.raised)
+            drawRect(if (plated) plate else colors.raised.copy(alpha = .76f))
             drawPath(path, fade)
         }
     }
@@ -115,16 +113,61 @@ internal fun DotLevel(fraction: Float, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun DotActivity() {
-    val color = LocalScreenroomColors.current.accent
-    val sweeping = rememberInfiniteTransition(label = "Loading").animateFloat(
-        0f, 8f, infiniteRepeatable(tween(1400), RepeatMode.Reverse), label = "Lit dot"
-    )
-    Canvas(Modifier.size(63.dp, 6.dp)) {
-        val pitch = size.width / 9
-        repeat(9) { index ->
-            val alpha = (1f - abs(sweeping.value - index) * .2f).coerceAtLeast(.25f)
-            drawCircle(color.copy(alpha = alpha), 2.dp.toPx(), Offset((index + .5f) * pitch, size.height / 2))
+internal fun DotActivity() = DotField(Modifier.size(112.dp, 14.dp), animated = true)
+
+@Composable
+internal fun LoadingPosters() = DotField(Modifier.fillMaxWidth().height(174.dp), animated = true, posters = true)
+
+@Composable
+internal fun DotField(modifier: Modifier, animated: Boolean, posters: Boolean = false) {
+    val sweeping = if (animated && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        rememberInfiniteTransition(label = "Loading").animateFloat(
+            -.25f, 1.25f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "Glint"
+        )
+    } else null
+    val dim = Color(0xFF495567)
+    val colors = listOf(dim, Color(0xFFC8DCFF), dim)
+    androidx.compose.foundation.layout.Spacer(modifier.drawWithCache {
+        val pitch = 7.dp.toPx()
+        val cols = (size.width / pitch).toInt()
+        val rows = (size.height / pitch).toInt()
+        val dots = Path()
+        for (x in 0 until cols) {
+            if (posters && x % 19 >= 16) continue
+            for (y in 0 until rows) {
+                val center = Offset(size.width / 2 + (x + .5f - cols / 2f) * pitch,
+                    size.height / 2 + (y + .5f - rows / 2f) * pitch)
+                dots.addOval(Rect(center, pitch * .3f))
+            }
+        }
+        onDrawBehind {
+            if (!animated) drawPath(dots, dim.copy(alpha = .45f))
+            else {
+                val span = (size.width + .35f * size.height).coerceAtLeast(1f)
+                val center = span * (sweeping?.value ?: .5f)
+                val end = span * .21f
+                drawPath(dots, Brush.linearGradient(colors, Offset(center - end, -end * .35f),
+                    Offset(center + end, end * .35f)))
+            }
+        }
+    })
+}
+
+@Composable
+internal fun DotMeter(fraction: Float, volume: Boolean = false) {
+    val colors = LocalScreenroomColors.current
+    Canvas(Modifier.fillMaxWidth().height(14.dp)) {
+        val pitch = 7.dp.toPx()
+        val columns = (size.width / pitch).toInt()
+        val lit = litDots(columns, fraction)
+        repeat(columns) { column ->
+            val color = when {
+                column >= lit -> Color.White.copy(alpha = .33f)
+                volume -> colors.accent
+                else -> colors.cream
+            }
+            val x = size.width / 2 + (column + .5f - columns / 2f) * pitch
+            repeat(2) { drawCircle(color, pitch * .33f, Offset(x, (it + .5f) * pitch)) }
         }
     }
 }

@@ -514,6 +514,40 @@ impl Client {
         )
         .await
     }
+    pub async fn search_people(
+        self: Arc<Self>,
+        query: String,
+        page: Page,
+        scope: SourceLibraryScope,
+    ) -> Result<CreditPage, ClientError> {
+        self.read(
+            "people",
+            wire::SearchPeopleRequest {
+                query,
+                scope: Some(bridge(scope)?),
+                page: Some(bridge(page)?),
+            },
+        )
+        .await
+    }
+    pub async fn list_person_titles(
+        self: Arc<Self>,
+        person_id: String,
+        query: String,
+        page: Page,
+        scope: SourceLibraryScope,
+    ) -> Result<ItemPage, ClientError> {
+        self.read(
+            "person_titles",
+            wire::ListPersonTitlesRequest {
+                person_id,
+                query,
+                scope: Some(bridge(scope)?),
+                page: Some(bridge(page)?),
+            },
+        )
+        .await
+    }
     pub async fn search(
         self: Arc<Self>,
         request: SearchRequest,
@@ -715,7 +749,10 @@ impl Client {
             self.config.endpoint, self.config.user_id
         );
         // Item responses carry personal observations without a validity deadline or revision.
-        let retain = !matches!(op, "home" | "items" | "item" | "children" | "search");
+        let retain = !matches!(
+            op,
+            "home" | "items" | "item" | "children" | "search" | "person_titles"
+        );
         if retain
             && let Some(v) = self
                 .lock()?
@@ -976,6 +1013,18 @@ impl Client {
                 CatalogServiceClient,
                 list_credits,
                 wire::ListCreditsRequest
+            ),
+            "people" => rpc!(
+                catalog_service_client,
+                CatalogServiceClient,
+                search_people,
+                wire::SearchPeopleRequest
+            ),
+            "person_titles" => rpc!(
+                catalog_service_client,
+                CatalogServiceClient,
+                list_person_titles,
+                wire::ListPersonTitlesRequest
             ),
             "search" => rpc!(
                 search_service_client,

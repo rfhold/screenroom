@@ -1,4 +1,4 @@
-import type { Item, Library } from '../core/models';
+import type { Item, Library, PersonCredit } from '../core/models';
 import { records, getItem, libraries, capabilities, scope, loadSettings } from './client';
 import { defaultMethods, type Methods, type Types, type Source } from '../core/search';
 import { MetadataOperation } from './operation.mjs';
@@ -8,6 +8,8 @@ export type Location = {
   library: Library;
   path: Item[];
   query: string;
+  mode?: 'All' | 'Titles' | 'People';
+  person?: Pick<PersonCredit, 'id' | 'name'>;
   types?: Types;
   methods: Methods;
   source: Source;
@@ -17,7 +19,7 @@ export type Location = {
 };
 export function routeParameters(url: { pathname?: string; searchParams: Pick<URLSearchParams, 'get'> }): URLSearchParams {
   const p = new URLSearchParams();
-  for (const key of ['screen', 'library', 'series', 'season', 'title', 'source_id', 'source', 'q', 'types', 'methods']) {
+  for (const key of ['screen', 'library', 'series', 'season', 'title', 'source_id', 'source', 'q', 'types', 'methods', 'mode', 'person', 'name']) {
     const value = url.searchParams.get(key); if (value !== null) p.set(key, value);
   }
   const parts = (url.pathname ?? '/').split('/').filter(Boolean).map(part => { try { return decodeURIComponent(part); } catch { return '\0'; } });
@@ -69,7 +71,11 @@ export function readLocation(url: { pathname?: string; searchParams: Pick<URLSea
     (screen === 'play' && !title) ||
     (p.get('title') && !title && !path.some(item => item.id === p.get('title'))) ||
     (p.get('series') && !series) || (p.get('season') && !season));
-  return { screen, library, path, query: (p.get('q') ?? '').slice(0, capabilities?.maximum_query_length ?? 160), types, methods, source, sourceId: p.get('source_id') || '', title, notFound };
+  const mode = p.get('mode');
+  const id = screen === 'search' && p.get('person');
+  const person = id ? { id, name: p.get('name')?.trim().slice(0, 256) || 'Selected person' } : undefined;
+  return { screen, library, path, query: (p.get('q') ?? '').slice(0, capabilities?.maximum_query_length ?? 160), types, methods, source, sourceId: p.get('source_id') || '', title, notFound,
+    mode: mode === 'Titles' || mode === 'People' ? mode : 'All', person };
 }
 export async function resolveLocation(url: URL, operation = new MetadataOperation()): Promise<Location> {
   url = new URL(url);
@@ -104,6 +110,11 @@ export function href(location: Location, changes: Partial<Location> = {}): strin
     if (next.screen === 'browse' && next.path.length) pathname = `/titles/${encodeURIComponent(next.path.at(-1)!.id)}`;
   }
   if (next.screen === 'search') {
+    if (next.mode && next.mode !== 'All') p.set('mode', next.mode);
+    if (next.person) {
+      p.set('person', next.person.id);
+      p.set('name', next.person.name.slice(0, 256));
+    }
     p.set('source', next.source);
     if (next.query) p.set('q', next.query);
     if (next.types) p.set('types', Object.entries(next.types).filter(([, value]) => value).map(([key]) => key).join(','));
@@ -114,6 +125,9 @@ export function href(location: Location, changes: Partial<Location> = {}): strin
     if (next.library.id && next.library.id !== 'all') p.set('library', next.library.id);
   }
   return pathname + (p.size ? `?${p}` : '');
+}
+export function personHref(location: Location, person: PersonCredit) {
+  return href(location, { screen: 'search', title: undefined, query: '', person });
 }
 export function libraryHref(library: Library, sourceId = ''): string {
   return `/libraries${library.id === 'all' ? '' : `/${encodeURIComponent(library.id)}`}${sourceId ? `?source_id=${encodeURIComponent(sourceId)}` : ''}`;

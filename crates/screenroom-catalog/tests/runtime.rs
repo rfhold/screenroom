@@ -561,6 +561,96 @@ async fn persisted_catalog_contract() {
             .iter()
             .all(|credit| credit.artwork.is_none())
     );
+    {
+        use catalog_service_server::CatalogService;
+        let people = |query: &str| SearchPeopleRequest {
+            query: query.into(),
+            scope: unready_scope.clone(),
+            page: None,
+        };
+        let found = not_ready
+            .search_people(tonic::Request::new(people("THEtic per")))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(found.credits.len(), 1);
+        assert_eq!(found.credits[0].id, person.to_string());
+        assert!(found.credits[0].artwork.is_none());
+        assert!(
+            not_ready
+                .search_people(tonic::Request::new(people("%")))
+                .await
+                .unwrap()
+                .into_inner()
+                .credits
+                .is_empty()
+        );
+        assert_eq!(
+            not_ready
+                .search_people(tonic::Request::new(people(" ")))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+        let titles = ListPersonTitlesRequest {
+            person_id: person.to_string(),
+            scope: unready_scope.clone(),
+            query: String::new(),
+            page: Some(Page {
+                size: 2,
+                token: String::new(),
+            }),
+        };
+        let first = not_ready
+            .list_person_titles(tonic::Request::new(titles.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(first.items.len(), 2);
+        assert_ne!(first.items[0].id, first.items[1].id);
+        assert!(!first.next_page_token.is_empty());
+        let mut next = titles.clone();
+        next.page.as_mut().unwrap().token = first.next_page_token;
+        let second = not_ready
+            .list_person_titles(tonic::Request::new(next.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(second.items.len(), 2);
+        assert!(
+            second
+                .items
+                .iter()
+                .all(|b| first.items.iter().all(|a| a.id != b.id))
+        );
+        next.query = "Synthetic 204".into();
+        assert_eq!(
+            not_ready
+                .list_person_titles(tonic::Request::new(next.clone()))
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+        next.page = None;
+        let filtered = not_ready
+            .list_person_titles(tonic::Request::new(next.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(filtered.items.len(), 1);
+        next.scope.as_mut().unwrap().library_id = "missing".into();
+        assert!(
+            not_ready
+                .list_person_titles(tonic::Request::new(next))
+                .await
+                .unwrap()
+                .into_inner()
+                .items
+                .is_empty()
+        );
+    }
     let info = catalog_service_server::CatalogService::get_catalog_info(
         &not_ready,
         tonic::Request::new(GetCatalogInfoRequest {}),

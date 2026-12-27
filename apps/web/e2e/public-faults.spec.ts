@@ -139,15 +139,94 @@ test('source scope survives hierarchy, episode and credit pagination, detail ret
   });
   await page.goto(s.origin+scoped('browse'));await page.locator('[aria-label="Catalog"] a').filter({hasText:'series'}).click();
   await page.locator('[aria-label="Catalog"] a').filter({hasText:'season'}).click();await expect(page).toHaveURL(/\/titles\/season\?/);
+  await page.getByRole('button', { name: 'Load more', exact: true }).scrollIntoViewIfNeeded();
   await expect(page.locator('[aria-label="Catalog"] a')).toHaveCount(2);
   expect(calls.filter(c=>c.method==='ListChildren'&&value(c,1)==='season').map(c=>token(c,2))).toEqual(['','children-next']);
   await page.locator('[aria-label="Catalog"] a').filter({hasText:'episode-2'}).click();
   await expect(page.getByRole('heading',{name:'episode-2',exact:true})).toBeVisible();await expect(page.getByText('Person two',{exact:true})).toBeVisible();
-  expect(calls.filter(c=>c.method==='ListCredits').map(c=>token(c,2))).toEqual(['','credits-next']);
-  expect(calls.filter(c=>c.method==='ListCredits').map(c=>value(c,1))).toEqual(['episode-2','episode-2']);
+  const credits = calls.filter(c => c.method === 'ListCredits');
+  expect(credits.map(c=>token(c,2))).toEqual(['','credits-next','','credits-next','','credits-next']);
+  expect(credits.map(c=>value(c,1))).toEqual(['series','series','season','season','episode-2','episode-2']);
   await page.goBack();await expect(page.locator('[aria-label="Catalog"]')).toBeVisible();await expect(page).toHaveURL(/\/titles\/season\?/);
   await page.goForward();await expect(page.getByRole('heading',{name:'episode-2',exact:true})).toBeVisible();assertScopes(calls);
  }finally{await s.close();}
+});
+test('person search, detail links and title narrowing keep identity, scope and history', async ({ page }) => {
+  const server = await maintenanceServer();
+  const person = '30000000-0000-4000-8000-000000000001';
+  const credit = text(1, msg(text(1, person), text(2, 'Protocol person'), text(3, 'Director'), text(4, 'Crew')));
+  try {
+    const calls = await consumerWire(page, server.origin, c => {
+      if (c.method === 'Search') return searchResponse('ordinary-title');
+      if (c.method === 'GetItem') return text(1, item(value(c, 1)));
+      if (c.method === 'ListCredits') return credit;
+      if (c.method === 'SearchPeople') return token(c, 2)
+        ? text(1, msg(text(1, 'person-2'), text(2, 'Second person')))
+        : msg(credit, text(2, 'people-next'));
+      if (c.method === 'ListPersonTitles') {
+        if (value(c, 2)) return text(1, item('narrowed-title'));
+        return token(c, 3) ? text(1, item('other-title')) : msg(text(1, item('credited-title')), text(2, 'film-next'));
+      }
+    });
+    await page.goto(server.origin + scoped('search', '&q=Protocol&types=Movie'));
+    const people = page.locator('[data-view="People"] a');
+    await expect(people).toHaveCount(2);
+    await expect(page.locator('[aria-label="Search results"]')).toContainText('ordinary-title');
+    await page.getByRole('button', { name: 'People', exact: true }).click();
+    await expect(people).toHaveCount(2);
+    await expect(page.locator('[aria-label="Search results"]')).toHaveCount(0);
+    await people.first().click();
+    const chip = page.getByRole('button', { name: 'Remove Protocol person filter' });
+    await expect(chip).toBeVisible();
+    const results = page.locator('[aria-label="Search results"] a');
+    await expect(results).toHaveCount(2);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expect(chip).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.getByRole('searchbox').fill('narrow');
+    await expect(results).toHaveCount(1);
+    await expect(results).toContainText('narrowed-title');
+    await results.first().click();
+    await page.locator('[data-view="Crew"] a').click();
+    await expect(chip).toBeVisible();
+    await page.getByRole('button', { name: 'Load more' }).scrollIntoViewIfNeeded();
+    await expect(results).toHaveCount(2);
+    await page.goBack();
+    await expect(page.locator('[data-view="Crew"] a')).toBeFocused();
+    await page.goBack();
+    await expect(page.getByRole('searchbox')).toHaveValue('narrow');
+    await expect(results).toHaveCount(1);
+    await chip.click();
+    await expect(chip).toHaveCount(0);
+    await page.getByRole('button', { name: 'Titles', exact: true }).click();
+    await page.getByRole('searchbox').fill('only-title');
+    await expect(results).toContainText('ordinary-title');
+    expect(calls.filter(c => c.method === 'SearchPeople').map(c => value(c, 1))).not.toContain('only-title');
+    expect(calls.filter(c => c.method === 'ListPersonTitles').map(c => value(c, 2))).toContain('narrow');
+    for (const c of calls.filter(c => ['ListPersonTitles', 'SearchPeople'].includes(c.method))) {
+      if (c.method === 'ListPersonTitles') expect(value(c, 1)).toBe(person);
+      const context = nested(c, c.method === 'ListPersonTitles' ? 4 : 3);
+      expect(context.get(1)?.toString()).toBe(source);
+      expect(context.get(2)?.toString()).toBe(library);
+    }
+  } finally { await server.close(); }
+});
+test('people failures keep title results and allow an explicit retry', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    let fail = true;
+    await consumerWire(page, server.origin, c => {
+      if (c.method === 'Search') return searchResponse('retained-title');
+      if (c.method === 'SearchPeople') return fail ? false : text(1, msg(text(1, 'person'), text(2, 'Recovered person')));
+    });
+    await page.goto(server.origin + scoped('search', '&q=person&types=Movie'));
+    await expect(page.getByRole('alert')).toHaveText('Could not search people.');
+    await expect(page.locator('[aria-label="Search results"]')).toContainText('retained-title');
+    fail = false;
+    await page.getByRole('button', { name: 'Retry search' }).click();
+    await expect(page.locator('[data-view="People"] a')).toContainText('Recovered person');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally { await server.close(); }
 });
 test('foreign episode ancestry is not adopted as the requested season detail',async({page})=>{const s=await maintenanceServer();try{const calls=await consumerWire(page,s.origin,c=>{if(c.method==='GetItem'){const id=value(c,1);return text(1,item(id,id==='series'?'series':id==='season'||id==='foreign-season'?'season':'episode',id==='season'?'series':id==='foreign-episode'?'foreign-season':id==='foreign-season'?'other-series':''));}});await page.goto(s.origin+scoped('browse','&series=series&season=season&title=foreign-episode'));await expect(page.getByRole('heading',{name:'Not found',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'foreign-episode',exact:true})).toHaveCount(0);expect(calls.filter(c=>c.method==='ListCredits')).toHaveLength(0);expect(calls.filter(c=>c.method==='GetItem').map(c=>value(c,1))).toContain('foreign-season');assertScopes(calls);}finally{await s.close();}});
 for(const semantic of [true,false])test(`search capability filtering and explicit ${semantic?'semantic degradation':'unsupported semantic removal'}`,async({page})=>{const s=await maintenanceServer();try{const calls=await consumerWire(page,s.origin,c=>c.method==='Search'?searchResponse('result',semantic?'embedding_coverage_incomplete':''):undefined,semantic);await page.goto(s.origin+scoped('search','&q=method-test&methods=text,semantic'));await expect(page.locator('[aria-label="Search results"]')).toContainText('result');const searches=calls.filter(c=>c.method==='Search');expect(searches.length).toBeGreaterThan(0);expect(nested(searches.at(-1)!,4).has(2)).toBe(true);expect(nested(searches.at(-1)!,4).has(4)).toBe(semantic);const notice=page.getByRole('status').filter({hasText:'Search by meaning is unavailable'});if(semantic){await expect(notice).toHaveText('Search by meaning is unavailable for some or all results.');await expect(page.getByText('embedding_coverage_incomplete')).toHaveCount(0);}else{await expect(notice).toHaveCount(0);await page.getByRole('button',{name:'Search settings',exact:true}).click();await expect(page.getByRole('checkbox',{name:'Semantic',exact:true})).toHaveCount(0);}assertScopes(calls);}finally{await s.close();}});

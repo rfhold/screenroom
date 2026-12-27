@@ -158,7 +158,11 @@ impl Worker {
         match claim.kind.as_str() {
             "embedding" => self.full_embedding(claim, source).await,
             "artwork" if claim.input.get("fetch").is_some() => {
-                self.fetch_artwork(claim, run, source).await
+                match self.fetch_artwork(claim, run, source).await {
+                    // Another lane can enter a source cooldown after this claim.
+                    Err(Error::Invalid("source cooldown")) => Err(Error::Unavailable),
+                    result => result,
+                }
             }
             // Jobs queued by an earlier release.
             "artwork" => self.full_artwork(claim, run, source).await,
@@ -652,15 +656,7 @@ impl Worker {
                     if item.id != adapter.public_id(&item.external_id) {
                         return Err(Error::Invalid("public_identity"));
                     }
-                    let mut write = live::map_item(&adapter, &item, &root.external_id)?;
-                    write.metadata["provider_artwork_inputs"] = json!(
-                        item.artwork
-                            .iter()
-                            .filter(|a| live::valid_artwork(a))
-                            .map(|a| json!({"item_id":a.item_id,"kind":a.kind,"tag":a.tag}))
-                            .collect::<Vec<_>>()
-                    );
-                    write.content_hash = input_hash(&write.metadata.to_string()).to_vec();
+                    let write = live::map_item(&adapter, &item, &root.external_id)?;
                     let embeddings = screenroom_backend::indexing::configuration(run)?
                         .ok_or(Error::Invalid("canonical run required"))?
                         .components
@@ -1153,28 +1149,37 @@ impl Worker {
             .await
     }
 
-    /// Downloads one image once, stores it, and publishes it.
-    async fn fetch_artwork(&self, claim: &Claim, run: &Run, source: &str) -> Result<()> {
+    pub(crate) async fn image_request<T>(
+        &self,
+        claim: &Claim,
+        operation: OperationClass,
+        request: impl std::future::Future<Output = jellyfin::Result<T>>,
+    ) -> Result<Option<T>> {
         use screenroom_backend::queue::FailureClass::{Permanent, Transient};
-        let art = live::parse_artwork(&claim.input)?;
-        if claim.input["source_key"].as_str() != Some(source)
-            || claim.input["source_artwork_id"].as_str() != Some(live::artwork_key(&art).as_str())
-        {
-            return Err(Error::Invalid("artwork identity"));
-        }
-        let fetched = match self.shared_provider(claim, source).await? {
-            Ok(adapter) => adapter.artwork_bytes(&art).await,
-            Err(error) => Err(error),
+        let receipt = self.ingest.reserve_work_request(claim, operation).await?;
+        let mut outcome = RequestOutcomeWrite {
+            receipt_id: receipt.id,
+            outcome: RequestOutcome::Success,
+            error_class: None,
         };
-        let bytes = match fetched {
-            Ok(bytes) => bytes,
+        match request.await {
+            Ok(value) => {
+                self.ingest.record_work_outcome(claim, &outcome).await?;
+                Ok(Some(value))
+            }
             Err(jellyfin::Error::RateLimited {
                 retry_after_seconds,
             }) => {
                 let delay = retry_after_seconds.unwrap_or(60).clamp(1, 86400);
-                return self.ingest.defer_source(claim, delay as i32).await;
+                outcome.outcome = RequestOutcome::Retryable;
+                outcome.error_class = Some(RequestErrorClass::Throttled);
+                self.ingest
+                    .defer_work(claim, &outcome, delay as i32)
+                    .await?;
+                Ok(None)
             }
             Err(error) => {
+                outcome.error_class = Some(provider_failure(&error).0);
                 let (class, code) = match error {
                     jellyfin::Error::NotFound => (Permanent, "image_missing"),
                     jellyfin::Error::TooLarge => (Permanent, "image_too_large"),
@@ -1185,22 +1190,44 @@ impl Worker {
                     | jellyfin::Error::Http(500..=599) => (Transient, "jellyfin_unavailable"),
                     _ => (Permanent, "image_invalid"),
                 };
-                return self.ingest.fail_artwork(claim, class, code).await;
+                outcome.outcome = if class == Transient {
+                    RequestOutcome::Retryable
+                } else {
+                    RequestOutcome::Permanent
+                };
+                self.ingest.record_work_outcome(claim, &outcome).await?;
+                self.ingest.fail_artwork(claim, class, code).await?;
+                Ok(None)
             }
+        }
+    }
+
+    /// Downloads one image once, stores it, and publishes it.
+    async fn fetch_artwork(&self, claim: &Claim, run: &Run, source: &str) -> Result<()> {
+        use screenroom_backend::queue::FailureClass::Transient;
+        let art = live::parse_artwork(&claim.input)?;
+        if claim.input["source_key"].as_str() != Some(source)
+            || claim.input["source_artwork_id"].as_str() != Some(live::artwork_key(&art).as_str())
+        {
+            return Err(Error::Invalid("artwork identity"));
+        }
+        let Some(adapter) = self.shared_provider(claim, source).await? else {
+            return Ok(());
         };
-        let decoded = tokio::task::spawn_blocking(move || ValidatedImage::raster(bytes))
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        let Ok(image) = decoded else {
-            return self
-                .ingest
-                .fail_artwork(claim, Permanent, "image_invalid")
-                .await;
+        let Some(image) = self
+            .image_request(claim, OperationClass::Artwork, async {
+                let bytes = adapter.artwork_bytes(&art).await?;
+                tokio::task::spawn_blocking(move || ValidatedImage::raster(bytes))
+                    .await
+                    .map_err(|_| jellyfin::Error::Transport)?
+                    .map_err(|_| jellyfin::Error::InvalidResponse)
+            })
+            .await?
+        else {
+            return Ok(());
         };
         let stored = self
-            .transport(claim)
-            .storage(&self.storage)
-            .upload_verified(run.source_id, &image)
+            .full_verified_upload(claim, run.source_id, &image, &mut vec![])
             .await;
         let object = match stored {
             Ok(object) => object,
@@ -1278,10 +1305,29 @@ impl Worker {
         }
         let mut receipts = vec![];
         for _ in 0..3 {
-            let receipt = self
+            let receipt = match self
                 .ingest
                 .reserve_work_request(claim, OperationClass::Artwork)
-                .await?;
+                .await
+            {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    // Storage never started. Keep the charges, without ambiguous I/O.
+                    for receipt_id in receipts {
+                        self.ingest
+                            .record_work_outcome(
+                                claim,
+                                &RequestOutcomeWrite {
+                                    receipt_id,
+                                    outcome: RequestOutcome::Skipped,
+                                    error_class: None,
+                                },
+                            )
+                            .await?;
+                    }
+                    return Err(error);
+                }
+            };
             receipts.push(receipt.id);
         }
         let result = self
@@ -1309,14 +1355,15 @@ impl Worker {
 }
 
 fn collection_write(item: &Collection, library: &str) -> ItemWrite {
-    let metadata = json!({"id":item.id,"kind":"collection","title":item.title,"overview":item.overview,"year":item.year,"provider_ids":item.provider_ids,"metadata_rights":null,"title_rights":null,"rating":null,"credits":[],"provider_artwork_inputs":item.artwork.iter().filter(|a|live::valid_artwork(a)).map(|a|json!({"item_id":a.item_id,"kind":a.kind,"tag":a.tag})).collect::<Vec<_>>()});
+    let credits = live::credits(&item.people);
+    let metadata = json!({"id":item.id,"kind":"collection","title":item.title,"overview":item.overview,"year":item.year,"provider_ids":item.provider_ids,"metadata_rights":null,"title_rights":null,"rating":null,"provider_artwork_inputs":item.artwork.iter().filter(|a|live::valid_artwork(a)).map(|a|json!({"item_id":a.item_id,"kind":a.kind,"tag":a.tag})).collect::<Vec<_>>()});
     ItemWrite {
         public_id: item.id.clone(),
         kind: "collection".into(),
         parent_public_id: None,
         external_id: item.external_id.clone(),
         source_revision: None,
-        content_hash: input_hash(&metadata.to_string()).to_vec(),
+        content_hash: live::metadata_hash(&metadata, &credits),
         metadata,
         provenance: json!({"provider":"jellyfin","license":null}),
         library_external_ids: vec![library.into()],
@@ -1330,7 +1377,7 @@ fn collection_write(item: &Collection, library: &str) -> ItemWrite {
                 evidence: json!({"provider":"jellyfin"}),
             })
             .collect(),
-        credits: vec![],
+        credits,
         document_title: String::new(),
         document: String::new(),
         document_version: screenroom_backend::embedding::DOCUMENT_VERSION,

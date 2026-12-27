@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.toSize
 
 internal enum class Symbol(val path: String) {
     HOME("M3 10L12 3L21 10V20H15V14H9V20H3Z"),
-    SEARCH("M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21"),
+    SEARCH(""),
     LIBRARIES("M3 4H7V20H3ZM10 4V20M14 5L18 4L22 19L18 20Z"),
     PROFILE("M16 8A4 4 0 1 1 8 8A4 4 0 1 1 16 8M4 21C4 13 20 13 20 21"),
     SETTINGS("M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12"),
@@ -37,39 +37,31 @@ internal enum class Symbol(val path: String) {
     REFRESH("M20 10A8 8 0 1 0 19 16M20 4V10H14"),
     FILTER("M3 8H7M11 8H21M3 16H13M17 16H21M7 6H11V10H7ZM13 14H17V18H13Z"),
     CLOSE("M6 6L18 18M18 6L6 18"),
-    BACK("M20 12H4M11 5L4 12L11 19"),
+    BACK(""),
     RIGHT("M9 6L15 12L9 18"),
     DOWN("M6 9L12 15L18 9"),
     UP("M6 15L12 9L18 15"),
-    PLAY("M6 4L20 12L6 20Z"),
+    PLAY(""),
 }
 
 @Composable
 internal fun Glyph(symbol: Symbol, color: Color, modifier: Modifier = Modifier) {
+    when (symbol) {
+        Symbol.PLAY -> return Slate(modifier)
+        Symbol.BACK -> return DotIcon(PlayerSymbol.BACK, modifier.size(24.dp), color)
+        Symbol.SEARCH -> return DotIcon(PlayerSymbol.SEARCH, modifier.size(24.dp), color)
+        else -> Unit
+    }
     val path = remember(symbol) { PathParser().parsePathString(symbol.path).toPath() }
     Canvas(modifier.size(24.dp)) {
         withTransform({ scale(size.width / 24, size.height / 24, Offset.Zero) }) {
-            if (symbol == Symbol.PLAY) drawPath(path, color)
             drawPath(path, color, style = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
 
 @Composable
-internal fun Slate(modifier: Modifier = Modifier) {
-    Canvas(modifier.size(40.dp)) {
-        withTransform({ scale(size.width / 128, size.height / 128, Offset.Zero) }) {
-            repeat(5) { column ->
-                repeat(5 - column) { row ->
-                    drawCircle(
-                        if (column == 4) Color(0xFFFF7A69) else Color(0xFFFAF5EB),
-                        7.7f, Offset(32f + column * 18, 28f + column * 9 + row * 18)
-                    )
-                }
-            }
-        }
-    }
-}
+internal fun Slate(modifier: Modifier = Modifier) = DotIcon(PlayerSymbol.PLAY, modifier.size(40.dp))
 
 internal fun Modifier.focusRing(show: Boolean): Modifier = if (!show) this else drawBehind {
     val gap = 3.5.dp.toPx()

@@ -5,7 +5,7 @@ import { isRpcPath, rpcPath, rpcRoute, rpcRoutes } from '../apps/web/e2e/rpc-pat
 test('RPC paths classify each service and method in its domain namespace', () => {
   const services = {
     BrowseService: ['GetHome', 'ListLibraries', 'ListLibraryItems'],
-    CatalogService: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'ListArtwork'],
+    CatalogService: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'SearchPeople', 'ListPersonTitles', 'ListArtwork'],
     SearchService: ['Search', 'GetSearchCapabilities'],
     UserService: ['GetCurrentUser'],
   };

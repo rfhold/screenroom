@@ -110,7 +110,10 @@ final class HomeE2ETests: XCTestCase {
         #if os(tvOS)
         if app.buttons["sidebar.toggle"].label == "Collapse sidebar" { activate(app.buttons["sidebar.toggle"]) }
         #endif
-        assertStatus(app, "Enter a title to search \(libraryTitle).")
+        assertStatus(app, "Enter a title or name to search \(libraryTitle).")
+        XCTAssertTrue(app.buttons["search.mode.People"].exists)
+        XCTAssertTrue(app.buttons["search.mode.Titles"].exists)
+        XCTAssertTrue(app.buttons["search.mode.All"].exists)
         activate(app.buttons["search.options"])
         activate(app.buttons["Title only"])
         XCTAssertEqual(app.buttons["search.method.Semantic"].value as? String, "Not selected")
@@ -140,7 +143,7 @@ final class HomeE2ETests: XCTestCase {
         #endif
         XCTAssertEqual(app.textFields["search.query"].value as? String, title)
         activate(app.buttons["search.clear"])
-        assertStatus(app, "Enter a title to search \(libraryTitle).")
+        assertStatus(app, "Enter a title or name to search \(libraryTitle).")
         XCTAssertFalse(app.buttons[cardID].exists)
     }
 
@@ -150,13 +153,13 @@ final class HomeE2ETests: XCTestCase {
         app.launch()
         assertHeading(app, "Home")
         activate(app.buttons["menu.Search titles"])
-        assertStatus(app, "Enter a title to search All libraries.")
+        assertStatus(app, "Enter a title or name to search All libraries.")
         activate(app.buttons["search.options"])
         activate(app.buttons["Title only"])
         XCTAssertFalse(app.buttons["search.method.Semantic"].isEnabled)
         activate(app.buttons["menu.Home"])
         activate(app.buttons["menu.Search titles"])
-        assertStatus(app, "Enter a title to search All libraries.")
+        assertStatus(app, "Enter a title or name to search All libraries.")
         XCTAssertFalse(app.buttons["search.clear"].exists)
         if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
         let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.library.'"))
@@ -278,7 +281,8 @@ final class HomeE2ETests: XCTestCase {
             let field = app.textFields["search.query"]
             let value = field.value as? String ?? ""
             let query = (value == field.placeholderValue ? "" : value).trimmingCharacters(in: .whitespacesAndNewlines)
-            let pattern = query.isEmpty ? "Enter a title to search .+" : "(Results in .+|No matches in .+)"
+            let pattern = query.isEmpty && !app.buttons["search.person"].exists
+                ? "Enter a (title or name|title|name) to search .+" : "(Results in .+|No matches in .+)"
             let settled = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == true AND (label MATCHES %@ OR value MATCHES %@)", pattern, pattern),
                 object: app.staticTexts["search.status"]

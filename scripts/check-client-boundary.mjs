@@ -17,6 +17,11 @@ const fixtureIds = /["'`](?:big-buck-bunny|sintel|tears-of-steel|sprite-fright|h
 const systemIcon = /^(?:home|search|menu|back|forward|close|chevron-left|chevron-right|arrow-left|arrow-right|refresh|settings|info|error|warning|loading|placeholder)(?:-symbolic)?\.svg$/;
 
 function allowedMedia(file) {
+  // Static link icons only. Catalog media still comes through the core.
+  if (/^apps\/web\/static\/(?:imdb|tmdb)\.svg$/.test(file)) return true;
+  if (/^apps\/linux\/src\/(?:imdb|tmdb)\.png$/.test(file)) return true;
+  if (/^apps\/android\/ui\/src\/main\/res\/drawable-nodpi\/(?:imdb|tmdb)\.png$/.test(file)) return true;
+  if (/^apps\/apple\/Sources\/ProviderIcons\.xcassets\/(imdb|tmdb)\.imageset\/\1\.png$/.test(file)) return true;
   if (/^apps\/apple\/Resources\/(?:iOS|macOS)\/Assets\.xcassets\/AppIcon\.appiconset\//.test(file)) return true;
   if (file.startsWith('apps/apple/Resources/tvOS/Assets.xcassets/App Icon & Top Shelf Image.brandassets/')) return true;
   if (/^apps\/android\/[^/]+\/src\/[^/]+\/res\/(?:drawable|mipmap)(?:-[^/]+)?\/(?:ic_launcher(?:_round|_foreground|_monochrome)?|tv_banner)\.(?:png|xml)$/.test(file)) return true;
@@ -70,6 +75,8 @@ export function inspectSource(file, contents) {
   ];
   for (const [rule, regex, reason, resourceLoader] of rules) {
     for (const match of text.matchAll(regex)) {
+      if (match[0] === 'R.drawable.tmdb' && file === 'apps/android/ui/src/main/kotlin/org/screenroom/ui/ProviderLinks.kt'
+          && !/\w/.test(text[match.index + match[0].length] ?? '')) continue;
       if (!resourceLoader || !allowedResourceReference(file, match[1])) add(rule, reason, match.index);
     }
   }

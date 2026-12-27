@@ -213,7 +213,7 @@ impl search_service_server::SearchService for Catalog {
     }
 }
 
-fn compact_binding(
+pub(crate) fn compact_binding(
     query: &str,
     scope: &screenroom_backend::catalog::Scope,
     methods: &[String],

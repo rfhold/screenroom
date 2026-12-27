@@ -616,6 +616,9 @@ impl IngestRepository {
         .await?;
         if c.kind == "ingest" {
             fail_exhausted_run(&mut tx, run.id).await?;
+        } else {
+            note_ended(&mut tx, run.id).await?;
+            crate::indexing::settle(&mut tx, run.id).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -1092,6 +1095,7 @@ impl IngestRepository {
         {
             if writes.sweep_artwork {
                 queued_artwork = crate::sync::enqueue_missing(&mut tx, &run, None).await?;
+                queued_artwork += enqueue_portraits(&mut tx, &run).await?;
             } else {
                 let mut observed: Vec<&str> =
                     page.items.iter().map(|i| i.external_id.as_str()).collect();
@@ -1253,8 +1257,104 @@ pub(crate) async fn coverage_in(
     );
     let mut coverage: RunCoverage = sqlx::query_as(&format!("SELECT (SELECT count(*) FROM ingest.primary_receipts WHERE run_id=$1) AS primary_unique, count(*) FILTER(WHERE kind<>'ingest' AND state='ready' AND available_at<=clock_timestamp()) AS followup_ready, count(*) FILTER(WHERE kind<>'ingest' AND state='ready' AND available_at>clock_timestamp()) AS followup_delayed, count(*) FILTER(WHERE kind<>'ingest' AND state='leased') AS followup_leased, count(*) FILTER(WHERE kind<>'ingest' AND state='failed') AS followup_failed, (SELECT count(*) FROM ingest.request_receipts WHERE run_id=$1 AND outcome='unknown' AND is_request) AS unknown_attempts, (SELECT count(*) FROM ingest.request_receipts WHERE run_id=$1 AND outcome='retryable') AS retryable_attempts, (SELECT count(*) FROM ingest.request_receipts WHERE run_id=$1 AND outcome='permanent') AS permanent_attempts, (SELECT count(*) FROM ingest.artwork_omissions WHERE run_id=$1) AS omissions, (SELECT count(*) FROM ingest.request_receipts WHERE run_id=$1 AND outcome='unresolved') AS unresolved_operations, ({pending_art}) AS pending_artwork_publications FROM queue.jobs WHERE scope_id=$1"))
         .bind(run_id).fetch_one(&mut **tx).await?;
-    coverage.unresolved_attempts=sqlx::query_scalar("SELECT count(*) FROM ingest.request_receipts rr WHERE rr.run_id=$1 AND ((rr.outcome='unknown' AND rr.is_request) OR rr.outcome='permanent') AND NOT EXISTS(SELECT FROM ingest.request_resolutions resolution WHERE resolution.receipt_id=rr.id)").bind(run_id).fetch_one(&mut **tx).await?;
+    // Every sync retries missing images independently of the title watermark.
+    coverage.unresolved_attempts = sqlx::query_scalar(
+        "SELECT count(*) FROM ingest.request_receipts rr WHERE rr.run_id=$1
+         AND ((rr.outcome='unknown' AND rr.is_request) OR
+              (rr.outcome='permanent' AND NOT EXISTS (
+                SELECT FROM queue.jobs j WHERE j.id=rr.job_id AND j.scope_id=rr.run_id
+                AND j.kind='artwork' AND j.input ? 'fetch' AND j.state='failed')))
+         AND NOT EXISTS(SELECT FROM ingest.request_resolutions resolution WHERE resolution.receipt_id=rr.id)",
+    ).bind(run_id).fetch_one(&mut **tx).await?;
     Ok(coverage)
+}
+
+async fn enqueue_portraits(tx: &mut Transaction<'_, Postgres>, run: &Run) -> Result<u64> {
+    use crate::queue::{self, BatchJob, RetryPolicy};
+    let libraries = selected_library_ids(&run.selection_snapshot)?;
+    let sql = format!(
+        r#"DECLARE missing_portraits NO SCROLL CURSOR FOR WITH portraits AS (
+          SELECT p.id, p.external_id, p.metadata->>'portrait_tag' AS tag,
+            'live:'||encode(sha256(convert_to(p.external_id||':Portrait','UTF8')),'hex') AS key
+          FROM catalog.people p
+          JOIN (
+            SELECT DISTINCT c.person_id FROM catalog.credits c
+            JOIN catalog.source_items si ON si.id=c.source_item_id
+            JOIN catalog.library_items li ON li.source_item_id=si.id
+            JOIN catalog.libraries l ON l.id=li.library_id
+            WHERE c.source_id=$1 AND si.state='enabled' AND li.state='enabled'
+            AND l.state='enabled' AND l.public_id=ANY($3)
+            AND (EXISTS(SELECT FROM ingest.indexing_runs ir WHERE ir.run_id=$2 AND ir.mode='incremental' AND ir.fallback_reason IS NULL)
+              OR EXISTS(SELECT FROM ingest.item_observations o WHERE o.run_id=$2 AND o.source_id=si.source_id AND o.external_id=si.external_id))
+          ) credited ON credited.person_id=p.id
+          WHERE p.source_id=$1 AND p.metadata ? 'portrait_tag'
+        )
+        SELECT p.key,p.external_id,p.tag FROM portraits p
+        WHERE p.tag IS NOT NULL AND NOT EXISTS (
+          SELECT FROM media.person_artwork pa JOIN media.artwork a ON a.id=pa.artwork_id
+          JOIN media.artwork_generations g ON g.artwork_id=a.id AND g.revision=a.revision
+          WHERE pa.person_id=p.id AND a.source_id=$1 AND a.source_artwork_id=p.key
+          AND a.state='enabled' AND g.state='published' AND g.rights->'provider_input'->>'tag'=p.tag
+          AND {})
+        AND ('image:'||p.key||':'||p.tag) NOT IN (
+          SELECT dedupe_key FROM queue.jobs WHERE scope_id=$2 AND kind='artwork'
+          AND dedupe_key IS NOT NULL AND input->'provider_input'->>'kind'='Portrait')"#,
+        crate::media::FULL_GENERATION_READY
+    );
+    sqlx::query(&sql)
+        .bind(run.source_id)
+        .bind(run.id)
+        .bind(libraries)
+        .execute(&mut **tx)
+        .await?;
+    let source_key: String =
+        sqlx::query_scalar("SELECT source_key FROM catalog.sources WHERE id=$1")
+            .bind(run.source_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let (requirements, _) = requirements(tx, run.id).await?;
+    let retry = crate::indexing::configuration(run)?
+        .map(|c| c.limits.retry)
+        .filter(|retry| *retry != RetryPolicy::default())
+        .unwrap_or(crate::indexing::PATIENT_RETRY);
+    let mut queued = 0;
+    loop {
+        let chunk: Vec<(String, String, String)> =
+            sqlx::query_as("FETCH FORWARD 2000 FROM missing_portraits")
+                .fetch_all(&mut **tx)
+                .await?;
+        if chunk.is_empty() {
+            break;
+        }
+        let jobs: Vec<_> = chunk
+            .iter()
+            .map(|(key, id, tag)| BatchJob {
+                dedupe_key: format!("image:{key}:{tag}"),
+                input: json!({"fetch":1,"source_key":source_key,"source_artwork_id":key,
+                "provider_input":{"kind":"Portrait","item_id":id,"tag":tag}}),
+                priority: -5,
+            })
+            .collect();
+        queued += queue::enqueue_batch(
+            tx,
+            "indexing",
+            run.id,
+            "artwork",
+            &requirements,
+            retry,
+            &jobs,
+        )
+        .await?;
+    }
+    sqlx::query("CLOSE missing_portraits")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE ingest.indexing_runs SET artwork_queued=artwork_queued+$2 WHERE run_id=$1")
+        .bind(run.id)
+        .bind(queued as i64)
+        .execute(&mut **tx)
+        .await?;
+    Ok(queued)
 }
 
 pub fn selected_library_ids(selection: &Value) -> Result<Vec<String>> {

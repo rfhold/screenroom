@@ -28,6 +28,189 @@ fn images(http: &Http) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+#[ignore = "requires task-owned SCREENROOM_W_TEST_DATABASE_URL"]
+async fn portraits_publish_once_per_person_and_refresh_on_tag_change() {
+    let http = Http::new().await;
+    let f = Fixture::new(&http).await;
+    let w = http.worker(f.pool.clone(), false, "unused").await;
+    let policy = f.policy("incremental", true, false, "all").await;
+    for (tag, downloads) in [(1, 1), (1, 1), (2, 2)] {
+        http.state.portrait.store(tag, Ordering::SeqCst);
+        f.start(&policy).await;
+        drain(&w).await;
+        let requests = images(&http);
+        assert_eq!(requests.len(), downloads);
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .contains(&format!("/Items/shared/Images/Primary?tag={tag}"))
+        );
+        assert_eq!(count(&f, "SELECT count(*) FROM catalog.people").await, 1);
+        assert_eq!(count(&f, "SELECT count(*) FROM catalog.credits").await, 12);
+        assert_eq!(
+            count(&f, "SELECT count(*) FROM media.item_artwork").await,
+            0
+        );
+        assert_eq!(count(&f,"SELECT count(*) FROM media.person_artwork pa JOIN media.artwork a ON a.id=pa.artwork_id JOIN media.variants v ON v.artwork_id=a.id AND v.revision=a.revision WHERE pa.role='portrait' AND a.state='enabled'").await,2);
+    }
+    f.cleanup().await;
+}
+
+async fn pending_portrait(http: &Http, f: &Fixture, w: &screenroom_index_worker::Worker) -> Uuid {
+    http.state.portrait.store(1, Ordering::SeqCst);
+    let policy = f.policy("full", true, false, "all").await;
+    let run = f.start(&policy).await;
+    for _ in 0..32 {
+        match w.lane_step(&["ingest"]).await.unwrap() {
+            Step::Committed => continue,
+            Step::Idle => break,
+            step => panic!("unexpected traversal result: {step:?}"),
+        }
+    }
+    assert_eq!(count(f,"SELECT count(*) FROM queue.jobs WHERE kind='artwork' AND state='ready' AND input->'provider_input'->>'kind'='Portrait'").await, 1);
+    http.state.requests.lock().unwrap().clear();
+    run.id
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned SCREENROOM_W_TEST_DATABASE_URL"]
+async fn missing_portrait_keeps_diagnostics_without_blocking_watermark() {
+    let http = Http::new().await;
+    let f = Fixture::new(&http).await;
+    let w = http.worker(f.pool.clone(), false, "unused").await;
+    pending_portrait(&http, &f, &w).await;
+    http.state.provider_status.store(404, Ordering::SeqCst);
+    assert_eq!(w.lane_step(&["artwork"]).await.unwrap(), Step::Failed);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM ingest.request_receipts WHERE outcome='permanent'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM ingest.indexing_progress WHERE watermark IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &f,
+            "SELECT count(*) FROM ingest.indexing_runs WHERE settled_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned SCREENROOM_W_TEST_DATABASE_URL"]
+async fn portrait_exhaustion_blocks_identity_image_and_partial_storage_uploads() {
+    for (remaining, cold) in [(0_i64, true), (0, false), (3, false)] {
+        let http = Http::new().await;
+        let f = Fixture::new(&http).await;
+        let mut w = http.worker(f.pool.clone(), false, "unused").await;
+        let run = pending_portrait(&http, &f, &w).await;
+        if cold {
+            w = http.worker(f.pool.clone(), false, "unused").await;
+        }
+        let limit: i64 = sqlx::query_scalar("UPDATE ingest.runs r SET requests=p.max_requests-$2::bigint FROM ingest.policies p WHERE r.id=$1 AND p.id=r.policy_id RETURNING p.max_requests")
+            .bind(run)
+            .bind(remaining)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(w.lane_step(&["artwork"]).await.unwrap(), Step::Failed);
+        let requests = http.state.requests.lock().unwrap().clone();
+        if remaining == 0 {
+            assert!(requests.is_empty(), "{requests:?}");
+        } else {
+            assert_eq!(requests, ["GET /Items/shared/Images/Primary?tag=1"]);
+        }
+        assert_eq!(count(&f, "SELECT requests FROM ingest.runs").await, limit);
+        assert_eq!(count(&f, "SELECT count(*) FROM ingest.request_receipts WHERE outcome='skipped' AND operation='artwork'").await, (remaining - 1).max(0));
+        assert_eq!(
+            count(
+                &f,
+                "SELECT count(*) FROM ingest.request_receipts WHERE outcome='unknown'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&f, "SELECT count(*) FROM media.person_artwork").await,
+            0
+        );
+        f.cleanup().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned SCREENROOM_W_TEST_DATABASE_URL"]
+async fn portrait_retries_charge_each_attempt_and_reuse_the_verified_provider() {
+    let http = Http::new().await;
+    let f = Fixture::new(&http).await;
+    let scanner = http.worker(f.pool.clone(), false, "unused").await;
+    let run = pending_portrait(&http, &f, &scanner).await;
+    let before = count(&f, "SELECT requests FROM ingest.runs").await;
+    let w = http.worker(f.pool.clone(), false, "unused").await;
+    http.state.storage_status.store(503, Ordering::SeqCst);
+    assert_eq!(w.lane_step(&["artwork"]).await.unwrap(), Step::Deferred);
+    assert_eq!(
+        count(&f, "SELECT requests FROM ingest.runs").await,
+        before + 5
+    );
+    ready(&f.pool, run).await;
+    http.state.storage_status.store(0, Ordering::SeqCst);
+    http.state.provider_status.store(429, Ordering::SeqCst);
+    assert_eq!(w.lane_step(&["artwork"]).await.unwrap(), Step::Deferred);
+    assert_eq!(
+        count(&f, "SELECT requests FROM ingest.runs").await,
+        before + 6
+    );
+    assert_eq!(count(&f, "SELECT count(*) FROM ingest.request_receipts WHERE error_class='throttled' AND outcome='retryable'").await, 1);
+    assert_eq!(
+        count(
+            &f,
+            "SELECT window_requests FROM queue.jobs WHERE kind='artwork'"
+        )
+        .await,
+        6
+    );
+    ready(&f.pool, run).await;
+    http.state.provider_status.store(0, Ordering::SeqCst);
+    assert_eq!(w.lane_step(&["artwork"]).await.unwrap(), Step::Committed);
+    assert_eq!(
+        count(&f, "SELECT requests FROM ingest.runs").await,
+        before + 10
+    );
+    assert_eq!(count(&f, "SELECT count(*) FROM ingest.request_receipts rr JOIN queue.jobs j ON j.id=rr.job_id WHERE j.kind='artwork' AND rr.is_request AND rr.outcome='success'").await, 6);
+    assert_eq!(count(&f, "SELECT count(*) FROM ingest.request_receipts rr JOIN ingest.request_resolutions r ON r.receipt_id=rr.id WHERE rr.outcome='retryable'").await, 4);
+    assert_eq!(
+        http.state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.as_str() == "GET /System/Info")
+            .count(),
+        1
+    );
+    assert_eq!(images(&http).len(), 3);
+    assert_eq!(
+        count(&f, "SELECT count(*) FROM media.person_artwork").await,
+        1
+    );
+    f.cleanup().await;
+}
+
 /// What the previous release left behind: a manual policy and its run in progress.
 async fn earlier_release(f: &Fixture) -> (Uuid, Uuid) {
     let mut configuration =

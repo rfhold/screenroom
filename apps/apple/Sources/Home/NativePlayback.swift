@@ -220,6 +220,8 @@ final class NativePlayback {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var backgroundReport = false
     var showsBusy: Bool { busy && (!backgroundReport || closed) }
+    private(set) var waitingForMedia = false
+    var buffering: Bool { waitingForMedia && !paused && !blocked && !closed && !showsBusy }
     private(set) var message = ""
     private(set) var preparationDiagnostic: String?
     private(set) var seekDiagnostic: String?
@@ -510,6 +512,7 @@ final class NativePlayback {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 guard let self, !self.closed else { return }
+                self.waitingForMedia = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.capturePosition()
                 if self.player.currentItem?.status == .failed {
                     self.suspend(self.canFallback
@@ -763,33 +766,22 @@ struct NativePlaybackView: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        NativePlaybackContent(playback: playback, title: title, exit: exit,
-            renderMedia: renderInlineMedia)
+        NativePlaybackContent(playback: playback, title: title, exit: exit)
             .task { await playback.prepareOnPresentation() }
             .onChange(of: phase) { _, value in
                 Task { await playback.handleScenePhase(value) }
             }
             .onDisappear {
-                #if os(iOS)
-                // The presenter owns true-unmount cleanup while fullscreen.
-                if playback.presentation.fullscreen { return }
-                #endif
                 Task { await playback.close(reason: "unmount") }
             }
             #if os(iOS)
-            .background(PlaybackFullscreenPresenter(playback: playback, title: title, exit: exit))
+            .statusBarHidden(playback.presentation.fullscreen)
+            .persistentSystemOverlays(playback.presentation.fullscreen ? .hidden : .automatic)
             #elseif os(macOS)
             .background(PlaybackWindowAttachment(presentation: playback.presentation))
             #endif
     }
 
-    private var renderInlineMedia: Bool {
-        #if os(iOS)
-        !playback.presentation.fullscreen
-        #else
-        true
-        #endif
-    }
 }
 
 enum NativePlayerMenu: String { case volume, tracks, session }
@@ -899,16 +891,32 @@ struct NativePlayerStageLayout {
         return slots >= 2 ? [.play, .session] : [.session]
     }
     var toolbarWidth: CGFloat { CGFloat(controls.count) * target + CGFloat(max(0, controls.count - 1)) * gap }
+    var centered: Bool {
+        #if os(iOS)
+        !television && size.height >= 310 && min(size.width, size.height) < 600 && controls.contains(.backward)
+        #else
+        false
+        #endif
+    }
+    var transport: [NativePlayerControl] {
+        [.backward, .play, .forward].filter { controls.contains($0) }
+    }
+    var utilities: [NativePlayerControl] {
+        if centered { return [.mute, .volume, .tracks, .session, .fullscreen] }
+        return controls.filter { !transport.contains($0) }
+    }
     func restoredFocus(_ saved: String, canSeek: Bool = true) -> String {
-        if saved == "back" || (!television && saved == "position" && canSeek) || controls.contains(where: { $0.rawValue == saved }) { return saved }
+        if saved == "back" || (!television && saved == "position" && canSeek) ||
+            (transport + utilities).contains(where: { $0.rawValue == saved }) { return saved }
         return controls.contains(.play) ? "play" : "session"
     }
     func popup(for menu: NativePlayerMenu, anchor: String? = nil) -> CGRect {
         let width = min(television ? 520 : 340, max(0, size.width - inset * 2))
         let height = min(television ? 500 : 360, max(0, size.height - inset * 2))
         let control = NativePlayerControl(rawValue: anchor ?? menu.rawValue) ?? .session
-        let index = controls.firstIndex(of: control) ?? controls.firstIndex(of: .session) ?? 0
-        let anchorX = (size.width - toolbarWidth) / 2 + CGFloat(index) * (target + gap) + target / 2
+        let index = utilities.firstIndex(of: control) ?? utilities.firstIndex(of: .session) ?? 0
+        let right = size.width - inset - target / 2
+        let anchorX = right - CGFloat(utilities.count - index - 1) * (target + gap)
         let x = min(max(inset, anchorX - width / 2), max(inset, size.width - inset - width))
         let y = max(inset, size.height - footerHeight - 8 - height)
         return CGRect(x: x, y: min(y, max(inset, size.height - inset - height)), width: width, height: height)
@@ -1271,7 +1279,6 @@ private struct NativePlaybackContent: View {
     let playback: NativePlayback
     let title: String
     let exit: () -> Void
-    let renderMedia: Bool
     @State private var chrome = NativePlayerChromeState()
     @State private var scrubPosition = 0.0
     @State private var scrubbing = false
@@ -1293,7 +1300,7 @@ private struct NativePlaybackContent: View {
         !playback.subtitleWarning.isEmpty || !playback.message.isEmpty
     }
     private var visibility: NativePlayerVisibility {
-        NativePlayerVisibility(paused: playback.paused, busy: playback.showsBusy, blocked: playback.blocked,
+        NativePlayerVisibility(paused: playback.paused, busy: playback.showsBusy || playback.buffering, blocked: playback.blocked,
             closed: playback.closed, notice: hasNotice, scrubbing: scrubbing, menuOpen: chrome.menu != nil,
             controlFocused: NativePlayerChromeState.focusPinsControls(television: television,
                 keyboardInput: keyboardInput, voiceOver: voiceOver, focus: focusedControl,
@@ -1304,13 +1311,6 @@ private struct NativePlaybackContent: View {
         GeometryReader { geometry in
             let layout = NativePlayerStageLayout(size: geometry.size, television: television)
             ZStack {
-                Color.black
-                Group {
-                    if renderMedia { NativeVideoSurface(player: playback.player, firstFrame: playback.firstFrameReady) }
-                    else { Color.black }
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .accessibilityHidden(true).allowsHitTesting(false)
                 stageInput(layout).disabled(chrome.menu != nil).accessibilityHidden(chrome.menu != nil)
                 if !playback.subtitle.isEmpty {
                     VStack {
@@ -1324,8 +1324,22 @@ private struct NativePlaybackContent: View {
                     .padding(.bottom, chrome.visible ? layout.footerHeight + 12 : max(24, layout.inset))
                     .allowsHitTesting(false)
                 }
-                if chrome.menu == nil && (playback.showsBusy || hasNotice) {
+                if chrome.menu == nil && layout.centered && playback.buffering {
+                    HStack(spacing: 10) {
+                        busyIndicator
+                        Text("Buffering")
+                        notices
+                    }
+                    .font(.caption).lineLimit(1)
+                    .foregroundStyle(ScreenroomTheme.text)
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(ScreenroomTheme.surface.opacity(0.92), in: Capsule())
+                    .padding(.horizontal, layout.inset)
+                    .offset(y: -(layout.target / 2 + 7 + 12 + 16))
+                    .allowsHitTesting(false)
+                } else if chrome.menu == nil && (playback.showsBusy || playback.buffering || hasNotice) {
                     statusOverlay(width: geometry.size.width)
+                        .offset(y: layout.centered && hasNotice && !playback.showsBusy ? -geometry.size.height * 0.18 : 0)
                 }
                 Group {
                     if chrome.visible {
@@ -1346,6 +1360,14 @@ private struct NativePlaybackContent: View {
                                 }
                             }
                         #else
+                        if layout.centered && !scrubbing && chrome.menu == nil && !playback.showsBusy {
+                            HStack(spacing: 22) {
+                                ForEach(layout.transport, id: \.self) { control in
+                                    toolbarControl(control, layout: layout)
+                                        .padding(7).background(.black.opacity(0.65), in: Circle())
+                                }
+                            }
+                        }
                         VStack(spacing: 0) {
                             header(layout)
                             Spacer(minLength: 0)
@@ -1377,6 +1399,13 @@ private struct NativePlaybackContent: View {
                 focusedControl = layout.restoredFocus(chrome.revealFocus, canSeek: scrubBounds.canSeek)
             }
             #endif
+        }
+        .background {
+            NativeVideoSurface(player: playback.player, firstFrame: playback.firstFrameReady)
+                #if os(iOS)
+                .ignoresSafeArea(.container, edges: playback.presentation.fullscreen ? .all : [])
+                #endif
+                .accessibilityHidden(true).allowsHitTesting(false)
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -1669,8 +1698,10 @@ private struct NativePlaybackContent: View {
         #endif
     }
 
-    private func footer(_ layout: NativePlayerStageLayout) -> some View {
-        VStack(spacing: television ? (layout.minimalHeight ? 4 : 12) : 6) {
+    private func timeline(_ layout: NativePlayerStageLayout) -> some View {
+        let fraction = scrubBounds.clamp(scrubPosition) / scrubBounds.upperBound
+        return ZStack {
+            DotMeter(fraction: fraction, seek: true).accessibilityHidden(true)
             #if !os(tvOS)
             Slider(value: Binding(get: { scrubBounds.clamp(scrubPosition) }, set: {
                 playback.recordSliderReceived($0)
@@ -1686,31 +1717,71 @@ private struct NativePlaybackContent: View {
                     Task { await playback.seek(to: target, diagnostic: diagnostic) }
                 }
             }
-            .tint(ScreenroomTheme.status).frame(minHeight: 44)
+            .frame(minHeight: 44).opacity(0.02)
             .focused($focusedControl, equals: "position")
             .accessibilityFocused($accessibleControl, equals: "position")
             .accessibilityLabel("Playback position")
             .accessibilityValue(time(scrubBounds.milliseconds(scrubPosition)))
             .accessibilityIdentifier("playback.position")
             .disabled(unavailable || !scrubBounds.canSeek)
+            .overlay {
+                if focusedControl == "position" {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(ScreenroomTheme.cream, style: StrokeStyle(lineWidth: 2, dash: [2, 4]))
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if scrubbing || focusedControl == "position" {
+                    GeometryReader { geometry in
+                        let x = geometry.size.width * CGFloat(fraction)
+                        Text(time(scrubBounds.milliseconds(scrubPosition))).monospacedDigit()
+                            .padding(12).background(ScreenroomTheme.raised.opacity(0.96), in: RoundedRectangle(cornerRadius: 10))
+                            .fixedSize().position(x: min(max(45, x), max(45, geometry.size.width - 45)), y: -22)
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
             #else
-            DotLevel(fraction: Double(max(0, playback.position)) / Double(max(1, playback.duration)))
+            Color.clear.frame(height: 32).accessibilityElement(children: .ignore)
                 .accessibilityLabel("Playback position")
                 .accessibilityValue(time(playback.position))
                 .accessibilityFocused($accessibleControl, equals: "position")
             #endif
-            if !layout.minimalHeight {
+        }
+    }
+
+    private func footer(_ layout: NativePlayerStageLayout) -> some View {
+        let elapsed = time(scrubbing ? scrubBounds.milliseconds(scrubPosition) : playback.position)
+        let duration = playback.duration > 0 ? time(playback.duration) : "—"
+        let height: CGFloat = television ? 24 : layout.size.width < 600 ? 14 : 19
+        return VStack(spacing: layout.minimalHeight ? 0 : 8) {
+            if !layout.minimalHeight && layout.size.width >= 300 {
+                ZStack {
                 HStack {
-                    Text(time(scrubbing ? scrubBounds.milliseconds(scrubPosition) : playback.position))
+                    DotGlyph(symbol: elapsed, size: height)
                     Spacer()
-                    Text(playback.duration > 0 ? time(playback.duration) : "—")
-                }.font(ScreenroomTheme.caption.monospacedDigit()).foregroundStyle(ScreenroomTheme.text)
+                    Text(duration)
+                }.font(.system(size: height).monospacedDigit()).foregroundStyle(ScreenroomTheme.text)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("playback.time")
                     .accessibilityFocused($accessibleControl, equals: "time")
+                    .accessibilityLabel("\(elapsed), \(duration)")
+                    .allowsHitTesting(false)
+                    timeline(layout)
+                        .padding(.leading, height * CGFloat(elapsed.count) * 0.87 + 12)
+                        .padding(.trailing, height * CGFloat(duration.count) * 0.65 + 12)
+                }
+            } else {
+                timeline(layout)
             }
             HStack(spacing: layout.gap) {
-                ForEach(layout.controls, id: \.self) { control in toolbarControl(control, layout: layout) }
+                if !layout.centered {
+                    ForEach(layout.transport, id: \.self) { control in toolbarControl(control, layout: layout) }
+                    Spacer(minLength: 0).frame(maxWidth: .infinity)
+                }
+                ForEach(layout.utilities, id: \.self) { control in
+                    toolbarControl(control, layout: layout)
+                        .frame(maxWidth: layout.centered ? .infinity : nil)
+                }
             }.frame(maxWidth: .infinity)
         }
         .padding(.horizontal, layout.inset)
@@ -1760,8 +1831,15 @@ private struct NativePlaybackContent: View {
             interact(keyboard: keyboardInput)
             action()
         } label: {
-            Image(systemName: symbol).font(.system(size: television ? 27 : 19, weight: .regular))
+            Group {
+                if id == "volume" {
+                    DotMeter(fraction: Double(playback.volume)).padding(.horizontal, 4)
+                } else {
+                    DotGlyph(symbol: symbol, size: glyphSize(id))
+                }
+            }
                 .frame(width: layout.target, height: layout.target).contentShape(Rectangle())
+                .shadow(color: .black, radius: 2, y: 1)
         }
         .buttonStyle(DotButtonStyle(kind: id == "play" ? .play : .transport, selected: selected))
         .focused($focusedControl, equals: id)
@@ -1775,6 +1853,14 @@ private struct NativePlaybackContent: View {
         #if os(macOS)
         .help(label)
         #endif
+    }
+
+    private func glyphSize(_ id: String) -> CGFloat {
+        switch id {
+        case "play": television ? 50 : 40
+        case "forward", "backward": television ? 46 : 36
+        default: television ? 36 : 28
+        }
     }
 
     private func floatingMenu(_ menu: NativePlayerMenu, layout: NativePlayerStageLayout) -> some View {
@@ -1792,7 +1878,7 @@ private struct NativePlaybackContent: View {
                         if hasNotice { notices.padding(8) }
                         Text("Volume \(Int((playback.volume * 100).rounded()))%").font(ScreenroomTheme.body).padding(8)
                             .accessibilityIdentifier("playback.volume.readout")
-                        DotLevel(fraction: Double(playback.volume)).padding(.horizontal, 8).accessibilityHidden(true)
+                        DotMeter(fraction: Double(playback.volume)).padding(.horizontal, 8).accessibilityHidden(true)
                         menuRow("Quieter", symbol: "minus", id: "volume.down", layout: layout) { playback.adjustVolume(by: -0.1) }.disabled(playback.busy)
                         menuRow("Louder", symbol: "plus", id: "volume.up", layout: layout) { playback.adjustVolume(by: 0.1) }.disabled(playback.busy)
                         menuRow(playback.muted ? "Unmute" : "Mute", symbol: playback.muted ? "speaker.wave.2" : "speaker.slash",
@@ -1808,7 +1894,7 @@ private struct NativePlaybackContent: View {
             }
         }
         .foregroundStyle(ScreenroomTheme.bright)
-        .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .background(ScreenroomTheme.raised.opacity(0.96), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(ScreenroomTheme.hairline, lineWidth: 1))
         .accessibilityIdentifier("playback.menu.\(menu.rawValue)")
         #if os(tvOS)
@@ -1825,7 +1911,7 @@ private struct NativePlaybackContent: View {
         } label: {
             HStack(spacing: 12) {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: television ? 24 : 18)).frame(width: 28)
+                    DotGlyph(symbol: symbol, size: television ? 28 : 22)
                 }
                 Text(label).font(ScreenroomTheme.body).multilineTextAlignment(.leading).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1925,13 +2011,17 @@ private struct NativePlaybackContent: View {
     }
 
     private var busyIndicator: some View {
-        DotActivity().accessibilityElement(children: .ignore).accessibilityLabel("Playback update in progress")
+        DotActivity().accessibilityRepresentation { ProgressView("Playback update in progress") }
             .accessibilityIdentifier("playback.busy")
     }
 
     private func statusOverlay(width: CGFloat) -> some View {
         VStack(spacing: 12) {
-            if playback.showsBusy { busyIndicator }
+            if playback.showsBusy || playback.buffering {
+                DotGlyph(symbol: "play.fill", size: 56 * ScreenroomTheme.scale)
+                busyIndicator
+                if playback.buffering { Text("Buffering") }
+            } else if playback.blocked { DotGlyph(symbol: "error", size: 50 * ScreenroomTheme.scale) }
             notices
             if playback.blocked || (playback.closed && playback.session != nil) {
                 Text("Open Playback settings for more options.").font(.caption)
@@ -2215,67 +2305,6 @@ private final class NativePlayerTelevisionInputView: UIView, UIGestureRecognizer
         }
         // Observe human input without recognizing, delaying, or consuming it.
         return false
-    }
-}
-#endif
-
-#if os(iOS)
-private struct PlaybackFullscreenPresenter: UIViewControllerRepresentable {
-    let playback: NativePlayback
-    let title: String
-    let exit: () -> Void
-    func makeUIViewController(context: Context) -> PlaybackFullscreenHost {
-        PlaybackFullscreenHost(playback: playback, title: title, exit: exit)
-    }
-    func updateUIViewController(_ controller: PlaybackFullscreenHost, context: Context) { controller.synchronize() }
-    static func dismantleUIViewController(_ controller: PlaybackFullscreenHost, coordinator: ()) {
-        controller.tearDown()
-        Task { await controller.playback.close(reason: "unmount") }
-    }
-}
-
-private final class PlaybackFullscreenHost: UIViewController {
-    let playback: NativePlayback
-    let titleText: String
-    let exit: () -> Void
-    private var transitioning = false
-    private var removed = false
-    init(playback: NativePlayback, title: String, exit: @escaping () -> Void) {
-        self.playback = playback
-        titleText = title
-        self.exit = exit
-        super.init(nibName: nil, bundle: nil)
-    }
-    required init?(coder: NSCoder) { nil }
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        synchronize()
-    }
-    func synchronize() {
-        guard !removed, !transitioning, viewIfLoaded?.window != nil else { return }
-        if playback.presentation.fullscreen && presentedViewController == nil && !playback.closed {
-            let content = NativePlaybackContent(playback: playback, title: titleText, exit: exit, renderMedia: true)
-                .statusBarHidden(true).persistentSystemOverlays(.hidden)
-            let controller = UIHostingController(rootView: content)
-            controller.modalPresentationStyle = .overFullScreen
-            controller.modalPresentationCapturesStatusBarAppearance = true
-            controller.isModalInPresentation = true
-            transitioning = true
-            present(controller, animated: true) { [weak self] in
-                self?.transitioning = false
-                self?.synchronize()
-            }
-        } else if !playback.presentation.fullscreen && presentedViewController != nil {
-            transitioning = true
-            dismiss(animated: true) { [weak self] in
-                self?.transitioning = false
-                self?.synchronize()
-            }
-        }
-    }
-    func tearDown() {
-        removed = true
-        dismiss(animated: false)
     }
 }
 #endif

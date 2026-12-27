@@ -525,6 +525,101 @@ impl CatalogRepository {
             .fetch_all(&self.pool)
             .await?)
     }
+    pub async fn search_people(
+        &self,
+        scope: &Scope,
+        query: &str,
+        after: Option<&(String, Uuid)>,
+        limit: u32,
+    ) -> Result<Vec<Credit>> {
+        scope.validate()?;
+        if query.trim().is_empty()
+            || query.chars().count() > 8000
+            || query.contains('\0')
+            || !(1..=201).contains(&limit)
+        {
+            return Err(Error::Invalid("people search"));
+        }
+        let literal = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        // Restrict the window to matching items, keeping all their sources for precedence.
+        let eligible = eligible_only(
+            "i.id IN (SELECT candidate.item_id FROM matches m
+            JOIN catalog.credits c ON c.person_id=m.id
+            JOIN catalog.source_items candidate ON candidate.id=c.source_item_id)",
+        );
+        let sql = format!(
+            "WITH matches AS MATERIALIZED (
+                SELECT id,name,external_id,metadata FROM catalog.people
+                WHERE name ILIKE $5 AND ($6::text IS NULL OR (lower(name),id)>(lower($6),$7))
+            ), {}
+            SELECT DISTINCT ON (lower(p.name),p.id) p.id AS person_id,p.external_id,p.name,p.metadata,
+                   c.department,c.role,c.ordinal
+            FROM matches p JOIN catalog.credits c ON c.person_id=p.id
+            JOIN eligible e ON e.id=c.source_item_id AND e.precedence=1
+            ORDER BY lower(p.name),p.id,c.ordinal,c.department,c.role LIMIT $8",
+            eligible.trim_start_matches("WITH ")
+        );
+        Ok(sqlx::query_as(&sql)
+            .bind(&scope.source_keys)
+            .bind(&scope.library_ids)
+            .bind(&scope.providers)
+            .bind(&scope.kinds)
+            .bind(format!("%{literal}%"))
+            .bind(after.map(|c| &c.0))
+            .bind(after.map(|c| c.1))
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    pub async fn person_titles(
+        &self,
+        scope: &Scope,
+        person: Uuid,
+        query: &str,
+        after: Option<&(i32, String)>,
+        limit: u32,
+    ) -> Result<Vec<(i32, CatalogItem)>> {
+        scope.validate()?;
+        if query.chars().count() > 8000 || query.contains('\0') || !(1..=201).contains(&limit) {
+            return Err(Error::Invalid("person titles"));
+        }
+        let eligible = eligible_only("i.id IN (SELECT candidate.item_id FROM catalog.credits c
+            JOIN catalog.source_items candidate ON candidate.id=c.source_item_id WHERE c.person_id=$5)");
+        let sql = format!(
+            "{eligible}, titles AS (
+                SELECT *,coalesce(released_on - DATE '0001-01-01',-2147483648)::integer AS day
+                FROM eligible e WHERE precedence=1
+                AND EXISTS (SELECT FROM catalog.credits c WHERE c.source_item_id=e.id AND c.person_id=$5)
+                AND ($6='' OR strpos(lower(metadata->>'title'),lower($6))>0)
+            ) SELECT day,{ITEM_COLUMNS} FROM titles
+              WHERE ($7::integer IS NULL OR (day,public_id)<($7,$8))
+              ORDER BY day DESC,public_id DESC LIMIT $9"
+        );
+        #[derive(FromRow)]
+        struct Title {
+            day: i32,
+            #[sqlx(flatten)]
+            item: CatalogItem,
+        }
+        let rows: Vec<Title> = sqlx::query_as(&sql)
+            .bind(&scope.source_keys)
+            .bind(&scope.library_ids)
+            .bind(&scope.providers)
+            .bind(&scope.kinds)
+            .bind(person)
+            .bind(query)
+            .bind(after.map(|c| c.0))
+            .bind(after.map(|c| &c.1))
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|r| (r.day, r.item)).collect())
+    }
+
     pub async fn credits(
         &self,
         scope: &Scope,
@@ -537,7 +632,8 @@ impl CatalogRepository {
             return Err(Error::Invalid("limit"));
         }
         let sql = format!(
-            "{ELIGIBLE} SELECT p.id AS person_id,p.external_id,p.name,p.metadata,c.department,c.role,c.ordinal FROM eligible e JOIN catalog.credits c ON c.source_item_id=e.id JOIN catalog.people p ON p.id=c.person_id WHERE e.precedence=1 AND e.public_id=$5 AND ($6::integer IS NULL OR (c.ordinal,p.id,c.department,c.role)>($6,$7,$8,$9)) ORDER BY c.ordinal,p.id,c.department,c.role LIMIT $10"
+            "{} SELECT p.id AS person_id,p.external_id,p.name,p.metadata,c.department,c.role,c.ordinal FROM eligible e JOIN catalog.credits c ON c.source_item_id=e.id JOIN catalog.people p ON p.id=c.person_id WHERE e.precedence=1 AND e.public_id=$5 AND ($6::integer IS NULL OR (c.ordinal,p.id,c.department,c.role)>($6,$7,$8,$9)) ORDER BY c.ordinal,p.id,c.department,c.role LIMIT $10",
+            eligible_only("i.public_id=$5")
         );
         Ok(sqlx::query_as(&sql)
             .bind(&scope.source_keys)
@@ -682,15 +778,32 @@ pub(crate) async fn write_item(
         .bind(id)
         .execute(&mut **tx)
         .await?;
-    for credit in &item.credits {
-        let person: Uuid=sqlx::query_scalar("INSERT INTO catalog.people(source_id,external_id,name,metadata) VALUES($1,$2,$3,$4) ON CONFLICT(source_id,external_id) DO UPDATE SET name=EXCLUDED.name,metadata=EXCLUDED.metadata RETURNING id").bind(source).bind(&credit.external_id).bind(&credit.name).bind(&credit.metadata).fetch_one(&mut **tx).await?;
-        sqlx::query("INSERT INTO catalog.credits VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
-            .bind(id)
-            .bind(person)
+    if !item.credits.is_empty() {
+        // A person can have several roles. Upsert each identity once, in lock order.
+        sqlx::query(
+            "WITH roles AS MATERIALIZED (
+                 SELECT * FROM jsonb_to_recordset($3) AS c(
+                   external_id text, name text, metadata jsonb, department text, role text, ordinal integer)
+             ), people AS (
+                 INSERT INTO catalog.people(source_id,external_id,name,metadata)
+                 SELECT DISTINCT ON (external_id) $1,external_id,name,metadata FROM roles
+                 ORDER BY external_id,ordinal
+                 ON CONFLICT(source_id,external_id) DO UPDATE
+                 SET name=EXCLUDED.name,
+                     metadata=CASE WHEN catalog.people.metadata ? 'portrait_tag'
+                         AND NOT (EXCLUDED.metadata ? 'portrait_tag')
+                         THEN EXCLUDED.metadata || jsonb_build_object('portrait_tag',catalog.people.metadata->'portrait_tag')
+                         ELSE EXCLUDED.metadata END
+                 RETURNING id,external_id
+             )
+             INSERT INTO catalog.credits(source_item_id,person_id,source_id,department,role,ordinal)
+             SELECT $2,p.id,$1,r.department,r.role,r.ordinal
+             FROM roles r JOIN people p USING(external_id)
+             ORDER BY r.ordinal ON CONFLICT DO NOTHING",
+        )
             .bind(source)
-            .bind(&credit.department)
-            .bind(&credit.role)
-            .bind(credit.ordinal)
+            .bind(id)
+            .bind(sqlx::types::Json(&item.credits))
             .execute(&mut **tx)
             .await?;
     }

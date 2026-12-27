@@ -22,13 +22,13 @@
 
 <style>
   .waiting { animation: appear .22s .12s both; }
-  .block { position: relative; display: block; overflow: hidden; border-radius: .375rem; background: rgb(158 166 184 / .13); }
+  .block { position: relative; display: block; overflow: hidden; border-radius: .375rem; background: rgb(158 166 184 / .06); }
   .block::after {
     content: '';
     position: absolute;
     inset: 0;
     background: linear-gradient(100deg, rgb(158 166 184 / .3) 38%, rgb(179 199 230 / .9) 50%, rgb(158 166 184 / .3) 62%) fixed 0 0 / 200vw 100vh;
-    mask: radial-gradient(circle, #000 1.1px, transparent 1.5px) 50% / 6px 6px;
+    mask: radial-gradient(circle, #000 1.6px, transparent 2px) 50% / 7px 7px;
     animation: glint 1.6s linear infinite;
   }
   .title { width: 12rem; height: 1.5rem; margin: .5rem 0 1.25rem; }
@@ -43,5 +43,5 @@
   .rows .row .line:last-child { width: 6rem; }
   @keyframes appear { from { opacity: 0; } }
   @keyframes glint { from { background-position: -150vw 0; } to { background-position: 50vw 0; } }
-  @media (prefers-reduced-motion: reduce) { .block::after { animation: none; background: rgb(158 166 184 / .35); } }
+  @media (prefers-reduced-motion: reduce) { .waiting { animation: none; } .block::after { animation: none; background: rgb(158 166 184 / .35); } }
 </style>

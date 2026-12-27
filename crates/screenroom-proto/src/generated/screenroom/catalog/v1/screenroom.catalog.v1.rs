@@ -348,6 +348,51 @@ pub struct ListCreditsResponse {
 #[derive(serde::Serialize)]
 #[derive(serde::Deserialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SearchPeopleRequest {
+    #[prost(string, tag="1")]
+    pub query: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub page: ::core::option::Option<Page>,
+    #[prost(message, optional, tag="3")]
+    pub scope: ::core::option::Option<super::super::common::v1::SourceLibraryScope>,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SearchPeopleResponse {
+    /// One representative credit per person with a visible title in scope.
+    #[prost(message, repeated, tag="1")]
+    pub credits: ::prost::alloc::vec::Vec<Credit>,
+    #[prost(string, tag="2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListPersonTitlesRequest {
+    /// Credit.id
+    #[prost(string, tag="1")]
+    pub person_id: ::prost::alloc::string::String,
+    /// Empty lists all titles credited to the person in scope.
+    #[prost(string, tag="2")]
+    pub query: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="3")]
+    pub page: ::core::option::Option<Page>,
+    #[prost(message, optional, tag="4")]
+    pub scope: ::core::option::Option<super::super::common::v1::SourceLibraryScope>,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListPersonTitlesResponse {
+    #[prost(message, repeated, tag="1")]
+    pub items: ::prost::alloc::vec::Vec<Item>,
+    #[prost(string, tag="2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListArtworkRequest {
     #[prost(message, optional, tag="1")]
     pub scope: ::core::option::Option<super::super::common::v1::SourceLibraryScope>,

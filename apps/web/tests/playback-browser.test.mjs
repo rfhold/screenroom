@@ -301,11 +301,11 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     assert.equal(subtitles, false);
     await page.getByLabel('Subtitles', { exact: true }).selectOption(sub);
     await page.waitForFunction(() => document.querySelector('video').textTracks.length === 1 && document.querySelector('video').textTracks[0].cues?.length > 0);
-    await screen.getByRole('button', { name: 'Play', exact: true }).waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('.toolbar button').disabled);
     assert.ok(rpc.filter(call => call.method.endsWith('/UpdatePlaybackSession')).every(call => call.body[5].toString() === '2500'));
     await page.screenshot({ path: `${screenshots}/${mode}-390-settings.png` });
     await page.getByRole('button', { name: 'Playback settings', exact: true }).click();
+    await screen.getByRole('button', { name: 'Play', exact: true }).waitFor({ state: 'visible' });
     assert.equal(rpc.filter(call => call.method.endsWith('/CreatePlaybackSession')).length, 1);
     await page.evaluate(() => window.revoke());
     assert.equal(await page.locator('video').getAttribute('src'), null);

@@ -13,9 +13,146 @@ use std::{
 
 #[path = "navigation.rs"]
 pub mod navigation;
+#[path = "people.rs"]
+mod people;
+
+fn provider_code(window: &gtk::Window, name: &str, uri: &str) {
+    let content = column(14);
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    let title = format!("Open on {name}");
+    content.append(&label(&title, "row-heading"));
+    if let Ok(code) = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium) {
+        content.append(&label("Scan with your phone to open this link.", "muted"));
+        let side = (code.size() + 8) * 7;
+        let picture = gtk::DrawingArea::builder()
+            .content_width(side)
+            .content_height(side)
+            .halign(gtk::Align::Center)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
+        picture.set_draw_func(move |_, cr, _, _| {
+            cr.set_source_rgb(1., 1., 1.);
+            let _ = cr.paint();
+            cr.set_source_rgb(0., 0., 0.);
+            for y in 0..code.size() {
+                for x in 0..code.size() {
+                    if code.get_module(x, y) {
+                        cr.rectangle(f64::from((x + 4) * 7), f64::from((y + 4) * 7), 7., 7.);
+                    }
+                }
+            }
+            let _ = cr.fill();
+        });
+        content.append(&picture);
+    }
+    content.append(&label(uri, "muted"));
+    let close = gtk::Button::with_label("Close");
+    content.append(&close);
+    let dialog = gtk::Window::builder()
+        .modal(true)
+        .transient_for(window)
+        .destroy_with_parent(true)
+        .title(&title)
+        .child(&content)
+        .css_classes(["screenroom"])
+        .build();
+    let weak = dialog.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    });
+    let keys = gtk::EventControllerKey::new();
+    let weak = dialog.downgrade();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if navigation::back(key, modifiers) || navigation::select(key) {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.close();
+            }
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    dialog.add_controller(keys);
+    dialog.present();
+    close.grab_focus();
+}
+
+fn provider_links(item: &catalog::Item) -> Option<gtk::FlowBox> {
+    let links = flow();
+    for reference in item.metadata["providers"].as_array().into_iter().flatten() {
+        let provider = catalog::text(reference, "provider");
+        let url = catalog::text(reference, "url");
+        if let Some(name) = crate::presentation::provider_link(provider, url) {
+            let (bytes, width, height): (&'static [u8], _, _) = if name == "TMDB" {
+                (include_bytes!("tmdb.png"), 75, 10)
+            } else {
+                (include_bytes!("imdb.png"), 47, 24)
+            };
+            let texture = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_static(bytes))
+                .expect("bundled provider logo");
+            let logo = gtk::Picture::for_paintable(&texture);
+            logo.set_size_request(width, height);
+            logo.set_valign(gtk::Align::Center);
+            logo.set_content_fit(gtk::ContentFit::Contain);
+            let frame = gtk::Overlay::new();
+            frame.set_size_request(width, height);
+            frame.add_overlay(&logo);
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            content.append(&frame);
+            content.append(&label("↗", "muted"));
+            let link = gtk::LinkButton::new(url);
+            link.connect_activate_link(move |link| {
+                let Some(window) = link.root().and_downcast::<gtk::Window>() else {
+                    return gtk::glib::Propagation::Proceed;
+                };
+                let uri = link.uri();
+                let weak = link.downgrade();
+                gtk::glib::MainContext::default().spawn_local(async move {
+                    if let Err(error) = gtk::UriLauncher::new(&uri)
+                        .launch_future(Some(&window))
+                        .await
+                        && !error.matches(gtk::DialogError::Dismissed)
+                        && !error.matches(gtk::DialogError::Cancelled)
+                        && !error.matches(gtk::gio::IOErrorEnum::Cancelled)
+                        && weak.upgrade().is_some_and(|link| link.is_mapped())
+                    {
+                        provider_code(&window, name, &uri);
+                    }
+                });
+                gtk::glib::Propagation::Stop
+            });
+            link.set_child(Some(&content));
+            link.set_widget_name(&format!("provider-{name}"));
+            let title = format!("Open on {name}");
+            link.set_tooltip_text(Some(&title));
+            accessible_label(&link, &title);
+            links.insert(&link, -1);
+        } else if !provider.is_empty()
+            && !provider.eq_ignore_ascii_case("imdb")
+            && !provider.eq_ignore_ascii_case("tmdb")
+        {
+            let status = crate::presentation::reference_status(catalog::text(reference, "status"));
+            let description = if status.is_empty() {
+                provider.to_owned()
+            } else {
+                format!("{provider} · {status}")
+            };
+            if crate::presentation::safe_external_url(url) {
+                links.insert(&gtk::LinkButton::with_label(url, &description), -1);
+            } else if !status.is_empty() {
+                links.insert(&label(&description, "muted"), -1);
+            }
+        }
+    }
+    links.first_child().is_some().then_some(links)
+}
 
 fn should_resume_search(state: &State) -> bool {
-    state.screen == Screen::Search && state.detail.is_none() && !state.query.is_empty()
+    state.screen == Screen::Search && state.detail.is_none() && state.has_query()
 }
 
 #[cfg(test)]
@@ -36,6 +173,8 @@ pub struct App {
     pub capabilities: RefCell<screenroom_client_core::SearchCapabilities>,
     preference_revision: Cell<u64>,
     pub search_task: RefCell<Option<tokio::task::AbortHandle>>,
+    pub people_task: RefCell<Option<tokio::task::AbortHandle>>,
+    pub people_results: RefCell<gtk::glib::WeakRef<gtk::Box>>,
     load_task: RefCell<Option<tokio::task::AbortHandle>>,
     pub search_results: RefCell<gtk::glib::WeakRef<gtk::Box>>,
     pub search_notice: RefCell<gtk::glib::WeakRef<gtk::Label>>,
@@ -116,6 +255,8 @@ pub fn view() -> gtk::Stack {
         capabilities: RefCell::default(),
         preference_revision: Cell::new(0),
         search_task: RefCell::default(),
+        people_task: RefCell::default(),
+        people_results: RefCell::default(),
         load_task: RefCell::default(),
         search_results: RefCell::new(gtk::glib::WeakRef::new()),
         search_notice: RefCell::default(),
@@ -293,6 +434,8 @@ impl App {
         self.browse_paging.replace(crate::paging::Paging::default());
         self.search_paging.replace(crate::paging::Paging::default());
         self.state.borrow_mut().result_ids.clear();
+        self.state.borrow_mut().people = Default::default();
+        self.state.borrow_mut().person = None;
         catalog::install(catalog::Catalog {
             libraries: catalog::libraries(),
             ..Default::default()
@@ -642,6 +785,8 @@ impl App {
                 app.load_more();
             }
         }));
+        controls.append(&dots::Activity::new());
+        controls.append(&dots::Icon::new("error", 30));
         if search {
             self.search_controls.replace(controls.downgrade());
         } else {
@@ -678,6 +823,12 @@ impl App {
             _ => "",
         };
         status.set_text(status_copy);
+        if let Some(activity) = button.next_sibling() {
+            activity.set_visible(paging.busy);
+        }
+        if let Some(error) = controls.last_child() {
+            error.set_visible(paging.failed);
+        }
         button.add_css_class("load-more");
         status.set_visible(paging.failed || paging.stopped);
         button.set_label(if paging.failed {
@@ -894,7 +1045,7 @@ impl App {
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |button| {
             if let Some(app) = weak.upgrade() {
-                if button.has_css_class("poster-card") {
+                if button.has_css_class("poster-card") || button.has_css_class("person") {
                     button.grab_focus();
                 }
                 action(&app);
@@ -1050,8 +1201,7 @@ impl App {
                 column(4)
             };
             if index < 3 {
-                let symbol = gtk::Image::from_icon_name(icon);
-                symbol.set_pixel_size(20);
+                let symbol = dots::Icon::new(icon, 26);
                 line.append(&symbol);
             } else {
                 line.set_margin_start(32);
@@ -1101,8 +1251,7 @@ impl App {
             } else {
                 column(4)
             };
-            let icon = gtk::Image::from_icon_name("emblem-system-symbolic");
-            icon.set_pixel_size(20);
+            let icon = dots::Icon::new("settings", 26);
             line.append(&icon);
             let caption = label(
                 "Settings",
@@ -1161,7 +1310,7 @@ impl App {
         let back = self.button("Back", |app| app.leave_settings());
         self.settings_back.set(Some(&back));
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        head.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
+        head.append(&dots::Icon::new("back", 24));
         let back_label = gtk::Label::new(Some("Back"));
         head.append(&back_label);
         back.set_child(Some(&head));
@@ -1289,6 +1438,9 @@ impl App {
                     Shape::Grid
                 };
                 let blocks = dots::Loading::new(shape);
+                let sweep = dots::Activity::new();
+                sweep.set_halign(gtk::Align::Start);
+                content.append(&sweep);
                 accessible_label(&blocks, loading);
                 content.append(&blocks);
             } else {
@@ -1468,7 +1620,10 @@ impl App {
                 "Back"
             };
             let back = self.button(title, |app| app.back());
-            back.set_icon_name("go-previous-symbolic");
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            content.append(&dots::Icon::new("back", 24));
+            content.append(&label(title, "action-label"));
+            back.set_child(Some(&content));
             back.set_tooltip_text(Some(title));
             back.reset_relation(gtk::AccessibleRelation::LabelledBy);
             accessible_label(&back, title);
@@ -1733,7 +1888,7 @@ impl App {
         });
         let play_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         play_content.set_halign(gtk::Align::Center);
-        play_content.append(&gtk::Image::from_icon_name("media-playback-start-symbolic"));
+        play_content.append(&dots::Icon::new("play", 26));
         let play_label = label(play, "action-label");
         play_content.append(&play_label);
         primary.set_child(Some(&play_content));
@@ -1763,14 +1918,17 @@ impl App {
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 28);
         let desktop_poster = poster::view(
             item,
-            poster::sized(if playable { 216 } else { 164 }),
+            poster::sized(if playable { 222 } else { 164 }),
             progress,
             true,
         );
         header.append(&desktop_poster);
-        let text = column(16);
+        let text = column(10);
+        text.set_valign(gtk::Align::Center);
         text.set_hexpand(true);
-        text.append(&label(&item.title, "heading"));
+        let title = label(&item.title, "heading");
+        title.add_css_class("detail-title");
+        text.append(&title);
         let mut meta = vec![item.kind.label().to_owned()];
         if item.year != 0 {
             meta.push(item.year.to_string());
@@ -1782,6 +1940,10 @@ impl App {
         }
         if let Some(runtime) = &item.runtime {
             info.push(runtime.clone());
+        }
+        let date = catalog::text(&item.metadata, "date");
+        if !date.is_empty() {
+            info.push(format!("Release date: {date}"));
         }
         let started = progress.filter(|p| (1..100).contains(p));
         if let Some(percent) = started {
@@ -1795,6 +1957,9 @@ impl App {
             level.set_halign(gtk::Align::Start);
             level.set_width_request(280);
             text.append(&level);
+        }
+        if let Some(links) = provider_links(item) {
+            text.append(&links);
         }
         if playable {
             text.append(&self.play_actions(item, progress));
@@ -1810,60 +1975,9 @@ impl App {
                 "muted",
             ));
         }
-        let row = column(8);
         let (score, rating_info) = catalog::rating_labels(&item.metadata);
-        let rating_provider = catalog::text(&item.metadata, "ratingProvider");
-        let rating_url = item.metadata["providers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|reference| catalog::text(reference, "provider") == rating_provider)
-            .map(|reference| catalog::text(reference, "url"))
-            .unwrap_or("");
-        let has_rating = !item.metadata["rating"].is_null();
-        if has_rating {
-            if !crate::presentation::safe_external_url(rating_url) {
-                row.append(&label(&score, "muted"));
-            } else {
-                row.append(&gtk::LinkButton::with_label(rating_url, &score));
-            }
-            row.append(&label(&rating_info, "muted"));
-        }
-        for reference in item.metadata["providers"].as_array().into_iter().flatten() {
-            let provider = catalog::text(reference, "provider");
-            if has_rating
-                && provider == rating_provider
-                && crate::presentation::safe_external_url(rating_url)
-            {
-                continue;
-            }
-            let status = crate::presentation::reference_status(catalog::text(reference, "status"));
-            let url = catalog::text(reference, "url");
-            if !crate::presentation::safe_external_url(url) {
-                let status_label = label(&format!("{provider} · {status}"), "muted");
-                accessible_label(&status_label, &format!("{provider} {status}"));
-                row.append(&status_label);
-            } else {
-                row.append(&gtk::LinkButton::with_label(
-                    url,
-                    &format!("{provider} · {status}"),
-                ));
-            }
-        }
-        let date = catalog::text(&item.metadata, "date");
-        if !date.is_empty() {
-            row.append(&label(&format!("Release date: {date}"), "muted"));
-        }
-        if row.first_child().is_some() {
-            let info = gtk::ToggleButton::with_label("Catalog details");
-            info.set_widget_name("catalog-details");
-            info.set_halign(gtk::Align::Start);
-            info.bind_property("active", &row, "visible")
-                .sync_create()
-                .build();
-            row.set_halign(gtk::Align::Start);
-            text.append(&info);
-            text.append(&row);
+        if !item.metadata["rating"].is_null() {
+            text.append(&label(&format!("{score} · {rating_info}"), "muted"));
         }
         header.append(&text);
         detail.append(&header);
@@ -1890,76 +2004,14 @@ impl App {
             })
             .sync_create()
             .build();
-        for (heading, fields) in [("Cast", vec!["cast"]), ("Crew", vec!["creators", "crew"])] {
-            let people = column(12);
-            people.append(&label(heading, "row-heading"));
-            let line = gtk::FlowBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .min_children_per_line(1)
-                .max_children_per_line(8)
-                .column_spacing(20)
-                .row_spacing(20)
-                .homogeneous(true)
-                .hexpand(true)
-                .build();
-            for person in fields
+        for heading in ["Crew", "Cast"] {
+            let credits = item
+                .credits
                 .iter()
-                .flat_map(|field| item.metadata[*field].as_array().into_iter().flatten())
-            {
-                let card = column(6);
-                let side = poster::sized(140);
-                card.set_width_request(side);
-                card.set_halign(gtk::Align::Start);
-                card.set_valign(gtk::Align::Start);
-                let art = catalog::person_art(person);
-                if let Some(art) = &art {
-                    card.append(&poster::picture(
-                        catalog::text(art, "file"),
-                        catalog::text(art, "label"),
-                        side,
-                        side,
-                    ));
-                } else {
-                    let initials = label(
-                        &catalog::text(person, "name")
-                            .split_whitespace()
-                            .filter_map(|s| s.chars().next())
-                            .collect::<String>(),
-                        "row-heading",
-                    );
-                    initials.set_size_request(side, side);
-                    initials.set_xalign(0.5);
-                    initials.set_yalign(0.5);
-                    initials.add_css_class("portrait-placeholder");
-                    accessible_label(
-                        &initials,
-                        &format!("No portrait for {}", catalog::text(person, "name")),
-                    );
-                    card.append(&initials);
-                }
-                let name = label(catalog::text(person, "name"), "card-title");
-                name.set_max_width_chars(18);
-                name.set_width_chars(16);
-                name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                card.append(&name);
-                let role = label(catalog::text(person, "role"), "muted");
-                role.set_max_width_chars(18);
-                role.set_width_chars(16);
-                role.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                card.append(&role);
-                if art
-                    .as_ref()
-                    .is_some_and(|art| catalog::text(art, "type") == "character still")
-                {
-                    card.append(&label("Character still", "card-meta"));
-                }
-                line.insert(&card, -1);
+                .filter(|p| p.department.eq_ignore_ascii_case(heading));
+            if let Some(section) = self.people_row(heading, credits) {
+                detail.append(&section);
             }
-            if line.first_child().is_none() {
-                continue;
-            }
-            people.append(&line);
-            detail.append(&people);
         }
         detail
     }

@@ -14,7 +14,7 @@
   import LoadMore from './LoadMore.svelte';
   import { OwnedReads } from '../core/owned-reads';
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
-  import { href, itemHref, libraryHref, readLocation, resolveLocation, grantPlayback, consumePlayback, retainPlaybackIntent, clearPlaybackIntent, safeReturn, type Location } from '../core/navigation';
+  import { href, itemHref, personHref, libraryHref, readLocation, resolveLocation, grantPlayback, consumePlayback, retainPlaybackIntent, clearPlaybackIntent, safeReturn, type Location } from '../core/navigation';
   import PlaybackScreen from './PlaybackScreen.svelte';
   import type { SearchCapabilities } from '../../../../../target/client-core/wasm/screenroom_client_core';
   import PosterCard from './PosterCard.svelte';
@@ -212,18 +212,20 @@
         await tick();
         if (current === generation) viewReady(url.pathname + url.search);
         return;
-      } else if (next.title) {
+      }
+      const detail = next.title ?? next.path.at(-1);
+      if (detail) {
+        const credits = await allCredits(detail.id, context, operation);
+        operation.check();
+        detail.cast = credits.filter(person => person.department.toLowerCase() === 'cast').map(credit);
+        detail.crew = credits.filter(person => person.department.toLowerCase() !== 'cast').map(credit);
+      }
+      if (next.title) {
         // Continue watching supplies progress separately from the title record.
         if (sameHome && next.screen !== 'play') {
           const resume = homeRows.find(row => row.id === 'continue-watching')?.items.find(entry => entry.id === next.title?.id);
           next.title.progress ??= resume?.progress;
         }
-        const credits = await allCredits(next.title.id, context, operation);
-        operation.check();
-        const cast = credits.filter(person => person.department.toLowerCase() === 'cast').map(credit);
-        const crew = credits.filter(person => person.department.toLowerCase() !== 'cast').map(credit);
-        operation.check();
-        next.title.cast = cast; next.title.crew = crew;
       } else if (next.screen === 'home') {
         if (sameHome && returning(url.pathname + url.search)) {
           rows = homeRows;
@@ -279,7 +281,7 @@
       }
       await tick();
       if (current === generation && next.screen !== 'search') viewReady(url.pathname + url.search);
-      if (refreshing && (next.title || next.screen !== 'search' || !next.query.trim())) completeRefresh();
+      if (refreshing && (next.title || next.screen !== 'search' || (!next.query.trim() && !next.person))) completeRefresh();
     } catch (cause) {
       if (current !== generation || cause instanceof MetadataCancelled) return;
       operation.stop(cause instanceof Error ? cause : new Error(String(cause)));
@@ -320,16 +322,16 @@
        {#if playing}
          <PlaybackScreen itemId={location.title.id} title={location.title.title} context={scope(location.library.id, location.sourceId)} {beginning} onClose={closePlayer} />
        {:else}
-         <Detail item={location.title} onPlay={fromStart => { beginning = !!fromStart; playing = true; }} />
+         <Detail item={location.title} personLink={person => personHref(location, person)} onPlay={fromStart => { beginning = !!fromStart; playing = true; }} />
          <button onclick={closePlayer}>Back to details</button>
        {/if}
     {:else if location.title}
-      {#key `${location.title.id}:${location.sourceId}:${location.library.id}`}<Detail item={location.title} context={scope(location.library.id, location.sourceId)} onPlay={play} />{/key}
+      {#key `${location.title.id}:${location.sourceId}:${location.library.id}`}<Detail item={location.title} personLink={person => personHref(location, person)} onPlay={play} />{/key}
     {:else if location.screen === 'search'}
-      {#if searchCapabilities && metadataOperation}<Search bind:this={search} {location} {libraries} capabilities={searchCapabilities} operation={metadataOperation} refreshVersion={version} onReadComplete={completeRefresh} onRetry={() => version++} />{/if}
+      {#if searchCapabilities && metadataOperation}<Search bind:this={search} {location} {libraries} capabilities={searchCapabilities} operation={metadataOperation} refreshVersion={version} onBack={back} onReadComplete={completeRefresh} onRetry={() => version++} />{/if}
     {:else}
        {#if current}
-         <Detail item={current} />
+         <Detail item={current} personLink={person => personHref(location, person)} />
          {#if items.length}<h2>{current.kind === 'Series' ? 'Seasons' : 'Episodes'}</h2>{/if}
        {:else}
          <div class="page-header" class:sr-only={location.screen === 'home'}><h1>{location.screen === 'home' ? 'Home' : location.library.id === 'all' ? 'Libraries' : location.library.title}</h1>

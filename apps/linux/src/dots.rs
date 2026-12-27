@@ -10,18 +10,19 @@ use std::{
 
 pub const YOU: gdk::RGBA = gdk::RGBA::new(0.980, 0.961, 0.922, 1.0);
 pub const SYSTEM: gdk::RGBA = gdk::RGBA::new(0.702, 0.780, 0.902, 1.0);
+const CORAL: gdk::RGBA = gdk::RGBA::new(1., 122. / 255., 105. / 255., 1.);
 const GREY: gdk::RGBA = gdk::RGBA::new(0.62, 0.65, 0.72, 1.0);
 
 const LOADING_DELAY_US: i64 = 120_000;
 const LOADING_FADE_US: f32 = 220_000.0;
-const LOADING_SWEEP_US: i64 = 1_600_000;
+const LOADING_SWEEP_US: i64 = 1_400_000;
 const ACTIVITY_SWEEP_US: i64 = 1_400_000;
 
 const GLYPHS: [[u8; 7]; 10] = [
     [14, 17, 19, 21, 25, 17, 14],
     [4, 12, 4, 4, 4, 4, 14],
     [14, 17, 1, 2, 4, 8, 31],
-    [31, 2, 4, 2, 1, 17, 14],
+    [30, 1, 1, 14, 1, 1, 30],
     [2, 6, 10, 18, 31, 2, 2],
     [31, 16, 30, 1, 1, 17, 14],
     [6, 8, 16, 30, 17, 17, 14],
@@ -311,17 +312,16 @@ fn glyph(letter: char, pitch: f32) -> gdk::Texture {
         for column in 0..width {
             let on = match rows {
                 Some(rows) => rows[row as usize] >> (4 - column) & 1 == 1,
-                None => matches!(row, 2 | 4),
+                None => matches!(row, 2 | 5),
             };
-            if !on && rows.is_none() {
+            if !on {
                 continue;
             }
-            let (radius, alpha) = if on { (0.38, 0.95) } else { (0.14, 0.2) };
             canvas.dot(
                 (column as f32 + 0.5) * pitch,
                 (row as f32 + 0.5) * pitch,
-                radius * pitch,
-                faded(YOU, alpha),
+                0.405 * pitch,
+                YOU,
             );
         }
     }
@@ -358,6 +358,174 @@ impl Digits {
     }
 }
 
+fn control(name: &str, pixels: usize) -> Option<Canvas> {
+    let mut canvas = Canvas::new(pixels, pixels);
+    if name == "play" {
+        let scale = pixels as f32 / 104.;
+        for i in 0..5 {
+            for j in 0..5 - i {
+                canvas.dot(
+                    (16. + 20. * i as f32) * scale,
+                    (52. + 14. * (j as f32 - 2. + i as f32 / 2.)) * scale,
+                    6.2 * scale,
+                    if i == 4 { CORAL } else { YOU },
+                );
+            }
+        }
+        return Some(canvas);
+    }
+    let skip = matches!(name, "backward" | "forward");
+    let error = matches!(name, "error" | "network-error-symbolic");
+    let pitch = pixels as f32
+        / if skip {
+            19.
+        } else if error {
+            9.
+        } else {
+            17.
+        };
+    let mut dot = |x: i32, y: i32| {
+        canvas.dot(
+            (x as f32 + 0.5) * pitch,
+            (y as f32 + 0.5) * pitch,
+            if skip { 0.46 } else { 0.405 } * pitch,
+            if error { CORAL } else { YOU },
+        );
+    };
+    let mut line = |x: i32, y: i32, u: i32, v: i32| {
+        let steps = (x - u).abs().max((y - v).abs()).max(1);
+        for i in 0..=steps {
+            dot(x + (u - x) * i / steps, y + (v - y) * i / steps);
+        }
+    };
+    match name {
+        "backward" | "forward" => {
+            let sign = if name == "forward" { -1 } else { 1 };
+            for i in 0..=34 {
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * 0.135;
+                dot(
+                    9 + sign * (8. * a.cos()).round() as i32,
+                    10 + (8. * a.sin()).round() as i32,
+                );
+            }
+            for i in 1..=2 {
+                dot(9 + sign * i, 2 - i);
+                dot(9 + sign * i, 2 + i);
+            }
+            for (start, glyph) in [(4, GLYPHS[3]), (10, GLYPHS[0])] {
+                for (y, row) in glyph.iter().enumerate() {
+                    for x in 0..5 {
+                        if row & (16 >> x) != 0 {
+                            dot(start + x, 7 + y as i32);
+                        }
+                    }
+                }
+            }
+        }
+        "pause" => {
+            for x in [3, 4, 5, 11, 12, 13] {
+                line(x, 2, x, 14);
+            }
+        }
+        "back" => {
+            line(1, 8, 15, 8);
+            line(1, 8, 7, 2);
+            line(1, 8, 7, 14);
+        }
+        "settings" => {
+            for y in [3, 8, 13] {
+                let x = if y == 8 { 11 } else { 5 };
+                line(1, y, x - 3, y);
+                line(x + 3, y, 15, y);
+                for d in [-1, 1] {
+                    line(x - 1, y + d, x + 1, y + d);
+                    line(x + d, y - 1, x + d, y + 1);
+                }
+            }
+        }
+        "subtitles" => {
+            line(0, 2, 16, 2);
+            line(0, 14, 16, 14);
+            line(0, 2, 0, 14);
+            line(16, 2, 16, 14);
+            line(3, 8, 6, 8);
+            line(9, 8, 13, 8);
+            line(4, 11, 12, 11);
+        }
+        "volume" | "muted" => {
+            for x in 1..9 {
+                let n = 2.max(x - 2);
+                line(x, 8 - n, x, 8 + n);
+            }
+            if name == "muted" {
+                line(11, 6, 15, 10);
+                line(11, 10, 15, 6);
+            } else {
+                for x in [11, 14] {
+                    for y in (9 - x)..=(x - 9) {
+                        dot(
+                            x + 1 - ((y * y) as f32 / (x - 6) as f32).round() as i32,
+                            8 + y,
+                        );
+                    }
+                }
+            }
+        }
+        "fullscreen" | "restore" => {
+            for x in [1, 15] {
+                for y in [2, 14] {
+                    let u = x + if x < 8 { 5 } else { -5 };
+                    let v = y + if y < 8 { 5 } else { -5 };
+                    if name == "restore" {
+                        line(u, v, x, v);
+                        line(u, v, u, y);
+                    } else {
+                        line(x, y, u, y);
+                        line(x, y, x, v);
+                    }
+                }
+            }
+        }
+        "search" | "system-search-symbolic" => {
+            line(10, 10, 15, 15);
+            for i in 0..32 {
+                let a = i as f32 * std::f32::consts::TAU / 32.;
+                dot(
+                    6 + (5. * a.cos()).round() as i32,
+                    6 + (5. * a.sin()).round() as i32,
+                );
+            }
+        }
+        "go-home-symbolic" => {
+            line(1, 8, 8, 1);
+            line(8, 1, 15, 8);
+            line(3, 7, 3, 15);
+            line(13, 7, 13, 15);
+            line(3, 15, 6, 15);
+            line(10, 15, 13, 15);
+            line(6, 15, 6, 10);
+            line(10, 15, 10, 10);
+            line(6, 10, 10, 10);
+        }
+        "view-grid-symbolic" => {
+            for x in [1, 10] {
+                for y in [1, 10] {
+                    line(x, y, x + 5, y);
+                    line(x, y + 5, x + 5, y + 5);
+                    line(x, y, x, y + 5);
+                    line(x + 5, y, x + 5, y + 5);
+                }
+            }
+        }
+        "error" | "network-error-symbolic" => {
+            line(0, 0, 8, 8);
+            line(8, 0, 0, 8);
+        }
+        _ => return None,
+    }
+    Some(canvas)
+}
+
 mod icon {
     use super::*;
 
@@ -381,6 +549,9 @@ mod icon {
     impl Icon {
         /// The symbolic icon sampled once per grid cell, redrawn as dots.
         fn draw(&self, pixels: usize) -> Option<gdk::Texture> {
+            if let Some(canvas) = control(&self.name.borrow(), pixels) {
+                return Some(canvas.texture());
+            }
             let widget = self.obj();
             let renderer = widget.native()?.renderer()?;
             let paintable = gtk::IconTheme::for_display(&widget.display()).lookup_icon(
@@ -442,6 +613,12 @@ glib::wrapper! {
         @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 impl Icon {
+    pub fn change(&self, name: &str) {
+        if *self.imp().name.borrow() != name {
+            self.imp().name.replace(name.into());
+            self.queue_draw();
+        }
+    }
     pub fn new(name: &str, size: i32) -> Self {
         let icon: Self = glib::Object::new();
         icon.imp().name.replace(name.into());
@@ -456,8 +633,8 @@ impl Icon {
 mod activity {
     use super::*;
 
-    const DOTS: usize = 7;
-    const PITCH: f32 = 10.0;
+    const DOTS: usize = 18;
+    const PITCH: f32 = 7.0;
 
     #[derive(Default)]
     pub struct Activity {
@@ -477,6 +654,10 @@ mod activity {
     impl WidgetImpl for Activity {
         fn map(&self) {
             self.parent_map();
+            if !self.obj().settings().is_gtk_enable_animations() {
+                self.time.set(ACTIVITY_SWEEP_US / 2);
+                return;
+            }
             let tick = self.obj().add_tick_callback(|widget, clock| {
                 widget.imp().time.set(clock.frame_time());
                 widget.queue_draw();
@@ -493,7 +674,7 @@ mod activity {
         }
         fn measure(&self, orientation: gtk::Orientation, _: i32) -> (i32, i32, i32, i32) {
             let size = match orientation {
-                gtk::Orientation::Vertical => PITCH as i32,
+                gtk::Orientation::Vertical => 2 * PITCH as i32,
                 _ => PITCH as i32 * DOTS as i32,
             };
             (size, size, -1, -1)
@@ -504,10 +685,12 @@ mod activity {
             for dot in 0..DOTS {
                 let along = dot as f32 / (DOTS - 1) as f32;
                 let near = (1.0 - (along - phase).abs() / 0.3).max(0.0);
-                let bounds = rect(dot as f32 * PITCH + 2.5, 2.5, 5.0, 5.0);
-                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, 2.5));
-                snapshot.append_color(&faded(SYSTEM, 0.25 + 0.75 * near), &bounds);
-                snapshot.pop();
+                for y in [1., 8.] {
+                    let bounds = rect(dot as f32 * PITCH + 1., y, 5.0, 5.0);
+                    snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(bounds, 2.5));
+                    snapshot.append_color(&faded(SYSTEM, 0.25 + 0.75 * near), &bounds);
+                    snapshot.pop();
+                }
             }
         }
     }
@@ -652,7 +835,12 @@ mod loading {
     impl WidgetImpl for Loading {
         fn map(&self) {
             self.parent_map();
-            self.animate();
+            if self.obj().settings().is_gtk_enable_animations() {
+                self.animate();
+            } else {
+                self.first.set(1);
+                self.time.set(LOADING_SWEEP_US / 2);
+            }
         }
         fn unmap(&self) {
             if let Some(tick) = self.tick.take() {
@@ -757,6 +945,24 @@ mod tests {
         assert_eq!(columns(""), 0);
         assert_eq!(columns("0:05"), 19);
         assert_eq!(columns("1:02:03"), 33);
+    }
+    #[test]
+    fn cropped_play_mark_has_five_rows_and_a_single_coral_tip() {
+        let mark = control("play", 104).unwrap();
+        let pixel = |x: usize, y: usize| {
+            let at = 4 * (y * mark.width + x);
+            &mark.pixels[at..at + 4]
+        };
+        for i in 0..5 {
+            for j in 0..5 - i {
+                let color = pixel(16 + 20 * i, 24 + 7 * i + 14 * j);
+                assert_eq!(color[3], 255);
+                assert_eq!(color[1] < 150, i == 4);
+            }
+        }
+        assert_eq!(pixel(16, 16)[3], 0);
+        assert_eq!(pixel(16, 88)[3], 0);
+        assert_eq!(pixel(96, 66)[3], 0);
     }
 
     #[test]

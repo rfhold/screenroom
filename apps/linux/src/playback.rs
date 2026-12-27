@@ -1140,9 +1140,13 @@ pub struct Player {
     footer: gtk::Revealer,
     menu: gtk::Popover,
     activity: dots::Activity,
+    feedback_icon: dots::Icon,
+    buffering_label: gtk::Label,
     feedback: gtk::Box,
     check: gtk::Button,
     fullscreen: gtk::Button,
+    subtitles: gtk::Button,
+    inline_volume: gtk::Scale,
     last_activity: Cell<Instant>,
     motion_activity: MotionActivity,
     accessible_chrome: Cell<Option<&'static str>>,
@@ -1184,10 +1188,82 @@ pub struct Player {
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
+    let size = match icon {
+        "pause" => 42,
+        "backward" | "forward" => 39,
+        _ => 30,
+    };
+    let button = gtk::Button::new();
+    button.set_child(Some(&dots::Icon::new(icon, size)));
     button.add_css_class("player-icon");
     name_control(&button, label);
     button
+}
+
+fn seek_meter(seek: &gtk::Scale) -> gtk::Overlay {
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(seek));
+    overlay.set_hexpand(true);
+    let stamp = gtk::Label::builder()
+        .css_classes(["seek-stamp"])
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .can_target(false)
+        .visible(false)
+        .build();
+    overlay.add_overlay(&stamp);
+    let at = Rc::new(Cell::new(0.0));
+    let position = at.clone();
+    overlay.connect_get_child_position(move |overlay, child| {
+        let width = child.measure(gtk::Orientation::Horizontal, -1).1;
+        let height = child.measure(gtk::Orientation::Vertical, width).1;
+        let x = ((position.get() * f64::from(overlay.width())) as i32 - width / 2)
+            .clamp(0, (overlay.width() - width).max(0));
+        Some(gtk::gdk::Rectangle::new(x, -height, width, height))
+    });
+    let hover = gtk::EventControllerMotion::new();
+    let show = move |scale: &gtk::Scale, stamp: &gtk::Label, fraction: f64| {
+        let t = fraction.clamp(0., 1.);
+        stamp.set_text(&clock((t * scale.adjustment().upper()) as u64));
+        at.set(t);
+        if let Some(parent) = stamp.parent() {
+            parent.queue_allocate()
+        }
+        stamp.set_visible(scale.is_sensitive());
+    };
+    let weak = seek.downgrade();
+    let tip = stamp.clone();
+    let motion = show.clone();
+    hover.connect_motion(move |_, x, _| {
+        if let Some(scale) = weak.upgrade() {
+            motion(
+                &scale,
+                &tip,
+                (x - 10.) / f64::from((scale.width() - 20).max(1)),
+            );
+        }
+    });
+    let tip = stamp.clone();
+    hover.connect_leave(move |_| tip.set_visible(false));
+    seek.add_controller(hover);
+    let tip = stamp.clone();
+    let focus = show.clone();
+    seek.connect_has_focus_notify(move |scale| {
+        if scale.has_focus() {
+            focus(
+                scale,
+                &tip,
+                scale.value() / scale.adjustment().upper().max(1.),
+            );
+        } else {
+            tip.set_visible(false)
+        }
+    });
+    seek.connect_change_value(move |scale, _, value| {
+        show(scale, &stamp, value / scale.adjustment().upper().max(1.));
+        gtk::glib::Propagation::Proceed
+    });
+    overlay
 }
 
 fn menu_button(label: &str) -> gtk::Button {
@@ -1354,11 +1430,10 @@ impl Player {
         heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
         heading.set_width_chars(1);
         heading.set_hexpand(true);
-        let fullscreen = icon_button("view-fullscreen-symbolic", "Enter fullscreen");
-        let close = icon_button("go-previous-symbolic", "Back to details");
+        let fullscreen = icon_button("fullscreen", "Enter fullscreen");
+        let close = icon_button("back", "Back to details");
         top.append(&close);
         top.append(&heading);
-        top.append(&fullscreen);
         let picture = media.video.clone();
         stage.set_child(Some(&picture));
         stage.add_overlay(&media.captions);
@@ -1378,31 +1453,39 @@ impl Player {
         feedback.set_valign(gtk::Align::Center);
         feedback.set_can_target(false);
         let activity = dots::Activity::new();
+        let feedback_icon = dots::Icon::new("play", 60);
+        let buffering_label = gtk::Label::new(Some("Buffering"));
+        buffering_label.set_accessible_role(gtk::AccessibleRole::Status);
+        buffering_label.set_visible(false);
+        status.set_halign(gtk::Align::Center);
+        feedback.append(&feedback_icon);
         feedback.append(&activity);
         feedback.append(&status);
+        feedback.append(&buffering_label);
         stage.add_overlay(&feedback);
         stage.set_measure_overlay(&feedback, false);
         let times = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         times.add_css_class("player-times");
-        let elapsed = dots::Digits::new("0:00", 28.0);
-        elapsed.set_hexpand(true);
+        let elapsed = dots::Digits::new("0:00", 21.0);
         let time = crate::home::label("0:00", "muted");
-        time.set_valign(gtk::Align::End);
+        time.set_wrap(false);
+        time.set_valign(gtk::Align::Center);
         times.append(&elapsed);
-        times.append(&time);
-        bottom.append(&times);
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
         seek.set_increments(5_000., 30_000.);
         seek.set_draw_value(false);
         crate::home::accessible_label(&seek, "Playback position");
-        bottom.append(&seek);
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let play = icon_button("media-playback-pause-symbolic", "Pause");
+        seek.add_css_class("seek");
+        times.append(&seek_meter(&seek));
+        times.append(&time);
+        bottom.append(&times);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let play = icon_button("pause", "Pause");
         play.add_css_class("main-transport");
-        let backward = icon_button("media-seek-backward-symbolic", "Back 30 seconds");
-        let forward = icon_button("media-seek-forward-symbolic", "Forward 30 seconds");
+        let backward = icon_button("backward", "Back 30 seconds");
+        let forward = icon_button("forward", "Forward 30 seconds");
         let mute = gtk::ToggleButton::new();
-        mute.set_icon_name("audio-volume-high-symbolic");
+        mute.set_child(Some(&dots::Icon::new("volume", 30)));
         mute.add_css_class("player-icon");
         name_control(&mute, "Mute");
         let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.05);
@@ -1410,19 +1493,28 @@ impl Player {
         volume.set_value(1.0);
         volume.set_draw_value(false);
         crate::home::accessible_label(&volume, "Volume");
-        controls.append(&play);
         controls.append(&backward);
+        controls.append(&play);
         controls.append(&forward);
+        controls.append(&mute);
+        let inline = gtk::Scale::new(gtk::Orientation::Horizontal, Some(&volume.adjustment()));
+        inline.set_draw_value(false);
+        inline.add_css_class("inline-volume");
+        inline.set_width_request(100);
+        crate::home::accessible_label(&inline, "Playback volume");
+        controls.append(&inline);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         controls.append(&spacer);
-        controls.append(&mute);
+        let subtitles = icon_button("subtitles", "Choose subtitles");
+        controls.append(&subtitles);
         let settings = gtk::MenuButton::builder()
-            .icon_name("emblem-system-symbolic")
+            .child(&dots::Icon::new("settings", 30))
             .build();
         settings.add_css_class("player-icon");
         name_control(&settings, "Audio, subtitles and playback settings");
         controls.append(&settings);
+        controls.append(&fullscreen);
         bottom.append(&controls);
         let footer = chrome(&bottom, gtk::Align::End);
         stage.add_overlay(&footer);
@@ -1453,6 +1545,23 @@ impl Player {
         options.set_margin_start(6);
         options.set_margin_end(6);
         let tracks = crate::home::column(4);
+        let menu_target = settings.downgrade();
+        let choices = tracks.downgrade();
+        subtitles.connect_clicked(move |_| {
+            if let Some(menu) = menu_target.upgrade() {
+                menu.popup();
+                if let Some(choices) = choices.upgrade() {
+                    let mut child = choices.first_child();
+                    while let Some(widget) = child {
+                        if widget.widget_name() == "subtitle-off" {
+                            widget.grab_focus();
+                            break;
+                        }
+                        child = widget.next_sibling();
+                    }
+                }
+            }
+        });
         options.append(&tracks);
         options.append(&crate::home::label("Volume", "muted"));
         options.append(&volume);
@@ -1525,9 +1634,13 @@ impl Player {
             footer,
             menu,
             activity,
+            feedback_icon,
+            buffering_label,
             feedback,
             check: check.clone(),
             fullscreen: fullscreen.clone(),
+            subtitles,
+            inline_volume: inline,
             last_activity: Cell::new(Instant::now()),
             motion_activity: MotionActivity::default(),
             accessible_chrome: Cell::new(None),
@@ -1927,11 +2040,13 @@ impl Player {
         mute.connect_toggled(move |button| {
             if let Some(p) = weak.upgrade() {
                 p.media.pipeline.set_property("mute", button.is_active());
-                button.set_icon_name(if button.is_active() {
-                    "audio-volume-muted-symbolic"
-                } else {
-                    "audio-volume-high-symbolic"
-                });
+                if let Some(icon) = button.child().and_downcast::<dots::Icon>() {
+                    icon.change(if button.is_active() {
+                        "muted"
+                    } else {
+                        "volume"
+                    });
+                }
                 name_control(button, if button.is_active() { "Unmute" } else { "Mute" });
             }
         });
@@ -2079,6 +2194,8 @@ impl Player {
             return;
         }
         use screenroom_linux::player_presentation::Visibility;
+        self.inline_volume.set_visible(self.stage.width() >= 720);
+        self.subtitles.set_visible(self.stage.width() >= 560);
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -2130,27 +2247,28 @@ impl Player {
         }
         let preparing = self.recovering.get()
             || !self.denied.get() && (self.preroll.get() || !self.started.get());
-        let waiting = preparing || self.buffering.get() && !self.paused.get();
+        let waiting = preparing
+            || self.buffering.get() && !self.paused.get()
+            || self.busy.get() && !self.attached.get();
         self.activity.set_visible(waiting);
+        self.feedback_icon
+            .change(if waiting { "play" } else { "error" });
         let explain = preparing || self.denied.get() || !self.attached.get();
+        self.buffering_label.set_visible(waiting && !explain);
         self.status.set_visible(explain);
         self.feedback.set_visible(explain || waiting);
         self.check.set_visible(self.denied.get());
-        self.play.set_icon_name(if self.paused.get() {
-            "media-playback-start-symbolic"
-        } else {
-            "media-playback-pause-symbolic"
-        });
+        if let Some(icon) = self.play.child().and_downcast::<dots::Icon>() {
+            icon.change(if self.paused.get() { "play" } else { "pause" });
+        }
         name_control(
             &self.play,
             if self.paused.get() { "Resume" } else { "Pause" },
         );
         let fullscreen = window.is_fullscreen();
-        self.fullscreen.set_icon_name(if fullscreen {
-            "view-restore-symbolic"
-        } else {
-            "view-fullscreen-symbolic"
-        });
+        if let Some(icon) = self.fullscreen.child().and_downcast::<dots::Icon>() {
+            icon.change(if fullscreen { "restore" } else { "fullscreen" });
+        }
         name_control(
             &self.fullscreen,
             if fullscreen {
@@ -2652,6 +2770,7 @@ impl Player {
                     .iter()
                     .any(|track| track.kind == core::PlaybackTrackKind::Subtitle && track.selected);
                 let off = menu_button(if selected { "Off · selected" } else { "Off" });
+                off.set_widget_name("subtitle-off");
                 if selected {
                     off.add_css_class("track-selected");
                 }

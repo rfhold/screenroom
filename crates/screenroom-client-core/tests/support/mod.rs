@@ -70,6 +70,20 @@ impl wire::catalog_service_server::CatalogService for TransportDouble {
     ) -> Result<Response<wire::ListCreditsResponse>, Status> {
         Err(Status::unimplemented("not a fixture API"))
     }
+    async fn search_people(
+        &self,
+        r: Request<wire::SearchPeopleRequest>,
+    ) -> Result<Response<wire::SearchPeopleResponse>, Status> {
+        self.record(&r, "people").await;
+        Ok(Response::new(wire::SearchPeopleResponse::default()))
+    }
+    async fn list_person_titles(
+        &self,
+        r: Request<wire::ListPersonTitlesRequest>,
+    ) -> Result<Response<wire::ListPersonTitlesResponse>, Status> {
+        self.record(&r, "person_titles").await;
+        Ok(Response::new(wire::ListPersonTitlesResponse::default()))
+    }
     async fn list_artwork(
         &self,
         _: Request<wire::ListArtworkRequest>,

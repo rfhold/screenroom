@@ -10,7 +10,17 @@ import kotlinx.coroutines.ensureActive
 import org.screenroom.core.*
 
 internal typealias Art = Artwork
-internal data class Person(val name: String, val role: String, val art: Art?)
+internal typealias Person = Credit
+internal enum class SearchMode { All, Titles, People }
+internal data class SearchState(
+    val query: String = "", val methods: Methods = Methods(), val settings: Boolean = false,
+    val source: String = "", val types: Set<String> = emptySet(),
+    val mode: SearchMode = SearchMode.All, val person: Person? = null,
+) {
+    val wantsPeople get() = person == null && mode != SearchMode.Titles && query.isNotBlank()
+    val wantsTitles get() = person != null || mode != SearchMode.People && query.isNotBlank()
+    fun filterBy(person: Person?) = copy(query = "", settings = false, mode = SearchMode.All, person = person)
+}
 internal data class HomeSection(val title: String, val items: List<Title>, val error: String?, val id: String)
 internal data class TitleDetail(val item: Title, val ancestors: List<Title>)
 internal typealias Rights = org.screenroom.core.Rights
@@ -56,7 +66,6 @@ internal fun SearchCapabilities.allowedSource(source: String) = sources.firstOrN
 internal fun sourceLabel(source: String) = if (source == "all") "All" else source.replaceFirstChar { it.uppercase() }
 internal fun validLink(url: String): Boolean = try { java.net.URI(url).let { it.scheme in setOf("http", "https") && !it.host.isNullOrBlank() && it.userInfo == null && it.port in -1..65535 && url.none(Char::isISOControl) } } catch (_: Exception) { false }
 internal fun providerStatus(status: String): String? = when (status.lowercase()) {
-    "source_supplied" -> "Listing supplied by Jellyfin"
     "available" -> "Listing available"
     "unavailable" -> "Listing unavailable"
     "unverified" -> "Listing unverified"
@@ -65,7 +74,11 @@ internal fun providerStatus(status: String): String? = when (status.lowercase())
 internal data class ProviderPresentation(val label: String, val url: String?)
 internal fun ProviderReference.presentation(rating: Rating?, score: String): ProviderPresentation = ProviderPresentation(
     if (rating?.provider?.equals(provider, ignoreCase = true) == true) "$provider · $score" else provider,
-    url.takeIf(::validLink))
+    url.takeIf { validLink(it) && when (provider.lowercase()) {
+        "imdb" -> it.matches(Regex("https://(www\\.)?imdb\\.com/title/tt[0-9]+/?"))
+        "tmdb" -> it.matches(Regex("https://(www\\.)?themoviedb\\.org/(movie|tv)/[0-9]+/?"))
+        else -> true
+    } })
 
 internal class CoreStore(endpoint: String, userId: String, private val settingsStore: SettingsStore) {
     private val config = ClientConfig(endpoint, userId, 3000u)
@@ -133,8 +146,8 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
             val result = coreRequest { client.listCredits(id, org.screenroom.core.Page(100u, token), scope) }
             result.credits to result.nextPageToken
         }
-        val full = item.copy(cast = credits.filter { it.department.equals("cast", true) }.map { Person(it.name, it.role, it.artwork) },
-            crew = credits.filterNot { it.department.equals("cast", true) }.map { Person(it.name, it.role, it.artwork) })
+        val (cast, crew) = credits.partition { it.department.equals("cast", true) }
+        val full = item.copy(cast = cast, crew = crew)
         currentCoroutineContext().ensureActive()
         if (!detailRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
         TitleDetail(full, ancestors)

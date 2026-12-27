@@ -1,4 +1,31 @@
 use crate::catalog::{Item, Kind};
+use screenroom_client_core::{Credit, CreditPage};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchMode {
+    #[default]
+    All,
+    Titles,
+    People,
+}
+
+#[derive(Clone, Default)]
+pub struct People {
+    pub entries: Vec<Credit>,
+    pub paging: crate::paging::Paging,
+}
+impl People {
+    pub fn accept(&mut self, page: CreditPage) {
+        if let Ok(added) = self.paging.accept(
+            page.credits.iter().map(|p| p.id.clone()),
+            page.next_page_token,
+        ) {
+            let mut ids = added.into_iter().collect::<std::collections::HashSet<_>>();
+            self.entries
+                .extend(page.credits.into_iter().filter(|p| ids.remove(&p.id)));
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Library(pub String);
 impl Library {
@@ -33,6 +60,9 @@ pub struct State {
     pub detail: Option<String>,
     pub expanded: bool,
     pub query: String,
+    pub mode: SearchMode,
+    pub person: Option<Credit>,
+    pub people: People,
     pub search_pending: bool,
     pub query_debouncing: bool,
     pub search_revision: u64,
@@ -55,6 +85,9 @@ impl Default for State {
             detail: None,
             expanded: false,
             query: String::new(),
+            mode: SearchMode::All,
+            person: None,
+            people: People::default(),
             search_pending: false,
             query_debouncing: false,
             search_revision: 0,
@@ -77,6 +110,10 @@ impl State {
             .max(saved.search_revision)
             .wrapping_add(1);
         saved.query_debouncing = false;
+        if saved.people.paging.busy && saved.people.paging.next.is_empty() {
+            saved.people.paging.fail();
+        }
+        saved.people.paging.busy = false;
         *self = saved;
     }
     pub fn apply_capabilities(
@@ -119,13 +156,26 @@ impl State {
     }
     pub fn fresh_search(&mut self, library: Library) {
         self.navigate(Screen::Search, library);
+        self.person = None;
+        self.mode = SearchMode::All;
+        self.people = People::default();
+        self.search_error = None;
+        self.search_status.clear();
         self.query.clear();
         self.settings = false;
         self.result_ids.clear();
     }
+    pub fn has_query(&self) -> bool {
+        self.person.is_some() || !self.query.trim().is_empty()
+    }
+    pub fn wants_people(&self) -> bool {
+        self.person.is_none() && self.mode != SearchMode::Titles && self.has_query()
+    }
     pub fn edit_query(&mut self, query: String) -> u64 {
         self.search_revision += 1;
-        self.search_pending = !query.trim().is_empty();
+        self.search_pending = self.person.is_some() || !query.trim().is_empty();
+        self.people = People::default();
+        self.search_status.clear();
         self.query_debouncing = self.search_pending;
         self.query = query;
         self.result_ids.clear();
@@ -205,6 +255,69 @@ fn toggle_required(values: &mut [bool; 3], index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn person_filter_allows_blank_terms_and_restores_the_people_search() {
+        let mut state = State::default();
+        state.fresh_search(Library("library".into()));
+        assert!(!state.wants_people());
+        let revision = state.edit_query("Alex".into());
+        assert!(state.wants_people());
+        assert!(state.settle_query(revision));
+        state.mode = SearchMode::Titles;
+        assert!(!state.wants_people());
+        state.mode = SearchMode::People;
+        let person = Credit {
+            id: "person".into(),
+            name: "Alex".into(),
+            ..Default::default()
+        };
+        state.people.entries.push(person.clone());
+        let history = state.clone();
+        state.fresh_search(state.library.clone());
+        state.person = Some(person);
+        let filtered = state.edit_query(String::new());
+        assert!(state.has_query() && !state.wants_people() && state.search_pending);
+        let narrowed = state.edit_query("Movie".into());
+        assert!(!state.settle_query(filtered));
+        assert!(state.settle_query(narrowed));
+        assert_eq!(state.person.as_ref().unwrap().id, "person");
+        state.restore(history);
+        assert!(state.search_revision > narrowed);
+        assert!(state.mode == SearchMode::People && state.wants_people());
+        assert_eq!(state.query, "Alex");
+        assert_eq!(state.library.id(), "library");
+        assert_eq!(state.people.entries[0].id, "person");
+        assert!(state.person.is_none());
+    }
+    #[test]
+    fn people_pages_keep_namesakes_and_ignore_duplicate_ids() {
+        let mut people = People::default();
+        let page = |ids: &[&str]| CreditPage {
+            next_page_token: "next".into(),
+            credits: ids
+                .iter()
+                .map(|id| Credit {
+                    id: id.to_string(),
+                    name: "Alex".into(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        people.accept(page(&["a", "a", "b"]));
+        assert_eq!(people.paging.begin().as_deref(), Some("next"));
+        people.paging.fail();
+        assert_eq!(people.paging.begin().as_deref(), Some("next"));
+        people.accept(page(&["b", "c"]));
+        assert!(people.paging.stopped);
+        assert_eq!(
+            people
+                .entries
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+    }
     #[test]
     fn history_restores_scope_search_options_results_and_invalidates_old_reads() {
         let mut state = State::default();

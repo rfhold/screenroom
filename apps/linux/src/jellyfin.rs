@@ -108,6 +108,7 @@ impl App {
             "muted",
         ));
         if state.busy {
+            panel.append(&crate::dots::Activity::new());
             panel.append(&label(
                 if state.reconcile_pending {
                     "Checking your profile change…"
@@ -118,6 +119,7 @@ impl App {
             ));
         }
         if state.error {
+            panel.append(&crate::dots::Icon::new("error", 36));
             panel.append(&label(
                 if state.reconcile_pending {
                     "Couldn’t confirm your profile change. Check which profile is linked before trying again."

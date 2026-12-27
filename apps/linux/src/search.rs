@@ -1,16 +1,34 @@
 use crate::home::{App, accessible_label, clear, column, empty, flow, label};
-use crate::state::Screen;
+use crate::state::{Screen, SearchMode};
 use adw::prelude::*;
 use std::{rc::Rc, time::Duration};
 
-fn searching() -> gtk::Box {
+fn searching(mode: SearchMode) -> gtk::Box {
     let waiting = column(12);
-    waiting.append(&label("Searching titles…", "status"));
+    waiting.append(&crate::dots::Activity::new());
+    waiting.append(&label(
+        if mode == SearchMode::People {
+            "Searching people…"
+        } else {
+            "Searching titles…"
+        },
+        "status",
+    ));
     waiting.append(&crate::dots::Loading::new(crate::dots::Shape::Grid));
     waiting
 }
 
 impl App {
+    pub fn reset_search(self: &Rc<Self>) {
+        self.cancel_search();
+        self.generation.advance();
+        let query = self.state.borrow().query.clone();
+        self.state.borrow_mut().edit_query(query);
+        self.render();
+        self.focus_content();
+        self.request_search();
+    }
+
     pub fn search(self: &Rc<Self>) -> gtk::Box {
         let content = column(20);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -19,7 +37,13 @@ impl App {
         heading.append(&title);
         content.append(&heading);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        toolbar.add_css_class("search-bar");
+        toolbar.append(&crate::dots::Icon::new("search", 25));
         let state = self.state.borrow();
+        let ordinary = state.person.is_none() && state.mode != SearchMode::People;
+        if let Some(person) = &state.person {
+            toolbar.append(&self.person_chip(person));
+        }
         let capabilities = self.capabilities.borrow().clone();
         let search_label = if state.library.id().is_empty() {
             "Search all libraries".to_owned()
@@ -27,7 +51,15 @@ impl App {
             format!("Search {}", state.library.label())
         };
         let entry = gtk::Entry::builder()
-            .placeholder_text(&search_label)
+            .placeholder_text(if state.person.is_some() {
+                "Filter titles"
+            } else {
+                match state.mode {
+                    SearchMode::All => "Titles or people",
+                    SearchMode::Titles => "Titles",
+                    SearchMode::People => "People",
+                }
+            })
             .text(&state.query)
             .max_length(
                 self.capabilities
@@ -46,11 +78,41 @@ impl App {
         clear_button.set_widget_name("clear-query");
         clear_button.set_visible(!state.query.is_empty());
         toolbar.append(&clear_button);
-        let settings = gtk::ToggleButton::with_label("Search settings");
+        let settings = gtk::ToggleButton::new();
+        settings.set_child(Some(&crate::dots::Icon::new("settings", 24)));
+        settings.set_tooltip_text(Some("Search settings"));
+        accessible_label(&settings, "Search settings");
+        settings.set_visible(ordinary || !crate::catalog::libraries().is_empty());
         settings.set_widget_name("search-options");
         settings.set_active(state.settings);
         toolbar.append(&settings);
         content.append(&toolbar);
+        if state.person.is_none() {
+            let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            for (mode, name) in [
+                (SearchMode::All, "All"),
+                (SearchMode::Titles, "Titles"),
+                (SearchMode::People, "People"),
+            ] {
+                let tab = self.button(name, move |app| {
+                    if app.state.borrow().mode != mode {
+                        app.state.borrow_mut().mode = mode;
+                        app.reset_search();
+                    }
+                });
+                let active = state.mode == mode;
+                tab.update_state(&[gtk::accessible::State::Pressed(if active {
+                    gtk::AccessibleTristate::True
+                } else {
+                    gtk::AccessibleTristate::False
+                })]);
+                if active {
+                    tab.add_css_class("current-tab");
+                }
+                tabs.append(&tab);
+            }
+            content.append(&tabs);
+        }
         let results = column(20);
         let types = flow();
         let type_buttons: Vec<_> = ["Movies", "Shows", "Episodes"]
@@ -121,7 +183,7 @@ impl App {
                 button
             })
             .collect();
-        if !source_buttons.is_empty() {
+        if ordinary && !source_buttons.is_empty() {
             panel.append(&label("Source", "row-heading"));
             panel.append(&sources);
             panel.append(&label(
@@ -129,17 +191,18 @@ impl App {
                 "muted",
             ));
         }
-        if !type_buttons.is_empty() {
+        if ordinary && !type_buttons.is_empty() {
             panel.append(&label("Title types", "row-heading"));
             panel.append(&types);
         }
-        if !capabilities.methods.is_empty() {
+        if ordinary && !capabilities.methods.is_empty() {
             panel.append(&label("How to match", "row-heading"));
             panel.append(&label("Keep at least one match option selected.", "muted"));
         }
         let title_only = gtk::CheckButton::with_label("Title only");
         title_only.set_active(state.title_only);
-        if capabilities.methods.iter().any(|m| m == "title_only")
+        if ordinary
+            && capabilities.methods.iter().any(|m| m == "title_only")
             && capabilities
                 .methods
                 .iter()
@@ -169,10 +232,11 @@ impl App {
         .into_iter()
         .enumerate()
         .filter(|(i, _)| {
-            capabilities
-                .methods
-                .iter()
-                .any(|method| method == ["text", "fuzzy", "semantic"][*i])
+            ordinary
+                && capabilities
+                    .methods
+                    .iter()
+                    .any(|method| method == ["text", "fuzzy", "semantic"][*i])
         })
         .map(|(i, (title, help))| {
             let button = gtk::CheckButton::with_label(title);
@@ -312,11 +376,10 @@ impl App {
                     return;
                 };
                 clear(&output);
-                if entry.text().trim().is_empty() {
+                if !app.state.borrow().has_query() {
                     app.update_results(&output);
                     return;
                 }
-                output.append(&searching());
                 app.queue_results(revision);
             }
         });
@@ -345,10 +408,17 @@ impl App {
         clear(output);
         let state = self.state.borrow();
         if state.search_pending {
-            output.append(&searching());
+            output.append(&searching(state.mode));
             return;
         }
+        if state.wants_people() {
+            let people = column(6);
+            self.people_results.replace(people.downgrade());
+            self.update_people(&people);
+            output.append(&people);
+        }
         if let Some(error) = &state.search_error {
+            output.append(&crate::dots::Icon::new("error", 36));
             output.append(&label(error, "warning"));
             let retry = self.button("Retry search", |app| app.request_search());
             retry.set_halign(gtk::Align::Start);
@@ -356,18 +426,25 @@ impl App {
             return;
         }
         let results = state.results(&crate::catalog::catalog());
-        if state.query.trim().is_empty() {
+        if !state.has_query() {
             output.append(&empty(
                 "system-search-symbolic",
-                "Enter words to find a title.",
+                match state.mode {
+                    SearchMode::All => "Enter a title or person’s name.",
+                    SearchMode::Titles => "Enter words to find a title.",
+                    SearchMode::People => "Enter a person’s name.",
+                },
             ));
-        } else if results.is_empty() {
+        } else if results.is_empty()
+            && state.people.entries.is_empty()
+            && !state.people.paging.failed
+        {
             output.append(&empty(
                 "system-search-symbolic",
                 "No matches. Try another search.",
             ));
         }
-        if !state.query.trim().is_empty() {
+        if state.has_query() && state.mode != SearchMode::People {
             let notice = label(&result_summary(&state), "muted");
             notice.set_visible(!notice.text().is_empty());
             self.search_notice.replace(notice.downgrade());
@@ -377,6 +454,109 @@ impl App {
             output.append(&grid);
             output.append(&self.page_controls(true));
         }
+    }
+    fn update_people(self: &Rc<Self>, output: &gtk::Box) {
+        clear(output);
+        let state = self.state.borrow();
+        if let Some(section) = self.people_row("People", state.people.entries.iter()) {
+            output.append(&section);
+        }
+        let paging = &state.people.paging;
+        if paging.failed {
+            output.append(&crate::dots::Icon::new("error", 36));
+            output.append(&label("Couldn’t load people.", "warning"));
+        }
+        if paging.stopped {
+            output.append(&label("Try a narrower name to find more people.", "muted"));
+        }
+        if paging.failed || !paging.next.is_empty() {
+            let more = self.button(
+                if paging.failed {
+                    "Retry loading people"
+                } else {
+                    "Load more people"
+                },
+                |app| app.more_people(),
+            );
+            more.set_widget_name("more-people");
+            more.set_halign(gtk::Align::Start);
+            output.append(&more);
+            if paging.busy {
+                output.append(&crate::dots::Activity::new());
+            }
+        }
+    }
+    fn more_people(self: &Rc<Self>) {
+        let Ok(client) = self.client.clone() else {
+            return;
+        };
+        let scope = self.scope();
+        let (query, revision, page, first_new) = {
+            let mut state = self.state.borrow_mut();
+            let paging = &mut state.people.paging;
+            if paging.busy {
+                return;
+            }
+            let token = if paging.failed && paging.next.is_empty() {
+                paging.busy = true;
+                paging.failed = false;
+                String::new()
+            } else {
+                let Some(token) = paging.begin() else { return };
+                token
+            };
+            (
+                state.query.clone(),
+                state.search_revision,
+                screenroom_client_core::Page { size: 100, token },
+                state.people.entries.len(),
+            )
+        };
+        if let Some(output) = self.people_results.borrow().upgrade() {
+            if let Some(more) = output.last_child().and_downcast::<gtk::Button>() {
+                more.set_label("Loading people…");
+            }
+            output.append(&crate::dots::Activity::new());
+        }
+        let task = crate::backend::runtime().spawn(crate::backend::operation(async move {
+            client.search_people(query, page, scope).await
+        }));
+        self.people_task.replace(Some(task.abort_handle()));
+        let weak = Rc::downgrade(self);
+        gtk::glib::MainContext::default().spawn_local(async move {
+            let result = task.await;
+            let Some(app) = weak.upgrade() else { return };
+            {
+                let mut state = app.state.borrow_mut();
+                if state.search_revision != revision
+                    || state.screen != Screen::Search
+                    || state.detail.is_some()
+                {
+                    return;
+                }
+                match result {
+                    Ok(Ok(page)) => state.people.accept(page),
+                    _ => state.people.paging.fail(),
+                }
+            }
+            if let Some(output) = app.people_results.borrow().upgrade() {
+                let focus = output
+                    .root()
+                    .and_then(|window| window.focus())
+                    .filter(|widget| widget.is_ancestor(&output))
+                    .map(|widget| widget.widget_name());
+                app.update_people(&output);
+                if output.first_child().is_none() {
+                    output.append(&label("No people found.", "muted"));
+                    if focus.is_some() {
+                        app.focus_content();
+                    }
+                } else if let Some(focus) = focus {
+                    crate::home::navigation::restore_people_focus(&output, &focus, first_new);
+                }
+            }
+            app.request_artwork();
+        });
     }
     fn options_changed(self: &Rc<Self>) {
         self.save_preferences();
@@ -408,15 +588,21 @@ impl App {
         let Ok(client) = self.client.clone() else {
             return;
         };
+        let scope = self.scope();
+        let person = self.state.borrow().person.as_ref().map(|p| p.id.clone());
+        let people = !append && self.state.borrow().wants_people();
+        let titles = self.state.borrow().mode != SearchMode::People;
         let (request, revision) = {
             let mut state = self.state.borrow_mut();
-            if state.query.trim().is_empty() {
+            if !state.has_query() {
                 state.result_ids.clear();
                 return;
             }
             if !append {
                 state.search_revision += 1;
                 state.result_ids.clear();
+                state.people = Default::default();
+                state.search_status.clear();
             }
             state.search_pending = !append;
             state.query_debouncing = false;
@@ -454,9 +640,40 @@ impl App {
         } else if let Some(output) = self.search_results.borrow().upgrade() {
             self.update_results(&output);
         }
-        let task = crate::backend::runtime().spawn(crate::backend::operation(async move {
-            client.search(request).await
-        }));
+        let task = crate::backend::runtime().spawn(async move {
+            let names = people.then(|| (client.clone(), request.query.clone(), scope.clone()));
+            tokio::join!(
+                async {
+                    let (client, query, scope) = names?;
+                    let page = Page {
+                        size: 100,
+                        token: String::new(),
+                    };
+                    Some(crate::backend::operation(client.search_people(query, page, scope)).await)
+                },
+                crate::backend::operation(async move {
+                    if let Some(id) = person {
+                        let page = client
+                            .list_person_titles(
+                                id,
+                                request.query,
+                                request.page.unwrap_or_default(),
+                                scope,
+                            )
+                            .await?;
+                        Ok(screenroom_client_core::SearchPage {
+                            items: page.items,
+                            next_page_token: page.next_page_token,
+                            ..Default::default()
+                        })
+                    } else if titles {
+                        client.search(request).await
+                    } else {
+                        Ok(screenroom_client_core::SearchPage::default())
+                    }
+                })
+            )
+        });
         let weak = Rc::downgrade(self);
         self.search_task.replace(Some(task.abort_handle()));
         gtk::glib::MainContext::default().spawn_local(async move {
@@ -474,6 +691,14 @@ impl App {
                     return;
                 }
                 state.search_pending = false;
+                let result = result.map(|(people, titles)| {
+                    match people {
+                        Some(Ok(page)) => state.people.accept(page),
+                        Some(Err(_)) => state.people.paging.fail(),
+                        None => {}
+                    }
+                    titles
+                });
                 match result {
                     Ok(Ok(response)) => {
                         let accepted = app.search_paging.borrow_mut().accept(
@@ -528,6 +753,9 @@ impl App {
     pub fn cancel_search(&self) {
         self.state.borrow_mut().search_revision += 1;
         self.cancel_artwork();
+        if let Some(task) = self.people_task.borrow_mut().take() {
+            task.abort();
+        }
         if let Some(task) = self.search_task.borrow_mut().take() {
             task.abort();
         }
@@ -537,7 +765,10 @@ fn result_summary(state: &crate::state::State) -> String {
     let count = state.result_ids.len();
     let mut details = Vec::new();
     if count != 0 {
-        details.push(format!("{count} loaded in {}", state.library.label()));
+        details.push(format!(
+            "Titles · {count} loaded in {}",
+            state.library.label()
+        ));
     }
     if !state.search_status.is_empty() {
         details.push(state.search_status.clone());

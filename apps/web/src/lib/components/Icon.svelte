@@ -14,7 +14,6 @@
     menu: 'M3.5 6h17M3.5 12h17M3.5 18h17',
     sidebar: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16',
     filter: 'M3 7h3m6 0h9M3 17h10m6 0h2M12 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM19 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
-    play: 'M6 4.7Q6 2.6 8 3.7l12 7.2q1.8 1.1 0 2.2L8 20.3Q6 21.4 6 19.3Z',
     external: 'M14 4h6v6m0-6L10 14M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-4',
     film: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM7 3v18M17 3v18M3 12h18M3 7.5h4M3 16.5h4M17 7.5h4M17 16.5h4',
     warning: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7.5v5m0 3.5v.1'
@@ -22,12 +21,17 @@
 </script>
 
 <script lang="ts">
+  import PlayerIcon from './PlayerIcon.svelte';
   let { name, size = 22 }: { name: keyof typeof paths; size?: number } = $props();
 </script>
 
-<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={name === 'play' ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+{#if name === 'back' || name === 'search' || name === 'filter'}
+  <PlayerIcon name={name === 'filter' ? 'settings' : name} {size} />
+{:else}
+<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
   <path d={paths[name]} />
 </svg>
+{/if}
 
 <style>
   svg { flex: none; }

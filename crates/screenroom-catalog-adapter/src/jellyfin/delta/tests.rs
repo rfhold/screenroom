@@ -170,6 +170,7 @@ async fn supported_query_is_scoped_bounded_and_not_authoritative() {
         let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(params["MinDateLastSaved"], "2026-11-12T10:00:00.0000000Z");
         assert_eq!(params["SortBy"], "SortName,DateCreated");
+        assert!(params["Fields"].split(',').any(|field| field == "People"));
         assert_eq!(params["ParentId"], "shows");
         assert_eq!(params["Limit"], "1");
         assert_eq!(params["Recursive"], "true");
@@ -304,13 +305,20 @@ async fn metadata_revision_ignores_personal_state_but_tracks_artwork_and_ancestr
     metadata["Name"] = "Renamed".into();
     let mut ancestry = original.clone();
     ancestry["ParentId"] = "other-season".into();
-    for item in [original, watched, artwork, metadata, ancestry] {
+    let mut cast = original.clone();
+    cast["People"] =
+        serde_json::json!([{"Id":"p","Name":"Person","Type":"Actor","PrimaryImageTag":"a"}]);
+    let mut portrait = cast.clone();
+    portrait["People"][0]["PrimaryImageTag"] = "b".into();
+    for item in [
+        original, watched, artwork, metadata, ancestry, cast, portrait,
+    ] {
         rows.push(version("10.11.0"));
         rows.push(page(serde_json::json!([item]), 1, 0));
     }
     let (p, task) = fixture(rows).await;
     let mut revisions = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..7 {
         let result = p
             .library_delta_page(&library(), &mut checkpoint(1, 1, 1))
             .await
@@ -318,6 +326,7 @@ async fn metadata_revision_ignores_personal_state_but_tracks_artwork_and_ancestr
         revisions.push(result.page.items[0].revision.clone());
     }
     assert_eq!(revisions[0], revisions[1]);
+    assert_ne!(revisions[5], revisions[6]);
     for revision in &revisions[2..] {
         assert_ne!(revisions[0], *revision);
     }

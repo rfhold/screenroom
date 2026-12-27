@@ -339,6 +339,7 @@ pub fn view_context(
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
     overlay.set_child(Some(&frame));
+    frame.add_css_class("poster-placeholder");
     let fallback = gtk::Label::builder()
         .label(
             heading

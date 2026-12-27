@@ -13,7 +13,7 @@ Backend CatalogInfo, artwork credits, provenance, and rights APIs remain availab
 Item details and people omit per-item rights, provenance, artwork creators, licenses, and crop notices.
 All visible artwork bytes load through the core with explicit loading and failure states.
 An eight-request FIFO queue shares concurrent URL requests and retains a bounded byte cache. Cancellation releases queued or active work.
-The app contains no bundled catalog JSON, media, portraits, or provider branding. Native app icons and navigation glyphs remain local.
+The app bundles app icons, navigation glyphs, and TMDB and IMDb link logos. The core supplies catalog data, media references, and portraits.
 Movie and episode details offer native AVPlayer/AVKit playback through the shared client's public playback API.
 The apps have no authentication or direct native media-provider connection.
 Server-saved Jellyfin profile mappings select progress snapshots for the local user selector; they do not establish sign-in.
@@ -56,8 +56,12 @@ Provider identity, status, links, rating scale, vote counts, palette, and metada
 Missing vote counts remain distinct from zero votes. Missing colors use a neutral placeholder palette.
 The detail header uses two columns at 640 logical points of available content width.
 Narrow layouts place a smaller poster beside the title, with actions and synopsis below. Tablet and desktop posters use 200×300, and TV posters use 240×360.
-Cast and Crew span the content width below the header. Each section initially shows up to eight people.
-Adaptive people grids preserve full names, roles, initials, and character-still labels.
+The header shows TMDB and IMDb links for valid HTTPS title URLs. Select a logo to open the browser.
+On tvOS, select a logo to show a QR code and the URL. The app creates the code locally.
+Crew and Cast each occupy one horizontal row. Use the arrows or scroll to see more people.
+Each portrait includes the name and role. Initials stand in for absent portraits. Character stills retain their labels.
+Select a person to see their titles in the same library. Type a title to narrow the results.
+Remove the person chip to clear the filter. Back returns to the previous search or detail page.
 Episode cards show the series name and muted `S05:E09`, with the episode title below.
 Explicit season children show `E09` instead. Missing numbering context uses Episode without invented numbers.
 An explicit true watched state adds a poster check; playback progress remains separate.
@@ -72,7 +76,9 @@ After one write, the app invalidates reads and checks server state. Retry only r
 Unavailable linked profiles remain distinct from an unlinked selector. Confirmed or reconciled changes refresh Home reads.
 Continue Watching errors show a sanitized row message and Retry; other rows remain available.
 
-Search uses stable server library IDs and titles and waits 350 ms after query edits. Local settings supply selected types.
+Search offers **All**, **Titles**, and **People**. All shows separate pages of people and titles.
+The library applies to both. Catalog, media type, and search method filters apply to ordinary title searches.
+Search uses stable server library and person IDs and waits 350 ms after query edits. Local settings supply selected types.
 The server specifies the catalog choices, media types, search methods, and maximum query length.
 Open **Filters** to change the library, catalog or media types. Search methods include **Keyword match**, **Similar spellings**, **Search by meaning**, and **Title only**.
 The search field and **Clear search** remain outside **Filters**.
@@ -109,7 +115,10 @@ Unavailable tracks remain disabled. A compatible transport request remains expli
 
 Controls expose Play/Pause, backward and forward seek, mute, volume, track choices, session checks, and Stop.
 iOS and macOS also expose an absolute-position scrubber and fullscreen controls.
-iOS uses an over-fullscreen presentation; macOS uses native window fullscreen; tvOS already occupies the screen.
+iOS expands the same video view to the screen edges and hides system overlays. macOS uses native window fullscreen. tvOS occupies the screen.
+Compact touch screens put playback and seek controls in the center. Larger screens put them below the timeline.
+The dotted timeline shows elapsed time and a coral playhead. The native slider supports touch, keyboard, and VoiceOver input.
+Reduce Motion stops the animated dots on placeholders and status indicators.
 The tvOS remote Play/Pause command uses the same report-aware playback toggle as the onscreen control.
 Presentation transitions preserve the player, session, and event sequence without new playback requests.
 The app applies transport offsets once; a seek before the transport origin requests a new gateway timeline.

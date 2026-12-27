@@ -49,8 +49,9 @@ internal class PlayerChrome {
 
 internal data class PlayerToolbarLayout(val separateTracks: Boolean, val targetDp: Int)
 
-internal fun playerToolbarLayout(availableWidthDp: Float, television: Boolean): PlayerToolbarLayout {
+internal fun playerToolbarLayout(availableWidthDp: Float, television: Boolean, compact: Boolean = false): PlayerToolbarLayout {
     val preferred = if (television) 56 else 48
+    if (compact) return PlayerToolbarLayout(availableWidthDp >= 4 * preferred, preferred)
     val separate = availableWidthDp >= preferred * 7
     val target = if (!separate && availableWidthDp < preferred * 6) 48 else preferred
     return PlayerToolbarLayout(separate, target)

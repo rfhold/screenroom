@@ -244,6 +244,72 @@ async fn invalid_config_fails_before_loading_secrets() {
 }
 
 #[tokio::test]
+async fn catalog_people_keep_distinct_roles_and_skip_unidentified_entries() {
+    for (bytes, expected) in [(1024, 1), (1025, 0)] {
+        let dto: ItemDto = serde_json::from_value(serde_json::json!({
+            "Id":"film","Name":"Film","Type":"Movie",
+            "People":[{"Id":"person","Name":"x".repeat(bytes)}]
+        }))
+        .unwrap();
+        assert_eq!(people(dto.people).len(), expected);
+    }
+    let (p, task) = provider(
+        "200 OK",
+        r#"{"Items":[{"Id":"movie","Name":"Movie","Type":"Movie","People":[
+        null,{"Name":"Unknown"},{"Id":"missing-name"},{"Id":" ","Name":"No identity"},
+        {"Id":"p1","Name":" One ","Type":"Actor","Role":"Host","PrimaryImageTag":"photo"},
+        {"Id":"p1","Name":"One","Type":"Actor","Role":"Host"},
+        {"Id":"p1","Name":"One","Type":"Director"},
+        {"Id":"p2","Name":"Two","Type":"GuestStar","Role":"Guest"},
+        {"Id":"p3","Name":"Three","Type":"Writer","Role":"Screenplay"}
+    ]}]}"#,
+        "",
+        0,
+        4096,
+        1000,
+    )
+    .await;
+    let item = p.item_by_external_id("movie").await.unwrap();
+    assert!(task.await.unwrap().contains("%2CPeople"));
+    assert_eq!(item.people.len(), 4);
+    assert_eq!(item.people[0].name, "One");
+    assert_eq!(item.people[0].image_tag.as_deref(), Some("photo"));
+    assert_eq!(item.people[0].external_id, item.people[1].external_id);
+    assert_eq!(
+        item.people
+            .iter()
+            .map(|p| (p.department, p.role.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Cast", "Host"),
+            ("Crew", "Director"),
+            ("Cast", "Guest"),
+            ("Crew", "Screenplay")
+        ]
+    );
+    let dto: ItemDto =
+        serde_json::from_str(r#"{"Id":"m","Name":"Movie","Type":"Movie","People":null}"#).unwrap();
+    assert!(p.item(dto).unwrap().people.is_empty());
+}
+
+#[tokio::test]
+async fn portraits_use_the_person_primary_image() {
+    let (p, task) = provider("200 OK", "photo", "", 0, 100, 1000).await;
+    p.artwork_bytes(&Artwork {
+        item_id: "person".into(),
+        kind: "Portrait".into(),
+        tag: "v2".into(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        task.await
+            .unwrap()
+            .starts_with("GET /jellyfin/Items/person/Images/Primary?tag=v2 ")
+    );
+}
+
+#[tokio::test]
 async fn artwork_preserves_exact_bytes_and_uses_item_image_endpoint() {
     let (p, task) = provider("200 OK", "image-original", "", 0, 100, 1000).await;
     let bytes = p
@@ -345,9 +411,9 @@ async fn id_filtered_lookup_reconstructs_hierarchy_without_unsupported_direct_ro
                 filtered,
                 "must use one filtered request, not the unsupported direct route"
             );
-            assert!(
-                request.contains("Fields=Overview%2CProviderIds%2CParentId%2CDateCreated&Limit=1")
-            );
+            assert!(request.contains(
+                "Fields=Overview%2CProviderIds%2CParentId%2CDateCreated%2CPeople&Limit=1"
+            ));
         }
     });
     let episode = p.item_by_external_id("episode").await.unwrap();
@@ -433,7 +499,7 @@ async fn movies_offset_seventeen_explicitly_disables_collection_collapsing() {
             ("StartIndex", "17"),
             ("Limit", "1"),
             ("IncludeItemTypes", "Movie,Series,Season,Episode"),
-            ("Fields", "Overview,ProviderIds,ParentId,DateCreated"),
+            ("Fields", "Overview,ProviderIds,ParentId,DateCreated,People"),
             ("EnableTotalRecordCount", "true"),
             ("SortBy", "SortName,Id"),
             ("SortOrder", "Ascending"),

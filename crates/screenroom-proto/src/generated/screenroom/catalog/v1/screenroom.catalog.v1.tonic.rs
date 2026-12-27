@@ -7,6 +7,7 @@ pub mod browse_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -173,6 +174,7 @@ pub mod browse_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with BrowseServiceServer.
@@ -457,6 +459,7 @@ pub mod catalog_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -642,6 +645,64 @@ pub mod catalog_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn search_people(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SearchPeopleRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SearchPeopleResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.catalog.v1.CatalogService/SearchPeople",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "screenroom.catalog.v1.CatalogService",
+                        "SearchPeople",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn list_person_titles(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListPersonTitlesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListPersonTitlesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.catalog.v1.CatalogService/ListPersonTitles",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "screenroom.catalog.v1.CatalogService",
+                        "ListPersonTitles",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         pub async fn list_artwork(
             &mut self,
             request: impl tonic::IntoRequest<super::ListArtworkRequest>,
@@ -681,6 +742,7 @@ pub mod catalog_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with CatalogServiceServer.
@@ -709,6 +771,20 @@ pub mod catalog_service_server {
             request: tonic::Request<super::ListCreditsRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ListCreditsResponse>,
+            tonic::Status,
+        >;
+        async fn search_people(
+            &self,
+            request: tonic::Request<super::SearchPeopleRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SearchPeopleResponse>,
+            tonic::Status,
+        >;
+        async fn list_person_titles(
+            &self,
+            request: tonic::Request<super::ListPersonTitlesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListPersonTitlesResponse>,
             tonic::Status,
         >;
         async fn list_artwork(
@@ -976,6 +1052,97 @@ pub mod catalog_service_server {
                     };
                     Box::pin(fut)
                 }
+                "/screenroom.catalog.v1.CatalogService/SearchPeople" => {
+                    #[allow(non_camel_case_types)]
+                    struct SearchPeopleSvc<T: CatalogService>(pub Arc<T>);
+                    impl<
+                        T: CatalogService,
+                    > tonic::server::UnaryService<super::SearchPeopleRequest>
+                    for SearchPeopleSvc<T> {
+                        type Response = super::SearchPeopleResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SearchPeopleRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CatalogService>::search_people(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SearchPeopleSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.catalog.v1.CatalogService/ListPersonTitles" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListPersonTitlesSvc<T: CatalogService>(pub Arc<T>);
+                    impl<
+                        T: CatalogService,
+                    > tonic::server::UnaryService<super::ListPersonTitlesRequest>
+                    for ListPersonTitlesSvc<T> {
+                        type Response = super::ListPersonTitlesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListPersonTitlesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CatalogService>::list_person_titles(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListPersonTitlesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/screenroom.catalog.v1.CatalogService/ListArtwork" => {
                     #[allow(non_camel_case_types)]
                     struct ListArtworkSvc<T: CatalogService>(pub Arc<T>);
@@ -1069,6 +1236,7 @@ pub mod search_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -1203,6 +1371,7 @@ pub mod search_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with SearchServiceServer.

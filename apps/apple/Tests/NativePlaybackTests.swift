@@ -865,6 +865,11 @@ struct NativePlaybackTests {
         precondition(!engaged.televisionControlEngaged, "An explicit stage reveal does not inherit stale human engagement")
         let compact = NativePlayerStageLayout(size: CGSize(width: 320, height: 568), television: false)
         precondition(compact.controls == [.play, .backward, .forward, .mute, .session, .fullscreen])
+        precondition(compact.transport == [.backward, .play, .forward])
+        let television = NativePlayerStageLayout(size: CGSize(width: 1440, height: 810), television: true)
+        precondition(television.transport == [.backward, .play, .forward])
+        precondition(television.utilities == [.mute, .volume, .tracks, .session])
+        precondition(television.popup(for: .tracks).midX > 720)
         precondition(NativePlayerStageLayout.sessionMenus.contains(.volume) && NativePlayerStageLayout.sessionMenus.contains(.tracks),
                      "At 320 points, primary seek stays visible and session options expose volume and every track menu")
         precondition(NativePlayerStageLayout(size: CGSize(width: 1200, height: 700), television: false).controls == NativePlayerControl.allCases)

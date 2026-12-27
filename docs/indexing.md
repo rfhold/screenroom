@@ -42,11 +42,31 @@ Each enabled managed connection has one automatic policy. Nobody has to start, r
 | Time limit | The policy deadline, 24 hours by default. No run holds its source longer than 48 hours, whatever its snapshot says. |
 | Broken policy | An automatic policy that cannot start is put off by an hour and does not stop other sources. |
 
+### People and portraits
+
+Full scans and incremental polls request Jellyfin `People` with title metadata.
+The worker keeps up to 1,000 distinct credits per title in provider order and skips entries without a valid ID or name.
+Actors, guest stars and voice actors appear under Cast. Other jobs appear under Crew.
+The role uses Jellyfin's `Role` when present and falls back to `Type`.
+The catalog identifies each person by source and Jellyfin ID. Multiple titles and roles share that person.
+If a later credit omits the image tag, the catalog keeps the last known tag for that person.
+Credit and portrait tag changes affect the title metadata hash. They leave the search document unchanged.
+An earlier installation gains credits as each title returns in a poll or reconciliation.
+
+When the policy includes artwork, the final sweep checks each person with a `PrimaryImageTag` and a credit in scope.
+It queues one job per person who needs a portrait, after title artwork.
+The worker fetches the person's primary image and publishes both variants through the same checks as title artwork.
+Titles share the portrait. Poster repair excludes portraits.
+
 ### Artwork
 
 Each sync compares the provider images saved with every title against published artwork in one query, and queues only what is missing or changed.
 Published images are not downloaded or checked again. Repair with strategy `all` still verifies stored objects.
 One job downloads one image once and publishes both variants in one transaction.
+Each image attempt reserves one provider request, plus an identity check when the shared client needs verification.
+Before upload, the worker reserves three storage requests for PUT, HEAD and verification GET.
+If the budget runs out during those reservations, storage receives no request. The worker marks prior storage reservations `skipped` and retains their charges.
+The three storage receipts share the upload and verification result. Retries consume fresh reservations.
 Title posters are queued while the scan runs. The remaining images follow in this order: title posters, season posters, other title art, everything else.
 An image that failed in one sync is still missing, so the next sync queues it again.
 

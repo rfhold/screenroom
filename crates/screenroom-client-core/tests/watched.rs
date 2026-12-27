@@ -119,6 +119,18 @@ mod fresh_reads {
         ) -> Result<Response<wire::ListCreditsResponse>, Status> {
             Err(Status::unimplemented("unused"))
         }
+        async fn search_people(
+            &self,
+            _: Request<wire::SearchPeopleRequest>,
+        ) -> Result<Response<wire::SearchPeopleResponse>, Status> {
+            Err(Status::unimplemented("unused"))
+        }
+        async fn list_person_titles(
+            &self,
+            _: Request<wire::ListPersonTitlesRequest>,
+        ) -> Result<Response<wire::ListPersonTitlesResponse>, Status> {
+            Err(Status::unimplemented("unused"))
+        }
         async fn list_artwork(
             &self,
             _: Request<wire::ListArtworkRequest>,

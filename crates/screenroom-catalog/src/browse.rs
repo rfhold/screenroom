@@ -324,29 +324,73 @@ impl catalog_service_server::CatalogService for Catalog {
         } else {
             String::new()
         };
-        let people: Vec<_> = rows.iter().map(|row| row.person_id).collect();
-        let artwork = if people.is_empty() {
-            std::collections::BTreeMap::new()
-        } else {
-            self.media
-                .person_artwork(&scope, &people)
-                .await
-                .map_err(status)?
-        };
         Ok(Response::new(ListCreditsResponse {
-            credits: rows
-                .into_iter()
-                .map(|r| Credit {
-                    id: r.person_id.to_string(),
-                    name: r.name,
-                    role: r.role,
-                    department: r.department,
-                    artwork: artwork
-                        .get(&r.person_id)
-                        .cloned()
-                        .map(|row| mapping::artwork(row, &self.origin)),
-                })
-                .collect(),
+            credits: self.hydrate_credits(&scope, rows).await?,
+            next_page_token,
+        }))
+    }
+    async fn search_people(
+        &self,
+        request: Request<SearchPeopleRequest>,
+    ) -> Result<Response<SearchPeopleResponse>, Status> {
+        let r = request.into_inner();
+        let scope = page::request_scope(r.scope)?;
+        let query = screenroom_backend::embedding::preprocess(&r.query);
+        let binding = crate::search::compact_binding(&query, &scope, &["people".into()])?;
+        let (size, after) = page::decode(r.page.as_ref(), &binding)?;
+        let mut rows = self
+            .catalog
+            .search_people(&scope, &query, after.as_ref(), size + 1)
+            .await
+            .map_err(status)?;
+        let next_page_token = if rows.len() > size as usize {
+            rows.truncate(size as usize);
+            let last = rows.last().ok_or_else(|| Status::internal("pagination"))?;
+            page::encode(&binding, &(&last.name, last.person_id))?
+        } else {
+            String::new()
+        };
+        Ok(Response::new(SearchPeopleResponse {
+            credits: self.hydrate_credits(&scope, rows).await?,
+            next_page_token,
+        }))
+    }
+    async fn list_person_titles(
+        &self,
+        request: Request<ListPersonTitlesRequest>,
+    ) -> Result<Response<ListPersonTitlesResponse>, Status> {
+        let user = crate::progress::selected_user(request.metadata())?;
+        let r = request.into_inner();
+        let scope = page::request_scope(r.scope)?;
+        let person =
+            Uuid::parse_str(&r.person_id).map_err(|_| Status::invalid_argument("person id"))?;
+        let query = screenroom_backend::embedding::preprocess(&r.query);
+        let binding = crate::search::compact_binding(
+            &query,
+            &scope,
+            &["person_titles".into(), person.to_string()],
+        )?;
+        let (size, after) = page::decode(r.page.as_ref(), &binding)?;
+        let mut rows = self
+            .catalog
+            .person_titles(&scope, person, &query, after.as_ref(), size + 1)
+            .await
+            .map_err(status)?;
+        let next_page_token = if rows.len() > size as usize {
+            rows.truncate(size as usize);
+            let (day, last) = rows.last().ok_or_else(|| Status::internal("pagination"))?;
+            page::encode(&binding, &(day, &last.public_id))?
+        } else {
+            String::new()
+        };
+        Ok(Response::new(ListPersonTitlesResponse {
+            items: self
+                .hydrate_items(
+                    &scope,
+                    rows.into_iter().map(|(_, item)| item).collect(),
+                    user.as_deref(),
+                )
+                .await?,
             next_page_token,
         }))
     }
@@ -388,4 +432,35 @@ impl catalog_service_server::CatalogService for Catalog {
 
 fn invalid_notice() -> Status {
     Status::failed_precondition("invalid catalog notice configuration")
+}
+
+impl Catalog {
+    async fn hydrate_credits(
+        &self,
+        scope: &screenroom_backend::catalog::Scope,
+        rows: Vec<screenroom_backend::catalog::Credit>,
+    ) -> Result<Vec<Credit>, Status> {
+        let people: Vec<_> = rows.iter().map(|row| row.person_id).collect();
+        let artwork = if people.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            self.media
+                .person_artwork(scope, &people)
+                .await
+                .map_err(status)?
+        };
+        Ok(rows
+            .into_iter()
+            .map(|r| Credit {
+                id: r.person_id.to_string(),
+                name: r.name,
+                role: r.role,
+                department: r.department,
+                artwork: artwork
+                    .get(&r.person_id)
+                    .cloned()
+                    .map(|row| mapping::artwork(row, &self.origin)),
+            })
+            .collect())
+    }
 }

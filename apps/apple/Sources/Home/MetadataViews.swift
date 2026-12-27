@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(tvOS)
+import CoreImage
+#endif
 
 struct CoreImage: View {
     let url: String
@@ -8,7 +11,8 @@ struct CoreImage: View {
     var body: some View {
         Group {
             if let artwork { artwork.resizable() }
-            else { Color.clear }
+            else if catalog.failedArtwork.contains(url) { Color.clear }
+            else { DotActivity(placeholder: true).background(ScreenroomTheme.surface).accessibilityHidden(true) }
         }
         .task(id: "\(url)|\(catalog.artworkRevision)") {
             artwork = nil
@@ -35,107 +39,173 @@ struct CoreImage: View {
 
 struct ProviderRow: View {
     let record: MetadataRecord
-    @State private var expanded = false
-    private var score: String { record.score }
-    private var ratingDetail: String { record.ratingDetail }
+    #if os(tvOS)
+    @State private var selection: ProviderReference?
+    #endif
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { expanded.toggle() } label: {
-                Label(expanded ? "Hide details" : "Rating and sources", systemImage: expanded ? "chevron.up" : "chevron.down")
-                    .font(ScreenroomTheme.caption)
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { links }
+                VStack(alignment: .leading, spacing: 0) { links }
             }
-            .buttonStyle(DotButtonStyle(kind: .link))
-            .accessibilityLabel(expanded ? "Hide rating and sources" : "Show rating and sources")
-            .accessibilityIdentifier("metadata.info")
-            if expanded {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { providerReferences }
-                    VStack(alignment: .leading, spacing: 4) { providerReferences }
+            if let rating = record.rating {
+                Text("\(rating.provider) · \(record.score)\(rating.votes.map { " · \($0) votes" } ?? "")")
+                    .font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
+                    .accessibilityLabel(record.ratingDetail)
+            }
+        }
+        #if os(tvOS)
+        .fullScreenCover(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
+            if let selection, let url = providerLink(selection) {
+                ProviderCode(url: url, name: selection.provider) { self.selection = nil }
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder private var links: some View {
+        ForEach(["tmdb", "imdb"], id: \.self) { key in
+            if let provider = record.providers.first(where: { $0.provider.lowercased() == key && providerLink($0) != nil }),
+               let url = providerLink(provider) {
+                Group {
+                    #if os(tvOS)
+                    Button { selection = provider } label: { logo(key) }
+                    #else
+                    Link(destination: url) { logo(key) }
+                    #endif
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(ratingDetail)
-                    if !record.retrievedAt.isEmpty { Text("Metadata retrieved: \(record.retrievedAt)") }
-                    if !record.date.isEmpty { Text("Provider date: \(record.date)") }
-                    ForEach(Array(record.providers.enumerated()), id: \.offset) { _, provider in
-                        Text("\(provider.provider): \(providerStatus(provider.status))")
-                    }
-                }
-                .font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
-                .accessibilityElement(children: .combine).accessibilityIdentifier("metadata.disclosure")
+                .buttonStyle(DotButtonStyle(kind: .link))
+                .accessibilityLabel(key == "tmdb" ? "Open on TMDB" : "Open on IMDb")
+                .accessibilityIdentifier("metadata.\(key)")
             }
         }
     }
 
-    @ViewBuilder private var providerReferences: some View {
-        ForEach(Array(record.providers.enumerated()), id: \.offset) { _, provider in
-            Group {
-                if let url = externalURL(provider.url) {
-                    Link(destination: url) { providerLabel(provider, linked: true) }
-                } else { providerLabel(provider, linked: false) }
-            }
-            .buttonStyle(DotButtonStyle(kind: .link))
-            .accessibilityLabel("\(provider.provider): \(providerStatus(provider.status))\(record.rating?.provider.lowercased() == provider.provider.lowercased() ? "; user rating \(score)" : "")")
-        }
-        if let rating = record.rating, !record.providers.contains(where: { $0.provider.lowercased() == rating.provider.lowercased() }) {
-            Text("\(rating.provider) · \(score)").font(.caption)
-        }
-    }
-
-    private func providerLabel(_ provider: ProviderReference, linked: Bool) -> some View {
+    private func logo(_ key: String) -> some View {
         HStack(spacing: 6) {
-            Text(provider.provider).underline(linked)
-            if record.rating?.provider.lowercased() == provider.provider.lowercased() {
-                Text(score).foregroundStyle(ScreenroomTheme.status)
+            Image(key).resizable().scaledToFit()
+                .frame(width: (key == "tmdb" ? 75 : 47) * ScreenroomTheme.scale, height: 24 * ScreenroomTheme.scale)
+            Image(systemName: "arrow.up.right").font(.caption)
+        }.fixedSize().frame(minHeight: ScreenroomTheme.controlSize)
+    }
+}
+
+#if os(tvOS)
+private struct ProviderCode: View {
+    let url: URL
+    let name: String
+    let close: () -> Void
+    private var code: CGImage? {
+        guard let generator = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        generator.setValue(Data(url.absoluteString.utf8), forKey: "inputMessage")
+        guard let output = generator.outputImage else { return nil }
+        return CIContext().createCGImage(output, from: output.extent)
+    }
+    var body: some View {
+        VStack(spacing: 32) {
+            if let code {
+                Image(decorative: code, scale: 1).resizable().interpolation(.none).frame(width: 288, height: 288)
+                    .padding(42).background(.white)
+                Text("Scan to open \(name) on your phone.")
             }
-            if provider.status == "unavailable" || provider.status == "unverified" {
-                Text(providerStatus(provider.status)).foregroundStyle(.secondary)
+            Text(url.absoluteString).font(ScreenroomTheme.caption)
+            Button("Close", action: close).buttonStyle(DotButtonStyle())
+        }.onExitCommand(perform: close)
+    }
+}
+#endif
+
+struct Portrait: View {
+    let person: Credit
+    let size: CGFloat
+    var body: some View {
+        ZStack {
+            DotField()
+            Text(person.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
+                .font(.system(size: size * 0.34, weight: .medium)).shadow(radius: 3)
+            if let art = person.artwork, !art.url.isEmpty {
+                CoreImage(url: art.url).scaledToFill().frame(width: size, height: size)
             }
-        }
-        .font(.caption).frame(minHeight: ScreenroomTheme.controlSize)
+        }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
     }
 }
 
 struct PeopleView: View {
     let title: String
     let people: [Credit]
-    @State private var expanded = false
+    let compact: Bool
+    let focus: FocusState<String?>.Binding
+    let restored: String?
+    let select: (Credit, String, String) -> Void
+    @Environment(CatalogStore.self) private var catalog
+    @State private var position: Int?
+    @State private var restoredRevision: Int?
+    private func target(_ index: Int) -> String { "person.\(title).\(people[index].id).\(index)" }
     var body: some View {
         if !people.isEmpty {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(title).font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright).accessibilityAddTraits(.isHeader)
-                Spacer()
-                if people.count > 8 {
-                    Button(expanded ? "Show less" : "Show all \(people.count)") { expanded.toggle() }
-                        .frame(minHeight: ScreenroomTheme.controlSize)
-                        .accessibilityLabel(expanded ? "Show fewer \(title)" : "Show all \(title)")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(title).font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.cream).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    ForEach([-1, 1], id: \.self) { direction in
+                        Button {
+                            let destination = (position ?? 0) + direction * (compact ? 2 : 4)
+                            position = min(people.count - 1, max(0, destination))
+                        } label: {
+                            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
+                                .frame(width: ScreenroomTheme.controlSize)
+                        }.buttonStyle(DotButtonStyle(kind: .row))
+                            .accessibilityLabel(direction < 0 ? "Previous \(title)" : "More \(title)")
+                    }
                 }
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: ScreenroomTheme.personWidth - 12, maximum: ScreenroomTheme.personWidth + 24), spacing: 16, alignment: .top)], alignment: .leading, spacing: 24) {
-                ForEach(Array(people.prefix(expanded ? people.count : 8).enumerated()), id: \.offset) { _, person in
-                    VStack(alignment: .leading, spacing: 5) {
-                        ZStack {
-                            ScreenroomTheme.surface
-                            Text(person.name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined())
-                                .font(.title2.weight(.medium))
-                            if let art = person.artwork {
-                                CoreImage(url: art.url).scaledToFill()
-                            }
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: compact ? 10 : 22) {
+                        ForEach(people.indices, id: \.self) { index in
+                            card(people[index], index: index).id(index)
                         }
-                        .frame(width: ScreenroomTheme.personWidth - 12, height: ScreenroomTheme.personWidth - 12)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .accessibilityHidden(true)
-                        Text(person.name).font(ScreenroomTheme.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        Text(person.role).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted).fixedSize(horizontal: false, vertical: true)
-                        if person.artwork?.kind == "character still" { Text("Character still").font(.caption2).foregroundStyle(.secondary) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
-                    #if os(tvOS)
-                    .focusable()
-                    #endif
+                    }.scrollTargetLayout()
                 }
+                .scrollIndicators(.hidden)
+                .scrollPosition(id: $position, anchor: .leading)
+                .onChange(of: catalog.navigationRestorationRevision, initial: true) { _, revision in
+                    if restoredRevision != revision, let restored,
+                       let index = people.indices.first(where: { target($0) == restored }) {
+                        position = index
+                    }
+                }
+            }.id("row.\(title)")
+            #if os(tvOS)
+            .focusSection()
+            #endif
+        }
+    }
+
+    private func card(_ person: Credit, index: Int) -> some View {
+        let key = target(index)
+        return Button { select(person, "row.\(title)", key) } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Portrait(person: person, size: compact ? 84 : 104 * ScreenroomTheme.scale).padding(.bottom, 6)
+                Text(person.name).font((compact ? ScreenroomTheme.caption : ScreenroomTheme.body).weight(.semibold))
+                if !person.role.isEmpty {
+                    Text(person.role).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
+                }
+                if person.artwork?.kind == "character still" { Text("Character still").font(.caption2).foregroundStyle(.secondary) }
             }
+            .multilineTextAlignment(.leading)
+            .frame(width: compact ? 105 : ScreenroomTheme.personWidth, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true).padding(6)
         }
+        .buttonStyle(DotButtonStyle(kind: .row))
+        .focused(focus, equals: key)
+        .onAppear {
+            let revision = catalog.navigationRestorationRevision
+            guard restored == key, restoredRevision != revision else { return }
+            restoredRevision = revision
+            position = index
+            focus.wrappedValue = key
         }
+        .accessibilityHint("Search titles with \(person.name)")
+        .accessibilityIdentifier("person.\(title).\(person.id)")
     }
 }
 

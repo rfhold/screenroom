@@ -24,15 +24,15 @@ func externalURL(_ value: String) -> URL? {
     return url
 }
 
-func providerStatus(_ status: String) -> String {
-    switch status {
-    case "source_supplied": "Reference from Jellyfin"
-    case "verified": "Verified"
-    case "matched": "Matched"
-    case "unverified": "Unverified"
-    case "unavailable": "Unavailable"
-    default: "Status unknown"
+func providerLink(_ provider: ProviderReference) -> URL? {
+    let pattern: String
+    switch provider.provider.lowercased() {
+    case "imdb": pattern = #"^https://(www\.)?imdb\.com/title/tt[0-9]+/?$"#
+    case "tmdb": pattern = #"^https://(www\.)?themoviedb\.org/(movie|tv)/[0-9]+/?$"#
+    default: return nil
     }
+    guard provider.url.range(of: pattern, options: .regularExpression) != nil else { return nil }
+    return externalURL(provider.url)
 }
 
 func searchMethodLabel(_ value: String) -> String {
@@ -141,6 +141,8 @@ struct CardLabels: Equatable {
     var heading: String { [primary, number].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 
+enum SearchMode: String, CaseIterable { case all = "All", titles = "Titles", people = "People" }
+
 struct CatalogNavigationKey: Hashable {
     let screen: String
     let library: String
@@ -151,6 +153,8 @@ struct CatalogNavigationKey: Hashable {
     let methods: [String]
     let titleOnly: Bool
     var sourceID: String = ""
+    var mode: SearchMode = .titles
+    var personID: String = ""
 }
 
 struct CatalogNavigationMemory {
@@ -188,14 +192,27 @@ struct ItemPagination {
     var seen: Set<String> = []
     var pages = 0
     mutating func append(_ batch: [Item], next: String, to values: [CatalogItem]) throws -> [CatalogItem] {
+        try merge(batch.map(CatalogItem.init), next: next, into: values, id: \.id)
+    }
+    mutating func merge<T>(_ batch: [T], next: String, into values: [T], id: KeyPath<T, String>) throws -> [T] {
         guard pages < 512, values.count + batch.count <= 10000,
               next.isEmpty || !seen.contains(next) else { throw CocoaError(.fileReadCorruptFile) }
-        var ids = Set(values.map(\.id))
-        let appended = batch.filter { ids.insert($0.id).inserted }.map(CatalogItem.init)
+        var ids = Set(values.map { $0[keyPath: id] })
+        let appended = batch.filter { ids.insert($0[keyPath: id]).inserted }
         pages += 1
         if !next.isEmpty { seen.insert(next) }
         token = next
         return values + appended
+    }
+}
+
+struct PeopleResults {
+    var matches: [Credit] = []
+    var page = ItemPagination()
+    var error = ""
+
+    mutating func append(_ batch: CreditPage) throws {
+        matches = try page.merge(batch.credits, next: batch.nextPageToken, into: matches, id: \.id)
     }
 }
 
@@ -515,6 +532,7 @@ final class CatalogStore {
     var children: [CatalogItem] = []
     var credits: [Credit] = []
     var results: [CatalogItem] = []
+    var people = PeopleResults()
     var detail: CatalogItem?
     var preferences: ClientSettings?
     var capabilities: SearchCapabilities?
@@ -558,6 +576,7 @@ final class CatalogStore {
         let rows: [HomeRow]
         let items: [CatalogItem]
         let results: [CatalogItem]
+        let people: PeopleResults
         let detail: CatalogItem?
         let children: [CatalogItem]
         let credits: [Credit]
@@ -570,7 +589,10 @@ final class CatalogStore {
         let effectiveMethods: SearchMethods?
         let profileRevision: Int
         let epoch: Int
-        var count: Int { rows.reduce(0) { $0 + $1.items.count } + items.count + results.count + children.count + credits.count + (detail == nil ? 0 : 1) }
+        var count: Int {
+            let titles = rows.reduce(0) { $0 + $1.items.count } + items.count + results.count
+            return titles + people.matches.count + children.count + credits.count + (detail == nil ? 0 : 1)
+        }
     }
     private var entrySnapshots: [CatalogNavigationKey: EntrySnapshot] = [:]
     private var entryOrder: [CatalogNavigationKey] = []
@@ -590,6 +612,7 @@ final class CatalogStore {
         navigationMemory = CatalogNavigationMemory()
         if clearPublished {
             rows = []; items = []; results = []; children = []; credits = []; detail = nil
+            people = PeopleResults()
             itemPage = ItemPagination(); searchPage = ItemPagination(); searchRequest = nil
             loadContext = nil
             pageError = ""; error = ""; searchDegradation = ""; effectiveSearchMethods = nil
@@ -600,7 +623,7 @@ final class CatalogStore {
     private func retainActiveEntry() {
         guard activeEntryReady, let key = activeEntry,
               entryProfileRevision == jellyfinProfile.revision, key.sourceID == scope.sourceId else { return }
-        let snapshot = EntrySnapshot(context: loadContext, rows: rows, items: items, results: results,
+        let snapshot = EntrySnapshot(context: loadContext, rows: rows, items: items, results: results, people: people,
             detail: detail, children: children, credits: credits, itemPage: itemPage, searchPage: searchPage,
             searchRequest: searchRequest, error: error, pageError: pageError, degradation: searchDegradation,
             effectiveMethods: effectiveSearchMethods, profileRevision: jellyfinProfile.revision, epoch: entryEpoch)
@@ -637,6 +660,7 @@ final class CatalogStore {
             loadContext = snapshot.context
             scope = snapshot.context?.scope ?? SourceLibraryScope(sourceId: key.sourceID, libraryId: key.library == "all" ? "" : key.library)
             rows = snapshot.rows; items = snapshot.items; results = snapshot.results
+            people = snapshot.people
             detail = snapshot.detail; children = snapshot.children; credits = snapshot.credits
             itemPage = snapshot.itemPage; searchPage = snapshot.searchPage; searchRequest = snapshot.searchRequest
             error = snapshot.error; pageError = snapshot.pageError
@@ -649,7 +673,7 @@ final class CatalogStore {
         guard !Task.isCancelled, current == visitGeneration, epoch == entryEpoch,
               profile == jellyfinProfile.revision, key.sourceID == scope.sourceId else { return false }
         if key.screen == "Search" && key.itemID.isEmpty && error.isEmpty {
-            await search(query: key.query, library: key.library, options: options)
+            await search(query: key.query, library: key.library, options: options, mode: key.mode, personID: key.personID)
         }
         guard !Task.isCancelled, current == visitGeneration, epoch == entryEpoch,
               profile == jellyfinProfile.revision, key.sourceID == scope.sourceId else { return false }
@@ -764,6 +788,7 @@ final class CatalogStore {
         librarySourceID = requestedScope.sourceId
         loadContext = context
         detail = nil; credits = []; children = []
+        people = PeopleResults()
         loading = true; error = ""
         scope = requestedScope
         guard let client else { error = configurationError; loading = false; return }
@@ -833,7 +858,7 @@ final class CatalogStore {
         if current == generation { loading = false }
     }
 
-    func search(query: String, library: String, options: SearchOptions) async {
+    func search(query: String, library: String, options: SearchOptions, mode: SearchMode = .titles, personID: String = "") async {
         let budget = OperationBudget(operationTimeout)
         let profileRevision = jellyfinProfile.revision
         searchGeneration += 1
@@ -841,11 +866,37 @@ final class CatalogStore {
         pageLoading = false; pageError = ""; searchPage = ItemPagination(); searchRequest = nil
         let current = searchGeneration
         results = []
+        people = PeopleResults()
         searchDegradation = ""; effectiveSearchMethods = nil
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty, let client else { return }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty || !personID.isEmpty, let client else { return }
         let requestedScope = SourceLibraryScope(sourceId: scope.sourceId, libraryId: library == "all" ? "" : library)
+        let page = Page(size: pageSize, token: "")
         do {
-            try await budget.run { try await Task.sleep(for: .milliseconds(350)) }
+            if !term.isEmpty { try await budget.run { try await Task.sleep(for: .milliseconds(350)) } }
+            if !personID.isEmpty {
+                let values = try await budget.run {
+                    try await client.listPersonTitles(personId: personID, query: term, page: page, scope: requestedScope)
+                }
+                try budget.check()
+                guard current == searchGeneration, profileRevision == jellyfinProfile.revision else { return }
+                results = try searchPage.append(values.items, next: values.nextPageToken, to: [])
+                return
+            }
+            if mode != .titles {
+                do {
+                    let values = try await budget.run {
+                        try await client.searchPeople(query: term, page: page, scope: requestedScope)
+                    }
+                    try budget.check()
+                    guard current == searchGeneration, profileRevision == jellyfinProfile.revision else { return }
+                    try people.append(values)
+                } catch {
+                    guard !Task.isCancelled, current == searchGeneration, profileRevision == jellyfinProfile.revision else { return }
+                    people.error = "Couldn’t search people."
+                }
+                if mode == .people { return }
+            }
             let request = SearchRequest(query: query, libraryId: requestedScope.libraryId, types: options.coreTypes, methods: options.coreMethods, source: options.source, page: Page(size: pageSize, token: ""), sourceId: requestedScope.sourceId)
             let values = try await budget.run { try await client.search(request: request) }
             try budget.check()
@@ -854,6 +905,32 @@ final class CatalogStore {
             searchRequest = request; searchDegradation = values.degradationReason; effectiveSearchMethods = values.effectiveMethods; error = ""
         } catch {
             if !Task.isCancelled && current == searchGeneration && profileRevision == jellyfinProfile.revision { self.error = "Couldn’t search \(libraryTitle(library))." }
+        }
+    }
+
+    func loadMorePeople() async {
+        guard !pageLoading, let client, let key = activeEntry, key.screen == "Search", key.itemID.isEmpty,
+              key.mode != .titles, key.personID.isEmpty, !people.page.token.isEmpty else { return }
+        let profile = jellyfinProfile.revision
+        let current = pageGeneration
+        let requestedScope = scope
+        let page = Page(size: pageSize, token: people.page.token)
+        let budget = OperationBudget(operationTimeout)
+        pageLoading = true
+        people.error = ""
+        defer { if current == pageGeneration { pageLoading = false } }
+        do {
+            let values = try await budget.run {
+                try await client.searchPeople(query: key.query.trimmingCharacters(in: .whitespacesAndNewlines),
+                                              page: page, scope: requestedScope)
+            }
+            try budget.check()
+            guard current == pageGeneration, profile == jellyfinProfile.revision else { return }
+            try people.append(values)
+        } catch {
+            if !Task.isCancelled && current == pageGeneration && profile == jellyfinProfile.revision {
+                people.error = "Couldn’t load more people."
+            }
         }
     }
 
@@ -867,7 +944,16 @@ final class CatalogStore {
         pageLoading = true; pageError = ""
         let budget = OperationBudget(operationTimeout)
         do {
-            if search, var request = searchRequest {
+            if search, let key = activeEntry, !key.personID.isEmpty {
+                let page = Page(size: pageSize, token: token)
+                let values = try await budget.run {
+                    try await client.listPersonTitles(personId: key.personID,
+                        query: key.query.trimmingCharacters(in: .whitespacesAndNewlines), page: page, scope: requestedScope)
+                }
+                try budget.check()
+                guard current == pageGeneration, profileRevision == jellyfinProfile.revision else { return }
+                results = try searchPage.append(values.items, next: values.nextPageToken, to: results)
+            } else if search, var request = searchRequest {
                 request.page = Page(size: pageSize, token: token)
                 let sent = request
                 let page = try await budget.run { try await client.search(request: sent) }

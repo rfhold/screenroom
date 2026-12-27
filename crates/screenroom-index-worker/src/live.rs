@@ -2,7 +2,7 @@
 use crate::{Worker, mapping};
 use screenroom_backend::{
     Error, Result,
-    catalog::{ExternalIdWrite, ItemWrite},
+    catalog::{CreditWrite, ExternalIdWrite, ItemWrite},
     embedding::{DOCUMENT_VERSION, MAX_INPUT_CHARS, input_hash, preprocess},
     ingest::Claim,
     media::{
@@ -10,7 +10,7 @@ use screenroom_backend::{
         ArtworkVariantInput, ValidatedImage,
     },
 };
-use screenroom_catalog_adapter::jellyfin::{Artwork, Item, LiveJellyfin};
+use screenroom_catalog_adapter::jellyfin::{Artwork, Item, LiveJellyfin, Person};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -100,7 +100,7 @@ impl Worker {
         &self,
         claim: &Claim,
         source: &str,
-    ) -> Result<screenroom_catalog_adapter::jellyfin::Result<LiveJellyfin>> {
+    ) -> Result<Option<LiveJellyfin>> {
         use screenroom_catalog_adapter::jellyfin::Error as ProviderError;
         let mut providers = self.providers.lock().await;
         let fresh = providers
@@ -112,23 +112,71 @@ impl Worker {
         } else {
             let resolved = self.connections.resolve_for_indexing(source).await?;
             let provider = self.transport(claim).provider(resolved.provider.clone());
-            match provider.server_identity().await {
-                Ok(identity) if resolved.validate_identity(&identity).is_ok() => {}
-                Ok(_) => return Ok(Err(ProviderError::InvalidServerIdentity)),
-                Err(error) => return Ok(Err(error)),
+            let verified = self
+                .image_request(
+                    claim,
+                    screenroom_backend::ingest::OperationClass::Discovery,
+                    async {
+                        let identity = provider.server_identity().await?;
+                        resolved
+                            .validate_identity(&identity)
+                            .map_err(|_| ProviderError::InvalidServerIdentity)
+                    },
+                )
+                .await?;
+            if verified.is_none() {
+                return Ok(None);
             }
             providers.insert(source.into(), (std::time::Instant::now(), provider.clone()));
             provider
         };
-        Ok(Ok(self.transport(claim).provider(provider)))
+        Ok(Some(self.transport(claim).provider(provider)))
     }
 }
 
+pub(crate) fn credits(people: &[Person]) -> Vec<CreditWrite> {
+    let portraits: std::collections::BTreeMap<_, _> = people
+        .iter()
+        .filter_map(|person| {
+            let tag = person.image_tag.as_deref()?;
+            (valid_artwork_part(tag) && valid_artwork_part(&person.external_id))
+                .then_some((&person.external_id, tag))
+        })
+        .collect();
+    people
+        .iter()
+        .enumerate()
+        .map(|(ordinal, person)| {
+            let mut metadata = json!({});
+            if let Some(tag) = portraits.get(&person.external_id) {
+                metadata["portrait_tag"] = json!(tag);
+            }
+            CreditWrite {
+                external_id: person.external_id.clone(),
+                name: person.name.clone(),
+                metadata,
+                department: person.department.into(),
+                role: person.role.clone(),
+                ordinal: ordinal as i32,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn metadata_hash(metadata: &Value, credits: &[CreditWrite]) -> Vec<u8> {
+    let mut hash = Sha256::new();
+    hash.update(metadata.to_string());
+    hash.update(json!(credits).to_string());
+    hash.finalize().to_vec()
+}
+
 pub fn map_item(adapter: &LiveJellyfin, item: &Item, library: &str) -> Result<ItemWrite> {
+    let credits = credits(&item.people);
     let metadata = json!({"id":item.id,"kind":mapping::kind(item.kind),"title":item.title,"subtitle":"",
         "overview":item.overview,"year":item.year,"release_date":item.release_date,"added_at":item.added_at,"index":item.index,"runtime":item.runtime_seconds.map(|seconds|json!({"seconds":seconds})),
         "parent_id":item.parent_external_id.as_deref().map(|p|adapter.public_id(p)),
-        "provider_ids":item.provider_ids,"provider_references":item.provider_ids.iter().map(|(provider,id)|json!({"provider":provider,"status":"source_supplied","url":reference_url(provider,id,item.kind).unwrap_or_default()})).collect::<Vec<_>>(),"credits":[],"tags":[],"artwork_keys":item.artwork.iter().map(artwork_key).collect::<Vec<_>>(),
+        "provider_ids":item.provider_ids,"provider_references":item.provider_ids.iter().map(|(provider,id)|json!({"provider":provider,"status":"source_supplied","url":reference_url(provider,id,item.kind).unwrap_or_default()})).collect::<Vec<_>>(),"tags":[],"artwork_keys":item.artwork.iter().map(artwork_key).collect::<Vec<_>>(),
+        "provider_artwork_inputs":item.artwork.iter().filter(|a|valid_artwork(a)).map(|a|json!({"item_id":a.item_id,"kind":a.kind,"tag":a.tag})).collect::<Vec<_>>(),
         "artwork_availability":if item.artwork.is_empty(){"missing"}else{"pending"},
         "title_rights":null,"metadata_rights":null,"metadata_retrieved_at":null,"rating":null});
     let document = preprocess(&format!(
@@ -148,7 +196,7 @@ pub fn map_item(adapter: &LiveJellyfin, item: &Item, library: &str) -> Result<It
             .map(|p| adapter.public_id(p)),
         external_id: item.external_id.clone(),
         source_revision: None,
-        content_hash: input_hash(&metadata.to_string()).to_vec(),
+        content_hash: metadata_hash(&metadata, &credits),
         metadata,
         provenance: json!({"provider":"jellyfin","license":null,"retrieved_at":null}),
         library_external_ids: vec![library.into()],
@@ -162,7 +210,7 @@ pub fn map_item(adapter: &LiveJellyfin, item: &Item, library: &str) -> Result<It
                 evidence: json!({"provider":"jellyfin"}),
             })
             .collect(),
-        credits: vec![],
+        credits,
         document_title: item.title.clone(),
         document,
         document_version: DOCUMENT_VERSION,
@@ -206,12 +254,15 @@ pub(crate) fn artwork_key(art: &Artwork) -> String {
     )
 }
 pub(crate) fn valid_artwork(art: &Artwork) -> bool {
-    [&art.item_id, &art.kind, &art.tag].iter().all(|s| {
-        !s.is_empty()
-            && s.len() <= 200
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    })
+    [&art.item_id, &art.kind, &art.tag]
+        .iter()
+        .all(|s| valid_artwork_part(s))
+}
+fn valid_artwork_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 pub(crate) fn parse_artwork(rights: &Value) -> Result<Artwork> {
     let get = |key| {
@@ -232,24 +283,29 @@ pub(crate) fn parse_artwork(rights: &Value) -> Result<Artwork> {
     }
     Ok(art)
 }
-pub(crate) fn artwork_input(art: &Artwork, image: &ValidatedImage) -> ArtworkInputWrite {
-    let digest: [u8; 32] = Sha256::digest(image.bytes()).into();
+fn artwork_reference(art: &Artwork) -> ArtworkReferenceInput {
     let kind = match art.kind.as_str() {
+        "Portrait" => "portrait",
         "Primary" => "poster",
         "Thumb" => "thumbnail",
         "Logo" => "logo",
         _ => "backdrop",
     };
+    ArtworkReferenceInput {
+        source_artwork_id: artwork_key(art),
+        kind: kind.into(),
+        rights: json!({"license":null,"provider":"jellyfin","provider_input":{"item_id":art.item_id,"kind":art.kind,"tag":art.tag}}),
+        item_external_id: (kind != "portrait").then(|| art.item_id.clone()),
+        person_external_id: (kind == "portrait").then(|| art.item_id.clone()),
+        role: kind.into(),
+        ordinal: 0,
+    }
+}
+
+pub(crate) fn artwork_input(art: &Artwork, image: &ValidatedImage) -> ArtworkInputWrite {
+    let digest: [u8; 32] = Sha256::digest(image.bytes()).into();
     ArtworkInputWrite {
-        reference: ArtworkReferenceInput {
-            source_artwork_id: artwork_key(art),
-            kind: kind.into(),
-            rights: json!({"license":null,"provider":"jellyfin","provider_input":{"item_id":art.item_id,"kind":art.kind,"tag":art.tag}}),
-            item_external_id: Some(art.item_id.clone()),
-            person_external_id: None,
-            role: kind.into(),
-            ordinal: 0,
-        },
+        reference: artwork_reference(art),
         manifest: ArtworkInputManifest {
             version: 1,
             variants: vec![
@@ -270,6 +326,24 @@ pub(crate) fn artwork_input(art: &Artwork, image: &ValidatedImage) -> ArtworkInp
 mod reference_tests {
     use super::*;
     use screenroom_catalog_adapter::MediaKind;
+
+    #[test]
+    fn portrait_jobs_link_only_the_person_and_keep_identity_across_revisions() {
+        let input = json!({"provider_input":{"item_id":"p1","kind":"Portrait","tag":"v1"}});
+        let mut art = parse_artwork(&input).unwrap();
+        let portrait = artwork_reference(&art);
+        assert_eq!(portrait.person_external_id.as_deref(), Some("p1"));
+        assert_eq!(portrait.item_external_id, None);
+        assert_eq!(portrait.role, "portrait");
+        assert_eq!(portrait.rights["provider_input"], input["provider_input"]);
+        art.tag = "v2".into();
+        assert_eq!(artwork_key(&art), portrait.source_artwork_id);
+        art.kind = "Primary".into();
+        let poster = artwork_reference(&art);
+        assert_ne!(poster.source_artwork_id, portrait.source_artwork_id);
+        assert_eq!(poster.person_external_id, None);
+        assert_eq!(poster.item_external_id.as_deref(), Some("p1"));
+    }
 
     #[test]
     fn mapping_preserves_ids_and_provenance_with_and_without_links() {
@@ -301,6 +375,7 @@ mod reference_tests {
             ]
             .into(),
             artwork: vec![],
+            people: vec![],
             runtime_seconds: None,
             release_date: None,
             added_at: None,

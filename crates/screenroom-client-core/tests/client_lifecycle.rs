@@ -15,6 +15,31 @@ const ALICE: &str = "00000000-0000-0000-0000-000000000001";
 const BOB: &str = "00000000-0000-0000-0000-000000000002";
 
 #[tokio::test]
+async fn person_pages_only_retain_nonpersonal_results() {
+    let (endpoint, counts, task) = support::start().await;
+    let c = client(&endpoint, ALICE, 3000);
+    for _ in 0..2 {
+        c.clone()
+            .search_people("Lee".into(), Page::default(), SourceLibraryScope::default())
+            .await
+            .unwrap();
+        c.clone()
+            .list_person_titles(
+                BOB.into(),
+                String::new(),
+                Page::default(),
+                SourceLibraryScope::default(),
+            )
+            .await
+            .unwrap();
+    }
+    let counts = counts.lock().unwrap();
+    assert_eq!(counts[&(ALICE.into(), "people".into())], 1);
+    assert_eq!(counts[&(ALICE.into(), "person_titles".into())], 2);
+    task.abort();
+}
+
+#[tokio::test]
 async fn cache_dedup_invalidation_context_deadline_failure_and_cancellation() {
     let (endpoint, counts, task) = support::start().await;
     let c = client(&endpoint, ALICE, 3000);

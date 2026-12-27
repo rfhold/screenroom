@@ -21,7 +21,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
@@ -83,11 +82,15 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
     val separateTracks = remember { mutableStateOf(false) }
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val windowWidth = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val compact = !television && minOf(windowWidth, windowHeight) < 600.dp
+    val short = compact && windowHeight < 460.dp
+    val bufferingInHeader = compact && playback.buffering && playback.canControl
     val blocked = playback.paused || playback.busy || playback.buffering || playback.failedMedia || !playback.canControl
     LaunchedEffect(chrome.interaction, playback.playing, blocked, chrome.menu, chrome.scrubbing, chrome.keyboardFocused, chrome.keyboardEngaged) {
         chrome.idle(playback.playing, blocked)
     }
-    LaunchedEffect(chrome.visible, keyboard, playback.canControl, chrome.menu) {
+    LaunchedEffect(chrome.visible, keyboard, playback.canControl, chrome.menu, compact) {
         val previous = lastMenu
         lastMenu = chrome.menu
         if ((television || keyboard) && chrome.menu == null) {
@@ -151,8 +154,26 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 it.subtitleView?.apply { setPadding(paddingLeft, paddingTop, paddingRight, if (chrome.visible) toolbarHeight else 0) }
             },
             onRelease = { it.player = null; it.keepScreenOn = false })
-        if (playback.busy || playback.buffering) Column(Modifier.align(Alignment.Center).testTag("playback-progress").background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
+        AnimatedVisibility(chrome.visible, Modifier.fillMaxSize(), enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
+            Spacer(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = .75f), .25f to Color.Transparent,
+                .45f to Color.Transparent, .85f to Color.Black.copy(alpha = .8f), 1f to Color.Black)))
+        }
+        if (compact) AnimatedVisibility(chrome.visible, Modifier.align(Alignment.Center),
+            enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
+            val obscured = chrome.menu != null || chrome.scrubbing || !playback.canControl
+            Box(Modifier.offset(y = if (short) (-16).dp else 0.dp)
+                .alpha(if (obscured) 0f else 1f)
+                .then(if (obscured) Modifier.clearAndSetSemantics {} else Modifier)
+                .chromeFocus(chrome, "transport", keyboard)) {
+                CompositionLocalProvider(LocalPlayerControlSize provides 60.dp) {
+                    Transport(playback, chrome, playFocus, television, compact = true, enabled = !obscured)
+                }
+            }
+        }
+        if (playback.busy || (playback.buffering && !bufferingInHeader)) Column(Modifier.align(Alignment.Center).testTag("playback-progress").background(Color.Black.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Slate(Modifier.size(58.dp))
             DotActivity()
             Label(
                 when {
@@ -163,12 +184,18 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 },
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        if (playerMessageOnStage(playback.message, playback.canControl) && !playback.busy) BasicText(playback.message,
-            Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(24.dp).background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp)).padding(12.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, style = TextStyle(color = colors.error, fontSize = 15.sp))
+        if (playerMessageOnStage(playback.message, playback.canControl) && !playback.busy && !playback.buffering) {
+            Column(Modifier.align(Alignment.Center).widthIn(max = 440.dp).padding(24.dp)
+                .background(Color.Black.copy(alpha = .8f), RoundedCornerShape(8.dp)).padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (playback.failedMedia || playback.canRetryCreate || playback.canRetryTransport) DotIcon(PlayerSymbol.ERROR, Modifier.size(36.dp))
+                BasicText(playback.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = TextStyle(color = colors.bright, fontSize = 15.sp))
+            }
+        }
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
-            Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .92f), Color.Black.copy(alpha = .65f))))
+            Row(Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = if (television) 24.dp else 8.dp, vertical = 8.dp)
                 .chromeFocus(chrome, "header", keyboard || television), verticalAlignment = Alignment.CenterVertically) {
@@ -176,26 +203,40 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                     Modifier.focusRequester(backFocus), enabled = chrome.visible, click = ::back)
                 BasicText(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.bright, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (bufferingInHeader) {
+                    Column(Modifier.testTag("playback-progress").widthIn(max = 128.dp)
+                        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        BasicText("Buffering…", style = BodyStyle.copy(color = colors.bright, fontSize = 14.sp, lineHeight = 18.sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DotActivity()
+                    }
+                }
             }
         }
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
-            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .65f), Color.Black.copy(alpha = .94f))))
+            Column(Modifier.fillMaxWidth()
                 .onSizeChanged { toolbarHeight = it.height }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                .padding(horizontal = if (television && windowWidth >= 400.dp) 28.dp else 12.dp, vertical = 12.dp)
+                .padding(horizontal = if (television && windowWidth >= 400.dp) 28.dp else 12.dp, vertical = if (short) 0.dp else 12.dp)
                 .chromeFocus(chrome, "toolbar", keyboard || television)) {
                 val duration = playback.session?.transport?.durationMs?.let(::playbackMilliseconds)
                 PlaybackSeekBar(playback, duration, television, chrome)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val layout = playerToolbarLayout(maxWidth.value, television)
+                val layout = playerToolbarLayout(maxWidth.value, television, compact)
                 SideEffect { separateTracks.value = layout.separateTracks }
                 CompositionLocalProvider(LocalPlayerControlSize provides layout.targetDp.dp) {
-                Row(Modifier.fillMaxWidth().focusGroup(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    PlayerButton(if (playback.paused) PlayerSymbol.PLAY else PlayerSymbol.PAUSE, if (playback.paused) "Play" else "Pause", television,
-                        Modifier.focusRequester(playFocus), enabled = playback.canControl && chrome.visible) { chrome.reveal(); playback.togglePlay() }
-                    PlayerButton(PlayerSymbol.REWIND, "Back 30 seconds", television, enabled = playback.canControl && chrome.visible) { chrome.reveal(); playback.seekBy(-30_000) }
-                    PlayerButton(PlayerSymbol.FORWARD, "Forward 30 seconds", television, enabled = playback.canControl && chrome.visible) { chrome.reveal(); playback.seekBy(30_000) }
+                Row(Modifier.fillMaxWidth().focusGroup(), verticalAlignment = Alignment.CenterVertically) {
+                    if (!compact) {
+                        Transport(playback, chrome, playFocus, television)
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Row(if (compact) Modifier.fillMaxWidth() else Modifier, horizontalArrangement = when {
+                        short -> Arrangement.End
+                        compact -> Arrangement.SpaceEvenly
+                        else -> Arrangement.Start
+                    }) {
                     PlayerMenuAnchor(PlayerMenu.VOLUME, if (playback.volume == 0f) PlayerSymbol.MUTED else PlayerSymbol.VOLUME,
                         if (playback.volume == 0f) "Volume, muted" else "Volume, ${(playback.volume * 100).toInt()} percent", playback, chrome, television, anchors)
                     if (layout.separateTracks) PlayerMenuAnchor(PlayerMenu.TRACKS, PlayerSymbol.TRACKS, "Audio and subtitles", playback, chrome, television, anchors)
@@ -206,8 +247,25 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                         if (presentation.fullscreen) "Exit fullscreen" else "Enter fullscreen", television, enabled = chrome.visible, selected = presentation.fullscreen) {
                         chrome.reveal(); presentation.fullscreen = !presentation.fullscreen
                     }
+                    }
                 } } }
             }
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun Transport(playback: NativePlayback, chrome: PlayerChrome, playFocus: FocusRequester,
+    television: Boolean, compact: Boolean = false, enabled: Boolean = playback.canControl && chrome.visible) {
+    Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 22.dp else 0.dp)) {
+        PlayerButton(PlayerSymbol.REWIND, "Back 30 seconds", television, enabled = enabled, circular = compact) {
+            chrome.reveal(); playback.seekBy(-30_000)
+        }
+        PlayerButton(if (playback.paused) PlayerSymbol.PLAY else PlayerSymbol.PAUSE, if (playback.paused) "Play" else "Pause", television,
+            Modifier.focusRequester(playFocus), enabled = enabled, circular = compact) { chrome.reveal(); playback.togglePlay() }
+        PlayerButton(PlayerSymbol.FORWARD, "Forward 30 seconds", television, enabled = enabled, circular = compact) {
+            chrome.reveal(); playback.seekBy(30_000)
         }
     }
 }
@@ -236,22 +294,23 @@ private fun PlayerText(text: String, size: Int = 14) {
 
 @Composable
 private fun PlayerButton(symbol: PlayerSymbol, label: String, television: Boolean, modifier: Modifier = Modifier,
-    enabled: Boolean = true, selected: Boolean = false, click: () -> Unit) {
+    enabled: Boolean = true, selected: Boolean = false, circular: Boolean = false, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val show = keyboardNavigation() && focused
-    val colors = LocalScreenroomColors.current
-    val primary = symbol == PlayerSymbol.PLAY || symbol == PlayerSymbol.PAUSE
+    val transport = symbol in listOf(PlayerSymbol.PLAY, PlayerSymbol.PAUSE, PlayerSymbol.REWIND, PlayerSymbol.FORWARD)
+    val shape = if (circular) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(9.dp)
     TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { PlayerText(label, 12) } }, state = rememberTooltipState()) {
         Box(modifier.size(LocalPlayerControlSize.current ?: if (television) 56.dp else 48.dp).onFocusChanged { focused = it.isFocused }
-            .dotControl(show, androidx.compose.foundation.shape.CircleShape, outlined = true, primary = primary && enabled)
+            .then(if (circular) Modifier.background(Color.Black.copy(alpha = .63f), shape) else Modifier)
+            .dotControl(show, shape, outlined = true)
             .semantics { contentDescription = label; this.selected = selected }
             .clickable(enabled = enabled, role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
-            Image(playerSymbols.getValue(symbol), null, Modifier.size(if (television) 28.dp else 24.dp),
-                alpha = if (enabled) 1f else .5f, colorFilter = ColorFilter.tint(when {
-                    primary || selected || show -> colors.cream
-                    else -> colors.bright
-                }))
+            DotIcon(symbol, Modifier.size(when {
+                transport -> if (television || circular) 40.dp else 36.dp
+                television -> 31.dp
+                else -> 26.dp
+            }).alpha(if (enabled) 1f else .5f))
             if (selected) SelectionDot(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp))
         }
     }
@@ -269,7 +328,7 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
             if (chrome.menu == menu) chrome.dismiss() else chrome.open(menu)
         }
         DropdownMenu(expanded = chrome.menu == menu, onDismissRequest = { chrome.dismiss() },
-            containerColor = LocalScreenroomColors.current.surface, shape = RoundedCornerShape(12.dp),
+            containerColor = LocalScreenroomColors.current.raised.copy(alpha = .97f), shape = RoundedCornerShape(16.dp),
             modifier = Modifier.width(menuWidth).heightIn(max = menuHeight).onPreviewKeyEvent {
                 if (it.type != KeyEventType.KeyDown) false
                 else if (it.key == Key.Escape) chrome.dismiss() else playback.handleMediaKey(it.key)
@@ -287,7 +346,7 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
                         modifier = Modifier.padding(horizontal = 16.dp).onFocusChanged { focused = it.isFocused }
                             .dotControl(focused && keyboardNavigation(), outlined = true).sliderNavigation()
                             .semantics { contentDescription = "Volume" }, colors = playerSlider(),
-                        track = { DotLevel(it.value) })
+                        thumb = { Playhead(volume = true) }, track = { DotMeter(it.value, volume = true) })
                 }
                 PlayerMenu.TRACKS -> Unit
                 PlayerMenu.SETTINGS -> {
@@ -339,7 +398,7 @@ private fun MenuChoice(label: String, enabled: Boolean = true, selected: Boolean
     var focused by remember { mutableStateOf(false) }
     DropdownMenuItem(text = { PlayerText(label, 16) }, onClick = click, enabled = enabled,
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
-            .dotControl(keyboardNavigation() && focused, RoundedCornerShape(10.dp))
+            .dotControl(keyboardNavigation() && focused, RoundedCornerShape(10.dp), outlined = true)
             .alpha(if (enabled) 1f else .6f)
             .semantics { this.selected = selected },
         trailingIcon = { if (selected) SelectionDot() })
@@ -365,6 +424,15 @@ private fun playerSlider() = SliderDefaults.colors(thumbColor = LocalScreenroomC
     activeTrackColor = LocalScreenroomColors.current.accent, inactiveTrackColor = Color.White.copy(alpha = .4f))
 
 @Composable
+private fun Playhead(volume: Boolean = false) {
+    val colors = LocalScreenroomColors.current
+    Canvas(Modifier.size(24.dp)) {
+        drawCircle(Color(0xFF111114))
+        drawCircle(if (volume) colors.accent else colors.error, 9.dp.toPx())
+    }
+}
+
+@Composable
 private fun Modifier.sliderNavigation(): Modifier {
     val manager = LocalFocusManager.current
     return onPreviewKeyEvent {
@@ -384,8 +452,12 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
     var preview by remember(playback) { mutableStateOf<Float?>(null) }
     var focused by remember { mutableStateOf(false) }
     val position = preview?.let { (it.toDouble() * (duration ?: 0)).toLong() } ?: playback.position
+    val fraction = preview ?: if (duration != null && duration > 0) (playback.position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    ElapsedDigits(playbackTime(position), television)
+    BoxWithConstraints(Modifier.weight(1f).height(48.dp)) {
     Slider(
-        value = preview ?: if (duration != null && duration > 0) (playback.position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f,
+        value = fraction,
         onValueChange = { preview = it; chrome.scrubbing = true; chrome.reveal() },
         onValueChangeFinished = {
             if (duration != null) preview?.let { playback.seekTo((it.toDouble() * duration).toLong()) }
@@ -393,7 +465,12 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
         },
         enabled = playback.canControl && duration != null && duration > 0 && chrome.visible,
         colors = playerSlider(),
-        track = { DotLevel(it.value) },
+        thumb = {
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                Playhead()
+            }
+        },
+        track = { DotMeter(it.value) },
         modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
             contentDescription = "Playback position"
             stateDescription = playbackTime(position)
@@ -407,8 +484,21 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
                     else -> false
                 }
             })
-    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        PlayerText(playbackTime(position), if (television) 16 else 14)
-        PlayerText(duration?.let(::playbackTime) ?: "Unknown duration", if (television) 16 else 14)
+    if (preview != null || focused && keyboardNavigation()) {
+        Column(Modifier.align(Alignment.Center).wrapContentSize(unbounded = true)
+            .offset(x = (maxWidth - 24.dp) * (fraction - .5f), y = (-42).dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.background(Color(0xF7111114), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                PlayerText(playbackTime(position), 16)
+            }
+            repeat(3) {
+                Spacer(Modifier.padding(top = 3.dp).size(3.dp).background(Color(0xFFFAF5EB), androidx.compose.foundation.shape.CircleShape))
+            }
+        }
+    }
+    }
+    Box(Modifier.widthIn(max = if (television) 150.dp else 88.dp)) {
+        PlayerText(duration?.let(::playbackTime) ?: "Unknown duration", if (television) 18 else 14)
+    }
     }
 }

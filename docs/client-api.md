@@ -38,7 +38,7 @@ Use the [Apple](../apps/apple/README.md), [Android](../apps/android/README.md), 
 Catalog content and media artwork reach shells through the Rust core.
 The core also exposes backend branding and notices. If shells consume them, those records come from the backend through the core.
 This origin contract requires no global provider-credit UI or unused branding and notice requests.
-Shells must not package catalog JSON, media artwork, or provider logos as runtime resources.
+Shells may package the IMDb and TMDB link icons for title details. Catalog JSON, media artwork and other provider branding remain server-owned.
 Shells must not call provider APIs or fetch artwork outside the core.
 Playback control uses the core; video, HLS, and subtitles use validated gateway URLs outside gRPC and WASM.
 Runtime product fixtures and mock adapters are not supported server inputs either.
@@ -326,6 +326,8 @@ Envoy routes both public packages through the same local endpoint.
 | `CatalogService/GetItem` | `get_item(id, scope)` | One scoped item; unknown or ineligible identifiers return `NotFound`. |
 | `CatalogService/ListChildren` | `list_children(parent_id, page, scope)` | Scoped direct children; an empty result is valid. |
 | `CatalogService/ListCredits` | `list_credits(item_id, page, scope)` | Scoped complete role credits; an empty result is valid. |
+| `CatalogService/SearchPeople` | `search_people(query, page, scope)` | One representative credit per matching person, ordered by name and ID. |
+| `CatalogService/ListPersonTitles` | `list_person_titles(person_id, query, page, scope)` | Titles for a `Credit.id`, newest release first, with undated titles last. |
 | `CatalogService/ListArtwork` | `list_artwork(scope, page)` | Complete paginated artwork credits, independent of visited titles. |
 | `SearchService/Search` | `search(request)` | SearchPage with items, continuation, effective methods, and explicit degradation. |
 | `SearchService/GetSearchCapabilities` | `get_search_capabilities()` | Supported methods, types, sources, semantic limits, and query length. |
@@ -338,6 +340,9 @@ Envoy routes both public packages through the same local endpoint.
 
 `SourceLibraryScope` contains `source_id` and `library_id`; empty fields mean all enabled installation sources and libraries.
 Clients preserve server-supplied library IDs and pass scope through details, children, credits, search, and continuation pages.
+People and their titles use case-insensitive substring matching, with up to 8,000 characters. A name is required for people search.
+An empty title filter returns every eligible title for the selected person. Multiple roles on one title yield one result.
+The person ID distinguishes namesakes. Page tokens bind the operation, scope, normalized query and any selected person.
 Library IDs are opaque. Literal values such as `movies` and `tv` imply no media type, icon, or navigation behavior.
 Provider filters remain separate from installation source keys; a filter enum does not establish a runtime provider adapter.
 Public item kinds remain `Movie`, `Series`, `Season`, and `Episode`; search excludes seasons.
@@ -472,7 +477,8 @@ CatalogInfo branding owns provider-brand discovery; clients must not fabricate a
 Title rights, metadata rights, artwork licenses, and provider references describe distinct concerns.
 A public-domain title does not imply public-domain metadata, artwork, restorations, or scores.
 Web, Apple, Android, and Linux omit per-item rights, provenance, artwork license, creator, crop, and legal panels.
-They retain per-item source identifiers, external links, ratings, snapshot disclosures, provider status, and people labels.
+Title details show valid IMDb and TMDB links directly, alongside available ratings. Source status and provenance remain in server records.
+Crew and Cast each occupy a horizontally scrolling row. Selecting a portrait or initials opens Search filtered by that person's ID.
 Backend and core records retain provenance and rights data.
 Historical records retain their applicable attribution and license terms; no blanket public-domain assumption applies.
 Product fixture generators, TMDB importers, and fixture-backed bootstrap are not supported interfaces.

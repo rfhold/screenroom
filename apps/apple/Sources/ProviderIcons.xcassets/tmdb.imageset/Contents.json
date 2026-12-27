@@ -1,0 +1,15 @@
+{
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "images": [
+    {
+      "idiom": "universal",
+      "filename": "tmdb.png"
+    }
+  ],
+  "properties": {
+    "template-rendering-intent": "original"
+  }
+}

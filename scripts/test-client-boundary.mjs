@@ -107,6 +107,21 @@ test('source rules cover literal loaders, fabricated records, IDs, packaging and
   ]) assert.ok(inspectSource('view', text).length > 0, text);
 });
 
+test('detail link icons have fixed paths and exclude catalog artwork', async t => {
+  const android = 'apps/android/ui/src/main/kotlin/org/screenroom/ui/ProviderLinks.kt';
+  const result = await fixture(t, {
+    [android]: 'painterResource(R.drawable.tmdb)',
+    'apps/android/ui/src/main/res/drawable-nodpi/tmdb.png': 'icon',
+    'apps/web/static/imdb.svg': 'icon',
+    'apps/linux/src/tmdb.png': 'icon',
+    'apps/apple/Sources/ProviderIcons.xcassets/imdb.imageset/imdb.png': 'icon',
+    'apps/linux/src/home.rs': 'include_bytes!("tmdb.png")',
+    'apps/web/static/tmdb-poster.svg': 'poster',
+  });
+  assert.deepEqual(result.violations.map(v => v.path), ['apps/web/static/tmdb-poster.svg']);
+  assert.equal(inspectSource(android, 'R.drawable.tmdb_poster').length, 1);
+});
+
 test('literal app icon paths and dynamic server image URLs are allowed', () => {
   assert.deepEqual(inspectSource('apps/web/src/app.html', '<link href="/favicon.svg"><img src="/icon-192.png"><img src={serverUrl}>'), []);
   assert.deepEqual(inspectSource('apps/web/src/View.svelte', '<img src="https://server.test/artwork/logo.svg">'), []);

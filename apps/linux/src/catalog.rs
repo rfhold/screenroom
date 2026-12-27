@@ -39,6 +39,7 @@ pub struct Item {
     pub watched: Option<bool>,
     pub rights: Value,
     pub metadata: Value,
+    pub credits: Vec<core::Credit>,
     pub art: Option<Value>,
 }
 impl Item {
@@ -171,11 +172,6 @@ pub fn art_for(id: &str) -> Option<Value> {
         .find(|i| i.id == id)
         .and_then(|i| i.art)
 }
-pub fn person_art(person: &Value) -> Option<Value> {
-    person["artwork"]
-        .as_object()
-        .map(|_| person["artwork"].clone())
-}
 pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -245,9 +241,6 @@ pub fn provider_info(metadata: &Value) -> String {
         .join("\n")
 }
 pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
-    let people = |cast: bool| {
-        credits.iter().filter(|c| c.department.eq_ignore_ascii_case("cast") == cast).map(|c| json!({"id":c.id,"name":c.name,"role":c.role,"artwork":c.artwork.as_ref().map(art_record)})).collect::<Vec<_>>()
-    };
     let rating = item.rating.as_ref();
     let rights = item.title_rights.unwrap_or_default();
     Item {
@@ -284,7 +277,8 @@ pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
         progress: item.progress_percent.map(|v| v.min(100) as u8),
         watched: item.watched,
         rights: json!({"rights":rights.label,"note":rights.note,"source":rights.source,"license":rights.license_url,"attribution":rights.attribution}),
-        metadata: json!({"rating":rating.map(|r| r.value),"ratingProvider":rating.map(|r| r.provider.clone()),"ratingScale":rating.map(|r| r.scale),"votes":rating.and_then(|r| r.votes),"retrievedAt":rating.map(|r| r.retrieved_at.clone()),"date":item.release_date,"providers":item.provider_references,"rights":item.metadata_rights,"metadataRetrievedAt":item.metadata_retrieved_at,"notes":item.provenance_notes,"cast":people(true),"crew":people(false)}),
+        metadata: json!({"rating":rating.map(|r| r.value),"ratingProvider":rating.map(|r| r.provider.clone()),"ratingScale":rating.map(|r| r.scale),"votes":rating.and_then(|r| r.votes),"retrievedAt":rating.map(|r| r.retrieved_at.clone()),"date":item.release_date,"providers":item.provider_references,"rights":item.metadata_rights,"metadataRetrievedAt":item.metadata_retrieved_at,"notes":item.provenance_notes}),
+        credits,
         art: item.artwork.as_ref().map(art_record),
     }
 }

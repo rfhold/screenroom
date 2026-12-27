@@ -86,7 +86,24 @@
   font-size: .95rem;
 }
 .screenroom .breadcrumbs button:hover, .screenroom button.link:hover { background-color: @plate; color: @bright; }
-.screenroom button.primary { padding: 8px 26px; color: @you; border-color: alpha(@you, .35); font-weight: 650; }
+.screenroom button.primary { padding: 9px 26px; color: @you; border-color: alpha(@you, .35); font-weight: 650; }
+.screenroom .detail-title { font-size: 3rem; line-height: 1.1; }
+.screenroom button.person, .screenroom button.row-step { background: transparent; border-color: transparent; padding: 6px; }
+.screenroom button.person:hover, .screenroom button.row-step:hover { background-color: @raised; }
+.screenroom .portrait { background: @raised; border-radius: 18px; color: @quiet; }
+.screenroom .portrait .portrait-placeholder, .screenroom .portrait .artwork { background: transparent; border-radius: 0; box-shadow: none; }
+.screenroom .initials { font-size: 1.3rem; font-weight: 600; }
+.screenroom .person-chip .initials { font-size: .85rem; }
+.screenroom button.person-chip { padding: 3px 10px 3px 5px; border-radius: 24px; border-color: alpha(@you,.32); color: @you; }
+.screenroom button.row-step { font-size: 1.6rem; min-width: 32px; }
+.screenroom .search-bar { padding: 4px 8px 4px 14px; background: @plate; border: 1px solid @hairline; border-radius: 20px; }
+.screenroom .search-bar entry { border-color: transparent; padding: 6px; }
+.screenroom button.current-tab { color: @you; border-color: alpha(@you,.45); padding-left: 26px;
+  background: radial-gradient(circle, @you 3px, transparent 4px) 11px center / 9px 9px no-repeat; }
+.screenroom .portrait, .screenroom .poster-placeholder {
+  background-image: radial-gradient(circle, alpha(@system,.20) .85px, transparent 1.45px);
+  background-size: 6px 6px;
+}
 
 .screenroom .poster-card { background: transparent; border: 0; padding: 0; border-radius: 16px; color: @text; }
 .screenroom .poster-card:hover { background: transparent; color: @bright; }
@@ -113,8 +130,9 @@
 .screenroom .search-options .row-heading { font-size: 1.06rem; font-weight: 600; margin-top: 8px; }
 
 .native-player { background: #000000; }
-.native-player .player-header { padding: 14px 28px 28px; background: linear-gradient(to bottom, rgba(0,0,0,.82), rgba(0,0,0,0)); }
-.native-player .player-footer { padding: 36px 28px 20px; background: linear-gradient(to top, rgba(0,0,0,.9) 60%, rgba(0,0,0,0)); }
+.native-player .player-header { padding: 18px 26px 50px; background: linear-gradient(to bottom, rgba(0,0,0,.82), rgba(0,0,0,0)); }
+.native-player .player-footer { padding: 72px 24px 22px; background: linear-gradient(to top, rgba(0,0,0,.93), rgba(0,0,0,.72) 55%, rgba(0,0,0,0)); }
+.native-player .seek-stamp { padding: 6px 14px; border-radius: 14px; color: @you; background: rgba(0,0,0,.88); font-variant-numeric: tabular-nums; }
 .native-player .player-icon, .native-player .player-icon > button, .native-player button.main-transport {
   min-width: 48px;
   min-height: 48px;
@@ -126,23 +144,23 @@
   box-shadow: none;
 }
 .native-player menubutton.player-icon { border: 0; }
-.native-player button.main-transport { min-width: 64px; color: @you; border-color: alpha(@you, .35); background-color: alpha(#000000, .4); }
-.native-player .player-icon image { -gtk-icon-size: 22px; }
+.native-player button.main-transport { min-width: 56px; color: @you; }
 .native-player button.player-icon:hover, .native-player .player-icon > button:hover, .native-player button.main-transport:hover { background-color: alpha(@bright, .1); }
 .native-player .muted { color: @text; font-variant-numeric: tabular-nums; }
 .native-player scale, .player-menu scale { min-height: 44px; padding: 0 10px; border-radius: 12px; }
-.native-player scale trough, .player-menu scale trough { min-height: 5px; background: transparent; border: 0; box-shadow: none; outline: none;
-  background-image: radial-gradient(circle, alpha(@quiet, .55) 1.1px, transparent 1.6px); background-size: 5px 5px; background-position: left center; }
-.native-player scale highlight, .player-menu scale highlight { min-height: 5px; background-color: transparent; border: 0;
-  background-image: radial-gradient(circle, @system 1.7px, transparent 2.2px); background-size: 5px 5px; background-position: left center; }
-.native-player scale slider, .player-menu scale slider { min-width: 14px; min-height: 14px; margin: -5px; background: @bright; border: 0; box-shadow: none; outline: none; }
+.native-player scale trough, .player-menu scale trough { min-height: 14px; background: transparent; border: 0; box-shadow: none; outline: none;
+  background-image: radial-gradient(circle, alpha(@you,.38) 1.9px, transparent 2.8px); background-size: 7px 7px; background-position: left top; }
+.native-player scale highlight, .player-menu scale highlight { min-height: 14px; background: transparent; border: 0; box-shadow: none;
+  background-image: radial-gradient(circle, @you 1.9px, transparent 2.8px); background-size: 7px 7px; background-position: left top; }
+.native-player scale slider, .player-menu scale slider { min-width: 14px; min-height: 14px; margin: 0 -7px; background: @you; border: 0; border-radius: 50%; box-shadow: none; outline: none; }
+.native-player scale.seek slider { min-width: 19px; min-height: 19px; margin: -3px -9px; background: @failed; }
 .native-player .player-feedback { padding: 20px 28px; margin: 76px 16px 144px; border-radius: 16px; background: rgba(9,9,11,.92); border: 1px solid @hairline; }
 .native-player .player-notes label { padding: 8px 16px; border-radius: 12px; background: rgba(9,9,11,.88); }
 .native-player .player-notice { color: @system; }
 .native-player .player-numbers { color: @system; font-size: .92rem; font-variant-numeric: tabular-nums; }
 .native-player .captions { color: #FFFFFF; font-size: 1.9rem; font-weight: 600; padding: 2px 14px; border-radius: 8px; background: rgba(0,0,0,.62); }
 
-.player-menu contents { background: @plate; border: 1px solid @hairline; border-radius: 16px; padding: 12px; }
+.player-menu contents { background: alpha(@plate,.94); border: 1px solid alpha(@you,.2); border-radius: 18px; padding: 12px; }
 .player-menu arrow { background: @plate; }
 .player-menu .muted { font-size: .92rem; font-weight: 600; margin-top: 8px; color: @quiet; }
 .player-menu expander-widget { min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px; outline: none; }
@@ -173,8 +191,8 @@
 .screenroom.settings-page button:focus-visible,
 .screenroom.remote .nav-button:focus, .screenroom .nav-button:focus-visible,
 .player-menu button:focus-visible {
-  outline: none;
-  border-color: transparent;
+  outline: 1px solid alpha(@you, .72);
+  outline-offset: -1px;
   color: @you;
   background-image: linear-gradient(to right, alpha(@raised, .60), @raised 280px),
                     radial-gradient(circle, @you .8px, alpha(@you, 0) 1.3px);
@@ -190,7 +208,7 @@
   background-size: 6px 6px;
 }
 .native-player scale:focus-visible, .player-menu scale:focus-visible { outline: 1px solid alpha(@you, .75); outline-offset: 0; }
-.native-player scale:focus-visible slider, .player-menu scale:focus-visible slider { background: @you; box-shadow: 0 0 0 5px alpha(@you, .25); }
+.native-player scale:focus-visible slider, .player-menu scale:focus-visible slider { box-shadow: 0 0 0 5px alpha(@you, .25); }
 .screenroom entry:focus-within { border-color: @you; outline: 1px solid alpha(@you, .75); outline-offset: -1px; }
 /* Artwork stays clean: only the hairline moves onto it. */
 .screenroom.remote .poster-card:focus, .screenroom .poster-card:focus-visible { background: transparent; outline: none; color: @you; }

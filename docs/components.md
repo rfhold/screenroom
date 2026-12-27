@@ -20,11 +20,11 @@ When shells consume catalog data, media artwork, provider branding, or notices, 
 This origin contract requires no unused global branding or notice requests.
 Libraries, provider presence and status, search capabilities, rights, item colors, and rating providers and scales follow server records.
 Shells must not substitute client fixtures, per-title branches, fake account flows, or fabricated refresh outcomes.
-Application icons, system glyphs, themes, and generic image placeholders remain UI assets, not catalog content.
+Application icons, IMDb and TMDB link icons, system glyphs, themes and generic image placeholders are UI assets.
 Web, Linux, Apple, and Android omit global attribution and technical-credit footers, footer-only requests, and the complete artwork inventory.
 The [client contract](client-api.md#artwork-and-provenance) requires no provider-credit UI.
 All four client families omit per-item rights, provenance, artwork license, creator, crop, and legal panels.
-Per-item source identifiers, external links, ratings, snapshot disclosures, provider status, and people labels remain available; backend provenance remains unchanged.
+Title details show external links, ratings and selectable crew and cast. Source status and provenance remain in server records.
 Apple, Android, and Linux expose explicit watched indicators, incremental library/children/search pages, and server-persisted Jellyfin profile links.
 The [client contract](client-api.md#jellyfin-profile-links) defines profile failure handling and the trusted-local selector boundary, not authentication.
 The app guides in the [documentation index](README.md) describe each shell's integration and prerequisites.

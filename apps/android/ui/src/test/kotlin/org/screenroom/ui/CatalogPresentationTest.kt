@@ -81,13 +81,33 @@ class CatalogPresentationTest {
         assertEquals("", caps.copy(sources = emptyList()).allowedSource("tmdb"))
     }
 
-    @Test fun sourceDisclosureUsesReadableKnownStatusesWithoutRawCodes() {
-        for (provider in listOf("Imdb", "Tmdb")) {
-            assertEquals(ProviderPresentation(provider, "https://example.test/item"),
-                ProviderReference(provider, "source_supplied", "https://example.test/item").presentation(null, "—"))
+    @Test fun providerIconsLinkOnlyToTheNamedService() {
+        for ((provider, url) in listOf("Imdb" to "https://www.imdb.com/title/tt1234567/",
+            "Tmdb" to "https://www.themoviedb.org/tv/42", "TMDB" to "https://www.themoviedb.org/movie/5")) {
+            val ref = ProviderReference(provider, "source_supplied", url)
+            assertEquals(url, ref.presentation(null, "—").url)
+            assertNull(ref.copy(url = "https://example.test/item").presentation(null, "—").url)
+            assertNull(ref.copy(url = url.replace("https:", "http:")).presentation(null, "—").url)
+            assertNull(ref.copy(url = "$url?token=secret").presentation(null, "—").url)
         }
-        assertEquals("Listing supplied by Jellyfin", providerStatus("source_supplied"))
+        assertNull(providerStatus("source_supplied"))
         assertEquals("Listing unavailable", providerStatus("unavailable"))
         assertNull(providerStatus("private_server_state"))
+    }
+
+    @Test fun personFilterStartsWithAllTheirTitlesAndKeepsOrdinarySearchOptions() {
+        val person = Credit("p123", "A Name", "Director", "Crew", null)
+        val search = SearchState("A Name", source = "jellyfin", types = setOf("Movie"))
+        assertTrue(search.wantsPeople && search.wantsTitles)
+        assertFalse(search.copy(mode = SearchMode.Titles).wantsPeople)
+        assertFalse(search.copy(mode = SearchMode.People).wantsTitles)
+        val filtered = search.copy(mode = SearchMode.People).filterBy(person)
+        assertEquals("p123", filtered.person?.id)
+        assertEquals("", filtered.query)
+        assertTrue(filtered.wantsTitles)
+        assertFalse(filtered.copy(query = "Narrow").wantsPeople)
+        val cleared = filtered.filterBy(null)
+        assertEquals(search.copy(query = ""), cleared)
+        assertFalse(cleared.wantsTitles || cleared.wantsPeople)
     }
 }

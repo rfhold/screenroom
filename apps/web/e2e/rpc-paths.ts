@@ -1,6 +1,6 @@
 const services = {
   BrowseService: { namespace: 'catalog', methods: ['GetHome', 'ListLibraries', 'ListLibraryItems'] },
-  CatalogService: { namespace: 'catalog', methods: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'ListArtwork'] },
+  CatalogService: { namespace: 'catalog', methods: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'SearchPeople', 'ListPersonTitles', 'ListArtwork'] },
   SearchService: { namespace: 'catalog', methods: ['Search', 'GetSearchCapabilities'] },
   UserService: { namespace: 'user', methods: ['GetCurrentUser', 'ListJellyfinSources', 'ListJellyfinProfiles', 'GetJellyfinLink', 'SetJellyfinLink', 'ClearJellyfinLink'] },
 } as const;

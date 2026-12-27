@@ -154,7 +154,7 @@ impl LiveJellyfin {
         {
             return Err(DeltaError::FullScanRequired(reason));
         }
-        let mut params = page_query(&library.external_id, offset, limit)?;
+        let mut params = catalog_query(&library.external_id, offset, limit)?;
         for (key, value) in &mut params {
             if *key == "SortBy" {
                 *value = "SortName,DateCreated".into();
@@ -241,7 +241,7 @@ fn revision(item: &Item) -> Result<MetadataRevision> {
         "version": 1, "id": item.external_id, "parent": item.parent_external_id,
         "kind": item.kind, "title": item.title, "overview": item.overview,
         "year": item.year, "index": item.index, "providers": item.provider_ids,
-        "artwork": artwork, "runtime_seconds": item.runtime_seconds,
+        "artwork": artwork, "people": item.people, "runtime_seconds": item.runtime_seconds,
         "release_date": item.release_date, "added_at": item.added_at,
     }))
     .map(MetadataRevision)

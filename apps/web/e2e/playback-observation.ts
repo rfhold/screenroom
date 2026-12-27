@@ -10,7 +10,7 @@ export async function observe(page: Page) {
       const style = getComputedStyle(node);
       return { opacity: Number(style.opacity), visibility: style.visibility, display: style.display, animations: node.getAnimations().filter(a => a.pending || a.playState === 'running').length };
     };
-    const icon = (name: string) => controls?.querySelector(`button[aria-label="${name}"] svg path`)?.getAttribute('d') ?? null;
+    const icon = (name: string) => controls?.querySelector(`button[aria-label="${name}"] svg`)?.querySelectorAll('circle').length ?? null;
     const position = document.querySelector<HTMLInputElement>('[aria-label="Playback position"]');
     return {
       viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },

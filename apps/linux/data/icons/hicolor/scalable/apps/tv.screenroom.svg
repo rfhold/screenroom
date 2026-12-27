@@ -1,1 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><rect width="128" height="128" rx="30" fill="#09090b" stroke="#313137"/><circle cx="32" cy="28.0" r="7.7" fill="#FAF5EB"/><circle cx="32" cy="46.0" r="7.7" fill="#FAF5EB"/><circle cx="32" cy="64.0" r="7.7" fill="#FAF5EB"/><circle cx="32" cy="82.0" r="7.7" fill="#FAF5EB"/><circle cx="32" cy="100.0" r="7.7" fill="#FAF5EB"/><circle cx="50" cy="37.0" r="7.7" fill="#FAF5EB"/><circle cx="50" cy="55.0" r="7.7" fill="#FAF5EB"/><circle cx="50" cy="73.0" r="7.7" fill="#FAF5EB"/><circle cx="50" cy="91.0" r="7.7" fill="#FAF5EB"/><circle cx="68" cy="46.0" r="7.7" fill="#FAF5EB"/><circle cx="68" cy="64.0" r="7.7" fill="#FAF5EB"/><circle cx="68" cy="82.0" r="7.7" fill="#FAF5EB"/><circle cx="86" cy="55.0" r="7.7" fill="#FAF5EB"/><circle cx="86" cy="73.0" r="7.7" fill="#FAF5EB"/><circle cx="104" cy="64.0" r="7.7" fill="#FF7A69"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect width="128" height="128" rx="30" fill="#09090b" stroke="#313137"/>
+  <circle cx="28" cy="36" r="6.2" fill="#faf5eb"/>
+  <circle cx="28" cy="50" r="6.2" fill="#faf5eb"/>
+  <circle cx="28" cy="64" r="6.2" fill="#faf5eb"/>
+  <circle cx="28" cy="78" r="6.2" fill="#faf5eb"/>
+  <circle cx="28" cy="92" r="6.2" fill="#faf5eb"/>
+  <circle cx="48" cy="43" r="6.2" fill="#faf5eb"/>
+  <circle cx="48" cy="57" r="6.2" fill="#faf5eb"/>
+  <circle cx="48" cy="71" r="6.2" fill="#faf5eb"/>
+  <circle cx="48" cy="85" r="6.2" fill="#faf5eb"/>
+  <circle cx="68" cy="50" r="6.2" fill="#faf5eb"/>
+  <circle cx="68" cy="64" r="6.2" fill="#faf5eb"/>
+  <circle cx="68" cy="78" r="6.2" fill="#faf5eb"/>
+  <circle cx="88" cy="57" r="6.2" fill="#faf5eb"/>
+  <circle cx="88" cy="71" r="6.2" fill="#faf5eb"/>
+  <circle cx="108" cy="64" r="6.2" fill="#ff7a69"/>
+</svg>

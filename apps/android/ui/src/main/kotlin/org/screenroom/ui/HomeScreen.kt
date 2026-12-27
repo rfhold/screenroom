@@ -7,7 +7,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -63,28 +66,27 @@ import org.screenroom.core.SearchTypes
 import org.screenroom.core.SearchMethods
 import org.screenroom.core.PlaybackStartPolicy
 
-private data class SearchState(val query: String = "", val methods: Methods = Methods(), val settings: Boolean = false, val source: String = "", val types: Set<String> = emptySet())
 private data class Page(val screen: String = "home", val library: String = "", val id: String? = null,
-    val search: SearchState = SearchState(), val entry: String = java.util.UUID.randomUUID().toString(),
-    val sourcesExpanded: Boolean = false)
+    val search: SearchState = SearchState(), val entry: String = java.util.UUID.randomUUID().toString())
 private class FocusReturn(
-    var target: String?, val record: (String) -> Unit, val menuOpen: () -> Boolean, val sidebar: FocusRequester,
+    target: String?, val record: (String) -> Unit, val menuOpen: () -> Boolean, val sidebar: FocusRequester,
 ) {
+    var target by mutableStateOf(target)
     var last: FocusRequester? = null
 }
 private val LocalFocusReturn = compositionLocalOf<FocusReturn?> { null }
-private class EntryRead(val entry: String, val epoch: Int, val pages: EntryPages<Title>)
+private class EntryRead(val entry: String, val epoch: Int, val pages: EntryPages<Title>, val people: EntryPages<Person>)
 private val LocalEntryRead = staticCompositionLocalOf<EntryRead> { error("Missing navigation read owner") }
 
 @Composable
-private fun Modifier.returnableFocus(identity: String, enabled: Boolean = true, initial: Boolean = false): Modifier {
+internal fun Modifier.returnableFocus(identity: String, enabled: Boolean = true, initial: Boolean = false): Modifier {
     val restoration = LocalFocusReturn.current ?: return this
     val requester = remember { FocusRequester() }
     val keyboard = keyboardNavigation()
     DisposableEffect(restoration, requester) {
         onDispose { if (restoration.last === requester) restoration.last = null }
     }
-    LaunchedEffect(identity, enabled) {
+    LaunchedEffect(identity, enabled, restoration.target == identity) {
         if (keyboard && enabled && !restoration.menuOpen() && (restoration.target == identity ||
             initial && restoration.target == null && restoration.last == null)) requester.requestFocus()
     }
@@ -113,7 +115,7 @@ fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPO
     if (configurationError != null) {
         Column(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Heading("Invalid server address")
-            Label("Screenroom needs a valid server address to open the catalog.")
+            StatusLabel("Screenroom needs a valid server address to open the catalog.", muted = false)
         }
         return
     }
@@ -139,6 +141,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     val focusedControls = remember { mutableMapOf<String, String>() }
     val scrollPositions = remember { mutableMapOf<String, Int>() }
     val entryPages = remember { EntryPages<Title>(id = { it.id }) }
+    val peoplePages = remember { EntryPages<Person>(id = { it.id }) }
     val readEpoch by store.readRefresh.generation.collectAsState()
     DisposableEffect(store) { onDispose { playback?.stop("client_changed") } }
     fun play(item: Title, library: String, startPolicy: PlaybackStartPolicy) {
@@ -215,16 +218,22 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
         focusedControls.remove(entry.entry)
         scrollPositions.remove(entry.entry)
         entryPages.remove(entry.entry)
+        peoplePages.remove(entry.entry)
         details.remove(entry.entry)
     }
     fun navigate(next: Page) { history.push(page)?.let(::forget); changePage(next) }
+    fun openSearch(person: Person? = null) {
+        val defaults = SearchState(types = preferredTypes, source = store.preferences.source,
+            methods = store.preferences.methods?.let { Methods(it.text, it.fuzzy, it.semantic, it.titleOnly) } ?: Methods())
+        val search = if (page.screen == "search") page.search else defaults
+        navigate(Page("search", page.library, search = search.filterBy(person)))
+    }
     fun returnToPrevious() { val departed = page; changePage(history.pop()); forget(departed) }
     val back: () -> Boolean = {
         when { playback != null && presentation.exitFullscreen() -> true
             playback != null -> { playback?.let { it.stop("back"); recovery.retain(playbackOwner, it) }; playback = null; store.refreshReads(); reload++; true }
             expanded -> { leaveMenu(); true }
             page.search.settings && page.screen == "search" -> { page = page.copy(search = page.search.copy(settings = false)); true }
-            page.sourcesExpanded -> { page = page.copy(sourcesExpanded = false); true }
             history.canGoBack -> { returnToPrevious(); true }
             page.screen != "home" -> { forget(page); changePage(Page()); true }
             else -> false }
@@ -259,14 +268,14 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             }
             when (target) {
                 Destination.HOME -> { history.clear().forEach(::forget); forget(page); changePage(Page()) }
-                Destination.SEARCH -> navigate(Page("search", page.library, page.id, SearchState(types = preferredTypes, methods = store.preferences.methods?.let { Methods(it.text, it.fuzzy, it.semantic, it.titleOnly) } ?: Methods(), source = store.preferences.source)))
+                Destination.SEARCH -> openSearch()
                 Destination.SETTINGS -> navigate(Page("profile", page.library))
                 Destination.LIBRARIES -> navigate(Page("browse"))
             }
         }, openLibrary = { expanded = false; navigate(Page("browse", it)) })
     }
     val content: @Composable () -> Unit = {
-        CompositionLocalProvider(LocalEntryRead provides EntryRead(page.entry, readEpoch, entryPages)) {
+        CompositionLocalProvider(LocalEntryRead provides EntryRead(page.entry, readEpoch, entryPages, peoplePages)) {
         views.SaveableStateProvider(page.entry) { key(page.entry) {
             val entry = page.entry
             val scroll = rememberScrollState()
@@ -293,9 +302,9 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             }
             if (page.screen == "detail") Breadcrumbs(page, detail?.ancestors.orEmpty(), history.lastOrNull()?.screen == "search",
                 { if (history.canGoBack) returnToPrevious() else back() }) { navigate(it) }
-            if (loadingHome) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DotActivity()
-                StatusLabel("Loading catalog…", Modifier.testTag("data-loading"))
+            if (loadingHome) {
+                StatusLabel("Loading catalog…", Modifier.testTag("data-loading"), busy = true)
+                LoadingPosters()
             }
             else if (needsCatalog && error != null && store.homeScope != homeScope) PageReadError(error!!, "Retry") { reload++ }
             else when (page.screen) {
@@ -344,11 +353,17 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                     } }
                 }
                 "search" -> {
+                    if (page.search.person != null) Action("Back", icon = Symbol.BACK, quiet = true) { back() }
                     Heading("Search")
-                    SearchPanel(page.library, { page = page.copy(library = it); persist { store.update(library = it) } },
-                        page.search.query, { page = page.copy(search = page.search.copy(query = it)) }, page.search.types.ifEmpty { preferredTypes }, { types -> page = page.copy(search = page.search.copy(types = types)); persist { store.update(types = types) } },
-                        page.search.methods, { value -> page = page.copy(search = page.search.copy(methods = value)); persist { store.update(methods = value) } }, page.search.settings,
-                        { page = page.copy(search = page.search.copy(settings = !page.search.settings)) }, page.search.source, { value -> page = page.copy(search = page.search.copy(source = value)); persist { store.update(source = value) } }, television) { navigate(Page("detail", page.library, it.id)) }
+                    SearchPanel(page.library, page.search.copy(types = page.search.types.ifEmpty { preferredTypes }), television,
+                        setLibrary = { page = page.copy(library = it); persist { store.update(library = it) } },
+                        change = { next ->
+                            val previous = page.search
+                            page = page.copy(search = next)
+                            if (next.types != previous.types && next.types.isNotEmpty()) persist { store.update(types = next.types) }
+                            if (next.methods != previous.methods) persist { store.update(methods = next.methods) }
+                            if (next.source != previous.source) persist { store.update(source = next.source) }
+                        }, pick = { openSearch(it) }) { navigate(Page("detail", page.library, it.id)) }
                 }
                 "browse", "detail" -> {
                     val detailItem = detail?.item
@@ -370,26 +385,26 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                             Heading(store.libraryTitle(page.library).ifBlank { "Libraries" })
                             LibraryGrid(page.library, television, reload) { navigate(Page("detail", page.library, it.id)) }
                         }
-                        detailItem == null -> StatusLabel("Loading details…")
+                        detailItem == null -> StatusLabel("Loading details…", busy = true)
                         else -> {
                             val progress = if (store.requestScope(page.library) == store.homeScope)
                                 store.homeRows.find { it.id == "continue-watching" }?.items?.find { it.id == page.id }?.record?.progressPercent
                             else null
                             val item = if (detailItem.progress == null && progress != null)
                                 detailItem.copy(record = detailItem.record.copy(progressPercent = progress)) else detailItem
-                            Detail(item, television, page.sourcesExpanded, { page = page.copy(sourcesExpanded = !page.sourcesExpanded) }) { policy ->
+                            Detail(item, television) { policy ->
                                 play(item, page.library, policy)
                             }
+                            People("Crew", item.crew, television) { openSearch(it) }
+                            People("Cast", item.cast, television) { openSearch(it) }
                             if (item.kind == "Series" || item.kind == "Season") {
                                 ChildrenGrid(item, page.library, television, reload) { navigate(Page("detail", page.library, it.id)) }
                             }
-                            People("Cast", item.cast, television)
-                            People("Crew", item.crew, television)
                         }
                     }
                 }
             }
-            if (store.saving) StatusLabel("Saving preferences…")
+            if (store.saving) StatusLabel("Saving preferences…", busy = true)
             if (settingsError) StatusLabel("Could not apply the setting. Choose an available option.", muted = false)
             store.localSettings.warning?.let {
                 PageReadError("Settings apply for this session but are not saved.", "Retry saving settings") { scope.launch { store.retrySettings() } }
@@ -419,10 +434,13 @@ internal fun Label(text: String, modifier: Modifier = Modifier, muted: Boolean =
 }
 
 @Composable
-private fun StatusLabel(text: String, modifier: Modifier = Modifier, muted: Boolean = true, size: Int = 14) {
+private fun StatusLabel(text: String, modifier: Modifier = Modifier, muted: Boolean = true, size: Int = 14, busy: Boolean = false) {
     val colors = LocalScreenroomColors.current
-    BasicText(text, modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        style = BodyStyle.copy(color = if (muted) colors.accent else colors.error, fontSize = size.sp, lineHeight = (size + 6).sp))
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (busy) DotActivity() else if (!muted) DotIcon(PlayerSymbol.ERROR, Modifier.size(22.dp))
+        BasicText(text, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = BodyStyle.copy(color = if (muted) colors.accent else colors.error, fontSize = size.sp, lineHeight = (size + 6).sp))
+    }
 }
 
 @Composable
@@ -456,7 +474,7 @@ internal fun Action(label: String, modifier: Modifier = Modifier, selected: Bool
         .clickable(enabled = enabled, role = if (checked == null) Role.Button else Role.Checkbox, onClick = click)
         .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = if (primary) 24.dp else 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) Glyph(icon, ink, Modifier.size(20.dp))
+        if (icon != null) Glyph(icon, ink, Modifier.size(if (primary) 26.dp else 20.dp))
         val text = when {
             forward -> Modifier.weight(1f)
             checked != null || selected != null -> Modifier.weight(1f, fill = false)
@@ -605,22 +623,26 @@ private fun PosterGrid(items: List<Title>, tv: Boolean, entryFocus: Boolean = tr
 }
 
 @Composable
-private fun Detail(item: Title, tv: Boolean, sourcesExpanded: Boolean, toggleSources: () -> Unit, play: (PlaybackStartPolicy) -> Unit) {
+private fun Detail(item: Title, tv: Boolean, play: (PlaybackStartPolicy) -> Unit) {
     val playable = item.kind in setOf("Movie", "Episode")
     val summary: @Composable (Boolean) -> Unit = { compact ->
         Column(Modifier.testTag("title-details"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Heading(item.title, small = compact)
             Label(listOfNotNull(item.kind, item.year.takeIf { it > 0u }?.toString()).joinToString(" · "), muted = true)
             val details = listOfNotNull(item.meta.takeIf { it.isNotBlank() }, item.runtime,
+                item.record.runtime?.note?.takeIf { it.isNotBlank() && item.runtime?.contains(it) != true },
                 item.date.takeIf { item.kind == "Episode" && it.isNotBlank() }?.let { "Aired $it" }).distinct()
             if (details.isNotEmpty()) Label(details.joinToString(" · "), muted = true, size = if (compact) 14 else 16)
+            ProviderLinks(item, initial = !playable && item.overview.isBlank() && item.kind != "Collection")
         }
     }
     val info: @Composable () -> Unit = {
         val resume = item.progress?.takeIf { it in 1..99 }
         if (playable) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val width = if (!tv && resume == null) Modifier.fillMaxWidth() else Modifier.widthIn(min = 144.dp)
-            Action(if (resume == null) "Play" else "Resume · $resume%", width.testTag("play-title"),
+            Action(if (resume == null) "Play" else "Resume", width.testTag("play-title").semantics {
+                if (resume != null) stateDescription = "$resume% complete"
+            },
                 icon = Symbol.PLAY, primary = true, initial = true, focusKey = "play") { play(PlaybackStartPolicy.RESUME) }
             if (resume != null) Action("Start over") { play(PlaybackStartPolicy.BEGINNING) }
         }
@@ -628,9 +650,6 @@ private fun Detail(item: Title, tv: Boolean, sourcesExpanded: Boolean, toggleSou
         if (item.kind == "Collection") {
             Label("The catalog doesn’t list the titles in this collection.",
                 Modifier.readingFocus("collection", initial = item.overview.isBlank()).padding(4.dp), muted = true)
-        }
-        if (item.record.rating != null || item.record.providerReferences.isNotEmpty()) {
-            ProviderInfo(item, !playable && item.kind != "Collection" && item.overview.isBlank(), sourcesExpanded, toggleSources)
         }
     }
     BoxWithConstraints(Modifier.widthIn(max = if (tv) 1280.dp else 1120.dp).fillMaxWidth().testTag("detail-header")) {
@@ -664,8 +683,14 @@ private fun Modifier.readingFocus(key: String, initial: Boolean = false): Modifi
 }
 
 @Composable
-private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: String, update: (String) -> Unit, types: Set<String>, setTypes: (Set<String>) -> Unit, methods: Methods, setMethods: (Methods) -> Unit, settings: Boolean, toggleSettings: () -> Unit, source: String, setSource: (String) -> Unit, tv: Boolean, open: (Title) -> Unit) {
+private fun SearchPanel(library: String, search: SearchState, tv: Boolean, setLibrary: (String) -> Unit,
+    change: (SearchState) -> Unit, pick: (Person) -> Unit, open: (Title) -> Unit) {
     val store = LocalCore.current
+    val (query, methods, settings, source, types, mode, person) = search
+    fun update(value: String) = change(search.copy(query = value))
+    fun setMethods(value: Methods) = change(search.copy(methods = value))
+    fun setSource(value: String) = change(search.copy(source = value))
+    fun setTypes(value: Set<String>) = change(search.copy(types = value))
     val capabilities = store.capabilities
     LaunchedEffect(capabilities?.sources, source) {
         val supported = capabilities?.allowedSource(source).orEmpty()
@@ -673,20 +698,35 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
     }
     val libraryName = store.libraryTitle(library)
     val owner = LocalEntryRead.current
-    val pages = owner.pages.get(owner.entry, listOf("search", query, library, types.toSet(), methods, source, store.requestScope(library), owner.epoch))
+    val scope = store.requestScope(library)
+    val pages = owner.pages.get(owner.entry, listOf("search", person?.id, query, types.toSet(), methods, source, scope, owner.epoch))
+    val people = owner.people.get(owner.entry, listOf(query, scope, owner.epoch))
+    val readPeople: suspend (String) -> Pair<List<Person>, String> = { token ->
+        val result = coreRequest { store.client.searchPeople(query.trim(), org.screenroom.core.Page(100u, token), scope) }
+        result.credits to result.nextPageToken
+    }
     val results = pages.records
     var searchStatus by pages::status
-    val read: suspend (String) -> Pair<List<Title>, String> = { token ->
+    val read: suspend (String) -> Pair<List<Title>, String> = titles@{ token ->
+        if (person != null) {
+            val result = coreRequest { store.client.listPersonTitles(person.id, query.trim(), org.screenroom.core.Page(100u, token), scope) }
+            return@titles result.items.map { it.ui() } to result.nextPageToken
+        }
         val supportedSource = requireNotNull(store.capabilities) { "Search capabilities unavailable" }.allowedSource(source)
         check(supportedSource.isNotEmpty()) { "No search sources available" }
-        val result = coreRequest { store.client.search(SearchRequest(query, store.libraryId(library), SearchTypes("Movie" in types, "Series" in types, "Episode" in types), SearchMethods(methods.titleOnly, methods.text, methods.fuzzy, methods.semantic), supportedSource, org.screenroom.core.Page(100u, token), store.requestScope(library).sourceId)) }
+        val result = coreRequest { store.client.search(SearchRequest(query, scope.libraryId, SearchTypes("Movie" in types, "Series" in types, "Episode" in types), SearchMethods(methods.titleOnly, methods.text, methods.fuzzy, methods.semantic), supportedSource, org.screenroom.core.Page(100u, token), scope.sourceId)) }
         searchStatus = if (result.degradationReason.isNotBlank())
             "Matching by meaning is unavailable. Results use the other search methods."
         else ""
         result.items.map { it.ui() } to result.nextPageToken
     }
-    LaunchedEffect(pages) {
-        if (query.isBlank() || pages.loaded) return@LaunchedEffect
+    LaunchedEffect(people, search.wantsPeople) {
+        if (!search.wantsPeople || people.loaded) return@LaunchedEffect
+        delay(350)
+        people.load(reset = true, read = readPeople)
+    }
+    LaunchedEffect(pages, search.wantsTitles) {
+        if (!search.wantsTitles || pages.loaded) return@LaunchedEffect
         delay(350)
         pages.load(reset = true, read = read)
     }
@@ -702,10 +742,23 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
             if (wasExpanded && !settings && physical) settingsFocus.requestFocus()
             wasExpanded = settings
         }
+        if (person != null) {
+            var chipFocused by remember { mutableStateOf(false) }
+            Row(Modifier.returnableFocus("remove-person").onFocusChanged { chipFocused = it.isFocused }
+                .dotControl(chipFocused && physical, CircleShape, outlined = true).background(Color(0xFF293242).copy(alpha = .7f))
+                .semantics { contentDescription = "Remove ${person.name} filter" }
+                .clickable(role = Role.Button) { change(search.filterBy(null)); fieldFocus.requestFocus() }
+                .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Portrait(person, 34.dp)
+                Label(person.name, Modifier.weight(1f, fill = false))
+                Glyph(Symbol.CLOSE, colors.cream)
+            }
+        }
         BasicTextField(query, { update(it.take(capabilities?.maximumQueryLength?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt() ?: 0)) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .focusRequester(fieldFocus).returnableFocus("search", initial = true).onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent {
-                if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && !it.isShiftPressed && !it.isCtrlPressed && !it.isAltPressed) {
+                if (person == null && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown && !it.isShiftPressed && !it.isCtrlPressed && !it.isAltPressed) {
                     keyboard?.hide()
                     settingsFocus.requestFocus()
                 } else false
@@ -713,22 +766,32 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
             .border(1.dp, if (focused) colors.cream else colors.line, RoundedCornerShape(16.dp))
             .background(colors.surface, RoundedCornerShape(16.dp)).padding(14.dp).semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (tv) settingsFocus.requestFocus() }),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (tv && person == null) settingsFocus.requestFocus() }),
             textStyle = BodyStyle.copy(color = colors.bright), cursorBrush = SolidColor(colors.cream),
             decorationBox = { field ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Glyph(Symbol.SEARCH, colors.secondary)
                     Box(Modifier.weight(1f)) {
-                        if (query.isEmpty()) Label("Title", Modifier.clearAndSetSemantics {}, muted = true)
+                        if (query.isEmpty()) Label(when {
+                            person != null -> "Filter titles"
+                            mode == SearchMode.All -> "Titles or people"
+                            else -> mode.name
+                        }, Modifier.clearAndSetSemantics {}, muted = true)
                         field()
                     }
                 }
             })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("Search settings", Modifier.focusRequester(settingsFocus).semantics { stateDescription = if (settings) "Expanded" else "Collapsed" },
+            if (person == null) SearchMode.entries.forEach { choice ->
+                Action(choice.name, selected = choice == mode, focusKey = "mode:$choice") {
+                    keyboard?.hide()
+                    change(search.copy(mode = choice))
+                }
+            }
+            if (person == null) Action("Search settings", Modifier.focusRequester(settingsFocus).semantics { stateDescription = if (settings) "Expanded" else "Collapsed" },
                 visible = if (settings) "Hide filters" else "Filters", selected = settings, icon = Symbol.FILTER) {
                 keyboard?.hide()
-                toggleSettings()
+                change(search.copy(settings = !settings))
             }
             if (query.isNotEmpty()) Action("Clear query", icon = Symbol.CLOSE, visible = "Clear", quiet = true) { update(""); fieldFocus.requestFocus() }
         }
@@ -742,11 +805,12 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
                     }
                 }
             }
+            if (mode != SearchMode.People) {
             Heading("Catalog source", small = true)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 capabilities?.sources?.forEach { id -> Choice(sourceLabel(id), source == id) { setSource(id) } }
             }
-            Label("This filter only changes search results.", muted = true, size = 14)
+            Label("Catalog, type and method filters apply to titles only.", muted = true, size = 14)
             Heading("Title types", small = true)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 capabilities?.types?.forEach { kind ->
@@ -767,15 +831,32 @@ private fun SearchPanel(library: String, setLibrary: (String) -> Unit, query: St
                 "semantic" -> Choice("Match by meaning", methods.semantic, !methods.titleOnly && !(methods.semantic && count == 1)) { setMethods(methods.copy(semantic = !methods.semantic)) }
             } }
             }
+            }
         }
-        if (query.isBlank()) Label("Enter a title to search $libraryName.", muted = true)
-        else {
-            if (results.isNotEmpty()) StatusLabel("${results.size} loaded in $libraryName")
+        if (query.isBlank() && person == null) {
+            val what = when (mode) {
+                SearchMode.All -> "a title or name"
+                SearchMode.Titles -> "a title"
+                SearchMode.People -> "a name"
+            }
+            Label("Enter $what to search $libraryName.", muted = true)
+        }
+        if (search.wantsPeople) {
+            val list = key(query, scope.sourceId, scope.libraryId) { rememberLazyListState() }
+            if (people.records.isNotEmpty()) People("People", people.records, tv, list, pick)
+            PageContinuation(people, "people", "No people found in $libraryName.", "Searching people…",
+                nextFocus = { index, value ->
+                    list.scrollToItem(index)
+                    "People:${value.id}:$index"
+                }, read = readPeople)
+        }
+        if (search.wantsTitles) {
+            if (results.isNotEmpty()) Heading("Titles · ${results.size}", small = true)
             if (pages.loaded && searchStatus.isNotEmpty()) StatusLabel(searchStatus)
             Column(Modifier.testTag("search-results"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 PosterGrid(results, tv, entryFocus = false, open = open)
                 PageContinuation(pages, "results", emptyMessage = "No matches in $libraryName. Try another search.",
-                    firstLoading = "Searching titles…", read = read)
+                    firstLoading = "Searching titles…", nextFocus = { _, title -> "item:${title.id}" }, read = read)
             }
         }
     }
@@ -928,7 +1009,7 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
     val inset = Modifier.padding(horizontal = 12.dp)
     Box(inset) { Heading("Jellyfin profile", small = true) }
     Label("Link a profile to resume across devices. This doesn’t sign you in.", inset, muted = true, size = 14)
-    if (busy) StatusLabel(if (changing) "Updating profile…" else "Loading Jellyfin profiles…", inset)
+    if (busy) StatusLabel(if (changing) "Updating profile…" else "Loading Jellyfin profiles…", inset, busy = true)
     if (error.isNotEmpty()) {
         StatusLabel(error, inset, muted = false)
         SettingsRow("Check linked profile", Symbol.REFRESH, enabled = !busy) { scope.launch { load() } }
@@ -977,12 +1058,14 @@ private fun ArtImage(art: Art?, modifier: Modifier, fallback: String, portrait: 
         nearby = rect.right > -rect.width && rect.left < window.width + rect.width &&
             rect.bottom > -rect.height && rect.top < window.height + rect.height
     }
+    var failed by remember(art?.url) { mutableStateOf(false) }
     if (art != null && nearby) key(art.url) {
         val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, art.url) {
             store.readRefresh.repeatOnRefresh {
                 if (value == null) {
+                    failed = false
                     try { value = store.artworkRequests.load(art.url) }
-                    catch (e: CancellationException) { throw e } catch (_: Exception) { value = null }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
                 }
             }
         }
@@ -994,62 +1077,56 @@ private fun ArtImage(art: Art?, modifier: Modifier, fallback: String, portrait: 
     val colors = LocalScreenroomColors.current
     Box(frame.clip(RoundedCornerShape(10.dp)).background(colors.surface).clearAndSetSemantics {
         if (art != null && art.label.isNotBlank()) contentDescription = "Artwork unavailable: ${art.label}"
-    }.padding(12.dp), contentAlignment = Alignment.Center) {
+    }, contentAlignment = Alignment.Center) {
+        val waiting = art != null && nearby && !failed
+        DotField(Modifier.matchParentSize(), waiting)
+        if (waiting) return@Box
         val text = if (portrait) fallback.split(' ').take(2).joinToString("") { it.take(1) } else fallback
-        BasicText(text, style = BodyStyle.copy(color = colors.secondary,
-            fontSize = if (portrait) 28.sp else 15.sp, fontWeight = FontWeight.SemiBold,
-            lineHeight = if (portrait) 32.sp else 20.sp, textAlign = TextAlign.Center),
+        BasicText(text, if (portrait) Modifier else Modifier.padding(12.dp), style = BodyStyle.copy(color = colors.bright,
+            fontSize = if (portrait) 18.sp else 15.sp, fontWeight = FontWeight.SemiBold,
+            lineHeight = if (portrait) 22.sp else 20.sp, textAlign = TextAlign.Center),
             maxLines = 5, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun ProviderInfo(item: Title, initial: Boolean, info: Boolean, toggle: () -> Unit) {
-    val control = remember { FocusRequester() }
-    val keyboard = keyboardNavigation()
-    var wasOpen by remember { mutableStateOf(info) }
-    LaunchedEffect(info) {
-        if (!info && wasOpen && keyboard) control.requestFocus()
-        wasOpen = info
-    }
-    val rating = ratingPresentation(item.record.rating, item.record.metadataRetrievedAt)
-    val score = rating.score
-    val handler = LocalUriHandler.current
-    var linkError by remember(item.id) { mutableStateOf(false) }
-    val references = item.record.providerReferences.map { it to it.presentation(item.record.rating, score) }
-    val label = item.record.rating?.let { "${it.provider} $score · Catalog details" } ?: "Catalog details"
-    Action(label, Modifier.focusRequester(control).semantics { stateDescription = if (info) "Expanded" else "Collapsed" },
-        selected = info, icon = if (info) Symbol.UP else Symbol.DOWN, initial = initial, focusKey = "sources", click = toggle)
-    if (info) Column(Modifier.readingFocus("sources").background(LocalScreenroomColors.current.surface, RoundedCornerShape(10.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (item.record.rating != null) Label(rating.disclosure, muted = true, size = 14)
-        references.forEach { (reference, presentation) ->
-            val url = presentation.url
-            if (url != null) Action("Open ${presentation.label}", visible = presentation.label, forward = true) {
-                try { handler.openUri(url) } catch (_: Exception) { linkError = true }
-            }
-            val details = listOfNotNull(reference.provider.takeIf { url == null }, providerStatus(reference.status), "No link".takeIf { url == null })
-            if (details.isNotEmpty()) Label(details.joinToString(" · "), muted = true, size = 14)
-        }
-        if (linkError) StatusLabel("No app can open this link.", muted = false)
-        Label("These listings do not indicate where you can watch this title.", muted = true, size = 14)
-        Label(metadataDate(item.record.metadataRetrievedAt), muted = true, size = 14)
-    }
+private fun Portrait(person: Person, size: Dp) {
+    ArtImage(person.artwork, Modifier.size(size).clip(CircleShape), person.name, portrait = true)
 }
 
 @Composable
-private fun People(title: String, people: List<Person>, tv: Boolean) {
+private fun People(title: String, people: List<Person>, tv: Boolean,
+    list: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(), pick: (Person) -> Unit) {
     if (people.isEmpty()) return
-    Column(Modifier.fillMaxWidth().testTag("people-$title"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Heading(title, small = true)
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val width = if (tv) 120.dp else if (maxWidth >= 640.dp) 140.dp else 128.dp
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                people.forEachIndexed { index, person -> Column(Modifier.width(width).readingFocus("$title:$index"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ArtImage(person.art, Modifier.size(width), person.name, portrait = true)
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusReturn.current
+    val width = (if (tv) 128.dp else 120.dp) * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+    Column(Modifier.fillMaxWidth().testTag("people-$title"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Heading(title, small = true)
+            Spacer(Modifier.weight(1f))
+            for (direction in listOf(-1, 1)) {
+                val forward = direction > 0
+                Action(if (forward) "More $title" else "Previous $title", visible = if (forward) "›" else "‹",
+                    quiet = true, enabled = if (forward) list.canScrollForward else list.canScrollBackward) {
+                    val step = (list.layoutInfo.visibleItemsInfo.size - 1).coerceAtLeast(1)
+                    scope.launch { list.scrollToItem((list.firstVisibleItemIndex + direction * step).coerceIn(people.indices)) }
+                }
+            }
+        }
+        LazyRow(Modifier.fillMaxWidth().focusGroup(), state = list, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            itemsIndexed(people, key = { index, person -> "${person.id}:$index" }) { index, person ->
+                var focused by remember { mutableStateOf(false) }
+                Column(Modifier.width(width).then(if (index == 0 && tv && focus != null) Modifier.focusProperties { left = focus.sidebar } else Modifier)
+                    .returnableFocus("$title:${person.id}:$index").onFocusChanged { focused = it.isFocused }
+                    .dotControl(focused && keyboardNavigation(), outlined = true)
+                    .clickable(role = Role.Button, onClickLabel = "Find titles with ${person.name}") { pick(person) }.padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Portrait(person, if (tv) 80.dp else 84.dp)
                     Label(person.name, size = 15)
                     if (person.role.isNotBlank()) Label(person.role, muted = true, size = 14)
-                    if (person.art?.kind == "character still") Label("Character still", muted = true, size = 14)
-                } }
+                    if (person.artwork?.kind == "character still") Label("Character still", muted = true, size = 14)
+                }
             }
         }
     }
@@ -1067,7 +1144,7 @@ private fun LibraryGrid(library: String, tv: Boolean, reload: Int, open: (Title)
 private fun ChildrenGrid(item: Title, library: String, tv: Boolean, reload: Int, open: (Title) -> Unit) {
     val store = LocalCore.current
     Heading(if (item.kind == "Series") "Seasons" else "Episodes", small = true)
-    val initial = item.overview.isBlank() && item.record.providerReferences.isEmpty() && item.record.rating == null
+    val initial = item.overview.isBlank() && item.record.providerReferences.none { it.presentation(null, "").url != null }
     ItemPages(listOf("children", item.id, store.requestScope(library)), reload, tv, entryFocus = initial, season = item, read = { token ->
         val result = coreRequest { store.client.listChildren(item.id, org.screenroom.core.Page(100u, token), store.requestScope(library)) }
         val children = result.items.map { child -> child.ui() }
@@ -1084,12 +1161,13 @@ private fun ItemPages(identity: Any, reload: Int, tv: Boolean, entryFocus: Boole
     LaunchedEffect(state) { if (!state.loaded) state.load(reset = true, read = read) }
     PosterGrid(state.records, tv, entryFocus = entryFocus, season = season, open = open)
     val noun = when (season?.kind) { "Series" -> "seasons"; "Season" -> "episodes"; else -> "titles" }
-    PageContinuation(state, noun, emptyMessage = "No $noun found.", read = read)
+    PageContinuation(state, noun, emptyMessage = "No $noun found.", nextFocus = { _, title -> "item:${title.id}" }, read = read)
 }
 
 @Composable
-private fun PageContinuation(state: IncrementalPages<Title>, noun: String, emptyMessage: String,
-    firstLoading: String = "Loading $noun…", read: suspend (String) -> Pair<List<Title>, String>) = key(state) {
+private fun <T> PageContinuation(state: IncrementalPages<T>, noun: String, emptyMessage: String,
+    firstLoading: String = "Loading $noun…", nextFocus: suspend (Int, T) -> String,
+    read: suspend (String) -> Pair<List<T>, String>) = key(state) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusReturn.current
     val physical = keyboardNavigation()
@@ -1102,9 +1180,9 @@ private fun PageContinuation(state: IncrementalPages<Title>, noun: String, empty
         state.token.isNotEmpty() && noun != "results" -> "${state.records.size} $noun loaded"
         else -> null
     }
-    message?.let { StatusLabel(it, muted = state.failure == null) }
+    message?.let { StatusLabel(it, muted = state.failure == null, busy = state.failure == null && (!state.loaded || state.busy)) }
     if (continuing || state.failure != null || state.token.isNotEmpty()) Action(
-        if (state.failure == null) "Load more" else "Retry loading $noun",
+        if (state.failure != null) "Retry loading $noun" else if (noun == "people") "Load more people" else "Load more",
         visible = if (state.failure == null) "Load more" else "Retry",
         // A disabled clickable drops D-pad focus, which sends Android TV back to the rail.
         modifier = Modifier.semantics { if (state.busy) disabled() },
@@ -1117,7 +1195,7 @@ private fun PageContinuation(state: IncrementalPages<Title>, noun: String, empty
             try {
                 state.load(read = read)
                 if (physical && focus != null && focus.last === origin && !focus.menuOpen()) {
-                    focus.target = state.records.getOrNull(first)?.let { "item:${it.id}" } ?: "action:more:$noun"
+                    focus.target = state.records.getOrNull(first)?.let { nextFocus(first, it) } ?: "action:more:$noun"
                 }
             } finally { continuing = false }
         }

@@ -112,6 +112,14 @@ pub struct Artwork {
     pub kind: String,
     pub tag: String,
 }
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Person {
+    pub external_id: String,
+    pub name: String,
+    pub department: &'static str,
+    pub role: String,
+    pub image_tag: Option<String>,
+}
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: String,
@@ -124,6 +132,7 @@ pub struct Item {
     pub index: Option<u32>,
     pub provider_ids: BTreeMap<String, String>,
     pub artwork: Vec<Artwork>,
+    pub people: Vec<Person>,
     pub runtime_seconds: Option<u64>,
     /// `YYYY-MM-DD`.
     pub release_date: Option<String>,
@@ -139,6 +148,7 @@ pub struct Collection {
     pub year: Option<u32>,
     pub provider_ids: BTreeMap<String, String>,
     pub artwork: Vec<Artwork>,
+    pub people: Vec<Person>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberKind {
@@ -361,7 +371,7 @@ impl LiveJellyfin {
         if !matches!(library.kind, LibraryType::Movies | LibraryType::Television) {
             return Err(Error::UnsupportedCollection);
         }
-        let mut query = page_query(&library.external_id, offset, limit)?;
+        let mut query = catalog_query(&library.external_id, offset, limit)?;
         query.push(("CollapseBoxSetItems", "false".into()));
         let rows: ItemsDto = self.json(&["Items"], &query).await?;
         let (next_offset, total) = rows.bounds(offset, limit)?;
@@ -387,7 +397,7 @@ impl LiveJellyfin {
         if library.kind != LibraryType::Collections {
             return Err(Error::UnsupportedCollection);
         }
-        let mut query = page_query(&library.external_id, offset, limit)?;
+        let mut query = catalog_query(&library.external_id, offset, limit)?;
         for (key, value) in &mut query {
             if *key == "IncludeItemTypes" {
                 *value = "BoxSet".into();
@@ -414,6 +424,7 @@ impl LiveJellyfin {
                     year: dto.production_year,
                     provider_ids: dto.provider_ids,
                     artwork,
+                    people: people(dto.people),
                 })
             })
             .collect::<Result<_>>()?;
@@ -491,7 +502,7 @@ impl LiveJellyfin {
                 &["Items"],
                 &[
                     ("Ids", id.into()),
-                    ("Fields", "Overview,ProviderIds,ParentId,DateCreated".into()),
+                    ("Fields", CATALOG_FIELDS.into()),
                     ("Limit", "1".into()),
                 ],
             )
@@ -531,11 +542,13 @@ impl LiveJellyfin {
         Ok(result)
     }
     pub async fn artwork_bytes(&self, artwork: &Artwork) -> Result<Vec<u8>> {
-        if !["Primary", "Backdrop", "Logo", "Thumb", "Banner"].contains(&artwork.kind.as_str()) {
-            return Err(Error::InvalidScope);
-        }
+        let kind = match artwork.kind.as_str() {
+            "Portrait" => "Primary",
+            kind @ ("Primary" | "Backdrop" | "Logo" | "Thumb" | "Banner") => kind,
+            _ => return Err(Error::InvalidScope),
+        };
         self.bytes(
-            &["Items", &artwork.item_id, "Images", &artwork.kind],
+            &["Items", &artwork.item_id, "Images", kind],
             &[("tag", artwork.tag.clone())],
         )
         .await
@@ -616,6 +629,7 @@ impl LiveJellyfin {
             index: dto.index_number,
             provider_ids: dto.provider_ids,
             artwork,
+            people: people(dto.people),
             runtime_seconds: dto.run_time_ticks.map(ticks).transpose()?,
             release_date: dto
                 .premiere_date
@@ -754,6 +768,13 @@ fn ticks(value: i64) -> Result<u64> {
         .map(|n| n / 10_000_000)
         .map_err(|_| Error::InvalidResponse)
 }
+const CATALOG_FIELDS: &str = "Overview,ProviderIds,ParentId,DateCreated,People";
+fn catalog_query(library: &str, offset: u32, limit: u32) -> Result<Vec<(&'static str, String)>> {
+    let mut query = page_query(library, offset, limit)?;
+    query.retain(|(key, _)| *key != "Fields");
+    query.push(("Fields", CATALOG_FIELDS.into()));
+    Ok(query)
+}
 fn page_query(library: &str, offset: u32, limit: u32) -> Result<Vec<(&'static str, String)>> {
     valid_id(library)?;
     if !(1..=100).contains(&limit) || offset.checked_add(limit).is_none() {
@@ -846,7 +867,63 @@ struct ItemDto {
     image_tags: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "null_default")]
     backdrop_image_tags: Vec<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    people: Vec<Option<PersonDto>>,
     user_data: Option<UserDto>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PersonDto {
+    id: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "Type")]
+    kind: Option<String>,
+    role: Option<String>,
+    primary_image_tag: Option<String>,
+}
+
+fn people(rows: Vec<Option<PersonDto>>) -> Vec<Person> {
+    let mut seen = BTreeSet::new();
+    rows.into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let external_id = row.id?;
+            valid_id(&external_id).ok()?;
+            if external_id.trim() != external_id {
+                return None;
+            }
+            let name = title(row.name?).ok()?.trim().to_owned();
+            if name.len() > 1024 {
+                return None;
+            }
+            let kind = clean(row.kind.unwrap_or_default());
+            let kind = kind.trim();
+            let department = match kind.to_ascii_lowercase().as_str() {
+                "actor" | "gueststar" | "guest star" | "voiceactor" | "voice actor" | "cast" => {
+                    "Cast"
+                }
+                _ => "Crew",
+            };
+            let role = clean(row.role.unwrap_or_default());
+            let role = if role.trim().is_empty() {
+                kind
+            } else {
+                role.trim()
+            }
+            .to_owned();
+            if role.len() > 1024 || !seen.insert((external_id.clone(), department, role.clone())) {
+                return None;
+            }
+            Some(Person {
+                external_id,
+                name,
+                department,
+                role,
+                image_tag: row.primary_image_tag,
+            })
+        })
+        .take(1000)
+        .collect()
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]

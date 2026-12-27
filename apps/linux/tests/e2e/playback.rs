@@ -2,8 +2,23 @@ use super::*;
 use serde_json::{Value, json};
 
 const PLAYER_PLAY: &str =
-    "//*[@name='Playback position']/following-sibling::*//Button[@name='Resume']";
+    "//Generic[.//Slider[@name='Playback position']]//Button[@name='Resume' and @showing='true']";
 const DETAIL_PLAY: &str = "//Button[@name='Play' or @name='Resume']";
+
+#[test]
+fn resume_below_nested_timeline() {
+    let tree = r#"<Window>
+        <Button name="Resume" showing="false" _ref=":1.77|/fixture/detail"/>
+        <Generic>
+          <Generic><Generic><Slider name="Playback position"/></Generic></Generic>
+          <Generic><Button name="Resume" showing="true" _ref=":1.77|/fixture/player"/></Generic>
+        </Generic>
+    </Window>"#;
+    assert_eq!(
+        waydriver::atspi::evaluate_xpath(tree, PLAYER_PLAY).unwrap(),
+        vec![(":1.77".into(), "/fixture/player".into())]
+    );
+}
 
 const CAPTURE_STAGES: &[&str] = &[
     "exact-id-preflight",
@@ -3226,7 +3241,7 @@ fn motion_diagnostic_contract() -> Result {
 
 fn track_buttons(section: &str) -> String {
     format!(
-        "//Generic[Label[@name='Audio'] and Label[@name='Subtitles']]/Button[Label[@name=../@name]][preceding-sibling::Label[1][@name={}]]",
+        "//Generic[Label[@name='Audio'] and Label[@name='Subtitles']]/Button[Label[@name=../@name or concat(@name, ' · selected')=../@name]][preceding-sibling::Label[1][@name={}]]",
         xpath_literal(section)
     )
 }
@@ -3263,8 +3278,19 @@ fn track_structure_contract() {
         evaluate_xpath(actual, &subtitles).unwrap(),
         vec![(":1.77".into(), "/fixture/track5".into())]
     );
-    let old_subtitles = subtitles.replace("/Button[Label[@name=../@name]]", "/Button");
+    let old_subtitles = subtitles.replace(
+        "/Button[Label[@name=../@name or concat(@name, ' · selected')=../@name]]",
+        "/Button",
+    );
     assert_eq!(evaluate_xpath(actual, &old_subtitles).unwrap().len(), 2);
+    let dotted = actual.replace(
+        "<Label role=\"label\" name=\"Off · selected\"",
+        "<Label role=\"label\" name=\"Off\"",
+    );
+    assert_eq!(
+        evaluate_xpath(&dotted, &subtitles).unwrap(),
+        evaluate_xpath(actual, &subtitles).unwrap()
+    );
     let selected_audio = evaluate_xpath_detailed(actual, &audio).unwrap();
     let selected_off = evaluate_xpath_detailed(actual, &subtitles).unwrap();
     for entry in [&selected_audio[0], &selected_off[0]] {
@@ -5383,7 +5409,7 @@ pub(super) async fn journey() -> Result {
         click(&session, "Collapse sidebar").await?;
         enter_stage(&mut stage, "search-titles");
         click(&session, "Search").await?;
-        visible(&session, "Enter words to find a title.").await?;
+        visible(&session, "Enter a title or person’s name.").await?;
         configure_playback_search(&session, &mut stage).await?;
         enter_stage(&mut stage, "search-query");
         session.locate("//*[@editable='true']").first().fill(&item.title).await?;

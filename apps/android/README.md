@@ -7,8 +7,8 @@ See [the client API contract](../../docs/client-api.md). No provider credentials
 Catalog RPCs use `screenroom.catalog.v1`; UserService uses `screenroom.user.v1`.
 Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Each scoped read carries explicit source/library scope.
 Home rows, library IDs/order/titles, children, complete paginated credits, rights, ratings, and provenance come from the server.
-Every artwork record, including provider logos, comes from the server. All bytes pass through the core and decode off the UI thread.
-Failed images show placeholders. APKs contain no catalog JSON, media, portraits, or provider branding; app icons and native glyphs remain local.
+Catalog artwork comes from the server through the core and decodes off the UI thread.
+Failed images show placeholders. APKs include the IMDb and TMDB link icons, app icons and native glyphs. They contain no catalog JSON, media or portraits.
 Compose displays licensed posters, portraits, and character stills where available. Cards near the viewport request artwork. Tinted title cards and initials stand in for missing posters and portraits.
 Cast and crew cards preserve snapshot roles. Character stills carry explicit labels.
 There is no global attribution or technical-credit footer, footer-only request, or artwork inventory request.
@@ -42,7 +42,7 @@ Repeated-token guards, bounded traversal, cancellation, and request identity che
 After an uncertain change, **Check linked profile** reads the current link without resubmitting the change.
 Both profile actions remain hidden while the link state is unknown. These controls provide no sign-in or operator interface.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
-Search uses the current library and a 350 ms debounce.
+Search uses the current library and a 350 ms debounce. **All** searches titles and people independently. **Titles** and **People** show one result type. Catalog, title type and method filters apply to ordinary title search.
 The **Filters** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to Filters.
 Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
 Title details preserve server rating provider/scale, provider identities/statuses/valid links, runtime notes, and metadata snapshot disclosures.
@@ -50,11 +50,11 @@ Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Mi
 Compact text breadcrumbs retain search returns within one row.
 Detail headers use two columns at 640 dp of available content width. Narrower screens place the actions and synopsis below the poster and title. At large text sizes the title can move below the poster.
 Wider mobile layouts use 200 × 300 dp posters. TV uses 140 × 210 dp posters, or 280 × 420 pixels on the 1080p profile.
-Cast and Crew follow the header at full content width.
-People grids wrap across rows with square images and complete names, roles, and character-still labels.
+Crew and Cast each scroll horizontally under the header. Portraits use initials when unavailable. Names, roles and character-still labels accompany the images.
+Select a person in either row or in Search to see titles for that person in the current library. Type to narrow these titles, remove the person filter to start a new query, or use Back to return to the prior page.
 Keyboard and remote focus remains visible. Touch input does not add keyboard-focus outlines to buttons.
 TV entry focus selects content controls; focus scrolls only enough to reveal an offscreen control.
-**Catalog details** includes vote counts, dates, and the distinction between catalog membership and playback availability.
+Title details show vote counts and dates inline. Validated IMDb and TMDB links open in the browser on mobile. TV and phones without a browser show the URL and a locally generated QR code.
 Search calls the core after the debounce. **Title only** disables **Match by meaning** and does not restore it when you turn **Title only** off.
 At least one type and one method remain selected.
 Each immutable search history entry retains its query, catalog, types, and methods across details and Android Back.
@@ -79,6 +79,7 @@ The gateway reads the current personal profile's resume position; catalog percen
 Playback settings offer gateway audio/subtitle choices, explicit Off, session checks, exact-request retries, and one compatible-transcode fallback.
 Unknown personal-state outcomes stop media and block automatic report replay.
 Controls include a seek bar, touch input, keyboard focus, Android TV remote buttons, and media play/pause/seek keys.
+Compact touch layouts center the 30-second skip and play/pause controls. Wider layouts and TV group them below the dotted seek bar, opposite volume, tracks, settings and fullscreen. Scrubbing shows the target time.
 Catalog history retains bounded entry-owned results, continuation tokens, query/options/scope, scroll positions, and the last focused TV control across detail and player visits.
 Refresh and profile/client changes invalidate those reads. Scroll restoration has a finite wait.
 Enter fullscreen hides system bars on mobile and TV without replacing the player or session. Back first exits fullscreen.

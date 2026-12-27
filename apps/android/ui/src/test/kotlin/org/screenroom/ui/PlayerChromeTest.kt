@@ -173,6 +173,8 @@ class PlayerChromeTest {
             }
         }
         assertFalse(playerToolbarLayout(296f, false).separateTracks)
+        assertTrue(playerToolbarLayout(296f, false, compact = true).separateTracks)
+        assertFalse(playerToolbarLayout(180f, false, compact = true).separateTracks)
         assertEquals(56, playerToolbarLayout(1000f, true).targetDp)
         assertTrue(playerToolbarLayout(1000f, true).separateTracks)
     }

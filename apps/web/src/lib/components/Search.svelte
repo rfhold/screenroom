@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
   import { page } from '$app/state';
-  import { savedPages, savePages, viewReady, restoreFilters } from '../core/view-history';
+  import { savedPages, savePages, viewReady, restoreFilters, rememberedPerson } from '../core/view-history';
   import { focusControl, remoteKey } from '../core/remote';
   import { beforeNavigate, goto } from '$app/navigation';
-  import { href, itemHref, type Location } from '../core/navigation';
+  import { href, itemHref, personHref, type Location } from '../core/navigation';
   import { defaultTypes, loadTypes, saveTypes, search, type Types, type Methods, type Source } from '../core/search';
-  import { client, newClient, saveSettings } from '../core/client';
+  import { client, newClient, saveSettings, item, credit, scope } from '../core/client';
   import type { SearchCapabilities } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  import type { Item, Library } from '../core/models';
+  import type { Item, Library, PersonCredit } from '../core/models';
+  import People from './People.svelte';
+  import Portrait from './Portrait.svelte';
+  import PlayerIcon from './PlayerIcon.svelte';
   import Icon from './Icon.svelte';
   import PosterCard from './PosterCard.svelte';
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
@@ -17,7 +20,7 @@
   import Waiting from './Waiting.svelte';
   import { OwnedReads } from '../core/owned-reads';
 
-  let { location: route, libraries, capabilities, operation, refreshVersion = 0, onReadComplete, onRetry }: { location: Location; libraries: Library[]; capabilities: SearchCapabilities; operation: MetadataOperation; refreshVersion?: number; onReadComplete: (error?: string) => void; onRetry: () => void } = $props();
+  let { location: route, libraries, capabilities, operation, refreshVersion = 0, onReadComplete, onRetry, onBack }: { location: Location; libraries: Library[]; capabilities: SearchCapabilities; operation: MetadataOperation; refreshVersion?: number; onReadComplete: (error?: string) => void; onRetry: () => void; onBack: () => void } = $props();
   let pending = $state<Location | null>(null);
   let revision = 0;
   let generation = 0;
@@ -55,22 +58,31 @@
     if (!['Enter', 'Select'].includes(remoteKey(event))) return;
     event.preventDefault();
     if (event.repeat) return;
-    if (!location.query.trim()) { focusControl(settingsButton); return; }
+    if (!location.query.trim() && !location.person) { focusControl(settingsButton); return; }
     submitted = location.query;
     if (resultsVisible) focusResult();
   }
   function focusResult() {
     if (submitted === location.query && document.activeElement === input) {
-      const result = document.querySelector<HTMLElement>('[aria-label="Search results"] a');
+      const result = document.querySelector<HTMLElement>('[data-view="People"] a, [aria-label="Search results"] a');
       if (result) focusControl(result);
     }
     submitted = undefined;
   }
-  let results = $state<Item[]>([]);
+  const modes = ['All', 'Titles', 'People'] as const;
+  const person = $derived(location.person && (rememberedPerson(location.person.id) ?? location.person));
+  const hasQuery = $derived(!!location.query.trim() || !!person);
+  const ordinary = $derived(!person && location.mode !== 'People');
+  function empty<T>() {
+    return { entries: [] as T[], more: false, loading: false, error: '', load: async () => {} };
+  }
+  let titles = $state(empty<Item>());
+  let people = $state(empty<PersonCredit>());
+  let peopleError = $state('');
   let searching = $state(false);
   let error = $state('');
   let searchStatus = $state('');
-  const resultsVisible = $derived(!searching && !error && !!location.query.trim() && location.query === settled);
+  const resultsVisible = $derived(!searching && hasQuery && location.query === settled);
   const searchLabel = $derived(location.library.id === 'all' ? 'Search all libraries' : `Search ${location.library.title}`);
   const maximumQueryLength = $derived(capabilities?.maximum_query_length ?? 160);
   const typeLabels: Record<string, string> = { Movie: 'Movies', Series: 'Shows', Episode: 'Episodes' };
@@ -80,10 +92,6 @@
   let searchGeneration = 0;
   let lastRefresh = -1;
   let searchClient: Awaited<ReturnType<typeof client>> | undefined;
-  let more = $state(false);
-  let loadingMore = $state(false);
-  let pageError = $state('');
-  let loadMore = $state<() => void>(() => {});
 
   onMount(() => {
     input.focus();
@@ -103,52 +111,81 @@
     if (lastRefresh !== refreshVersion) { searchClient?.invalidate_reads(); lastRefresh = refreshVersion; }
     const current = ++searchGeneration;
     searchClient?.cancel_all();
-    results = []; searching = !!query.trim(); error = ''; more = false; loadingMore = false; pageError = ''; searchStatus = '';
+    const filter = location.person;
+    const showTitles = location.mode !== 'People' || !!filter;
+    const showPeople = location.mode !== 'Titles' && !filter;
+    const context = scope(library.id, sourceId);
+    titles = empty<Item>(); people = empty<PersonCredit>(); searching = hasQuery; error = ''; peopleError = ''; searchStatus = '';
     const budget = operation;
-    let pages: IncrementalPages<Item> | undefined;
+    const pagers: { cancel(): void }[] = [];
     let owned: Awaited<ReturnType<typeof client>> | undefined;
     let reads: OwnedReads | undefined;
     const isCurrent = () => active && current === searchGeneration && budget.active();
     if (href(location) !== href(route)) return;
+    async function populate<T extends { id: string }>(pager: IncrementalPages<T>, state: ReturnType<typeof empty<T>>, key: string) {
+      pagers.push(pager);
+      const snapshot = savedPages<T>(key, viewKey);
+      if (snapshot) {
+        pager.restore(snapshot);
+        if (snapshot.status) searchStatus = snapshot.status;
+      } else {
+        await pager.load(new MetadataOperation(isCurrent, { timeoutMs: budget.deadline - budget.now() }));
+      }
+      function publish() {
+        if (!isCurrent()) return;
+        state.entries = pager.entries;
+        state.more = pager.more;
+        savePages(key, { ...pager.snapshot(), status: key === viewKey ? searchStatus : undefined });
+      }
+      publish();
+      state.load = async () => {
+        if (!isCurrent() || pager.loading || !pager.more) return;
+        state.loading = true; state.error = '';
+        try { await pager.load(); publish(); }
+        catch (cause) { if (isCurrent() && !(cause instanceof MetadataCancelled)) state.error = 'Could not load more results.'; }
+        finally { if (isCurrent()) { state.loading = false; state.more = pager.more; } }
+      };
+    }
     const timer = setTimeout(async () => {
       try {
         budget.check();
-        if (query.trim()) {
+        if (query.trim() || filter) {
           owned = await budget.read(newClient);
           if (!isCurrent()) { owned.free(); return; }
           searchClient = owned;
           reads = new OwnedReads(owned);
           const transport = { search: (request: Parameters<NonNullable<typeof owned>['search']>[0]) => reads!.read(() => owned!.search(request)) };
-          pages = new IncrementalPages(async page => {
-            const response = await search(query, library, selectedTypes, selectedMethods, source, transport, isCurrent, sourceId, new MetadataOperation(isCurrent), page);
-            if (isCurrent() && response.degradation) searchStatus = 'Search by meaning is unavailable for some or all results.';
-            return response;
-          }, isCurrent);
-          const pager = pages;
-          const snapshot = savedPages<Item>(viewKey);
-          if (snapshot) { pager.restore(snapshot); searchStatus = snapshot.status ?? ''; }
-          loadMore = async () => {
-            if (!isCurrent() || pager.loading || !pager.more) return;
-            loadingMore = true; pageError = '';
-            try { await pager.load(); if (isCurrent()) { results = pager.entries; savePages(viewKey, { ...pager.snapshot(), status: searchStatus }); } }
-            catch (cause) { if (isCurrent() && !(cause instanceof MetadataCancelled)) pageError = 'Could not load more results.'; }
-            finally { if (isCurrent()) { loadingMore = false; more = pager.more; } }
-          };
-          if (!snapshot) await pager.load(budget);
-          savePages(viewKey, { ...pager.snapshot(), status: searchStatus });
-          if (isCurrent()) { results = pager.entries; more = pager.more; }
+          const [titleRead, peopleRead] = await Promise.allSettled([
+            showTitles && populate(new IncrementalPages<Item>(async page => {
+              if (filter) {
+                const response = await reads!.read(() => owned!.list_person_titles(filter.id, query.trim(), page, context));
+                if (!isCurrent()) throw new MetadataCancelled();
+                return { entries: response.items.map(item), next_page_token: response.next_page_token };
+              }
+              const response = await search(query, library, selectedTypes, selectedMethods, source, transport, isCurrent, sourceId, new MetadataOperation(isCurrent), page);
+              if (isCurrent() && response.degradation) searchStatus = 'Search by meaning is unavailable for some or all results.';
+              return response;
+            }, isCurrent), titles, viewKey),
+            showPeople && populate(new IncrementalPages<PersonCredit>(async page => {
+              const response = await reads!.read(() => owned!.search_people(query.trim(), page, context));
+              return { entries: response.credits.map(credit), next_page_token: response.next_page_token };
+            }, isCurrent), people, `people:${viewKey}`)
+          ]);
+          if (!isCurrent()) return;
+          if (titleRead.status === 'rejected') error = 'Could not complete the search.';
+          if (peopleRead.status === 'rejected') peopleError = 'Could not search people.';
         }
         budget.check();
         if (isCurrent()) {
           settled = query;
           searching = false;
-          onReadComplete();
+          onReadComplete(error || peopleError);
           await tick();
           if (isCurrent()) { viewReady(viewKey); focusResult(); }
         }
       } catch (cause) { if (active && current === searchGeneration && budget.active() && !(cause instanceof MetadataCancelled)) { error = 'Could not complete the search.'; searching = false; onReadComplete(error); } }
     }, !query.trim() || savedPages(viewKey) ? 0 : Math.max(0, Math.min(350, budget.deadline - budget.now())));
-    return () => { clearTimeout(timer); searchGeneration++; pages?.cancel(); reads?.dispose(); if (searchClient === owned) searchClient = undefined; };
+    return () => { clearTimeout(timer); searchGeneration++; pagers.forEach(pager => pager.cancel()); reads?.dispose(); if (searchClient === owned) searchClient = undefined; };
   });
   function navigate(changes: Partial<Location>, replace = false) {
     const next = { ...location, types, ...changes };
@@ -184,18 +221,31 @@
   }
 </script>
 
+<button class="back" onclick={onBack}><PlayerIcon name="back" size={23}/>Back</button>
 <h1>Search</h1>
 <div class="search-toolbar" aria-busy={pending !== null || searching}>
   <div class="query">
     <div class="field">
-      <Icon name="search" />
-      <input data-entry bind:this={input} type="search" aria-label={searchLabel} placeholder={searchLabel} maxlength={maximumQueryLength} enterkeyhint="search" value={location.query} onkeydown={queryKey} oninput={(event) => updateQuery(event.currentTarget.value)} />
+      <PlayerIcon name="search" size={25}/>
+      {#if person}
+        <button class="chip" aria-label={`Remove ${person.name} filter`} onclick={() => { navigate({ person: undefined, query: '' }); input.focus(); }}>
+          <Portrait {person}/><span>{person.name}</span><Icon name="close" size={16}/>
+        </button>
+      {/if}
+      <input data-entry bind:this={input} type="search" aria-label={person ? `Filter titles for ${person.name}` : searchLabel} placeholder={person ? 'Filter titles' : location.mode === 'People' ? 'Search people' : location.mode === 'Titles' ? 'Search titles' : 'Titles or people'} maxlength={maximumQueryLength} enterkeyhint="search" value={location.query} onkeydown={queryKey} oninput={(event) => updateQuery(event.currentTarget.value)} />
       {#if location.query}<button class="icon-button" aria-label="Clear search" title="Clear search" onclick={() => { updateQuery(''); settled = ''; input.focus(); }}><Icon name="close" size={20}/></button>{/if}
     </div>
     <button bind:this={settingsButton} class="settings" aria-label="Search settings" title="Search settings" aria-expanded={options} aria-controls={options ? 'search-settings' : undefined} onclick={() => options = !options}>
       <Icon name="filter" /><span>Search settings</span>
     </button>
   </div>
+  {#if !person}
+    <div class="modes" role="group" aria-label="Search for">
+      {#each modes as mode}
+        <button aria-pressed={location.mode === mode} onclick={() => navigate({ mode })}>{mode}</button>
+      {/each}
+    </div>
+  {/if}
   {#if options}
     <section id="search-settings" class="settings-panel" aria-label="Search settings">
       <div class="source-control">
@@ -206,10 +256,11 @@
             </select>
           </label>
         {/if}
-        {#if capabilities.sources.length > 1}<label>Catalog
+        {#if ordinary && capabilities.sources.length > 1}<label>Catalog
           <select id="catalog-source" value={location.source} onchange={(event) => navigate({ source: event.currentTarget.value as Source })}>{#each capabilities?.sources ?? [] as source}<option value={source}>{sourceLabels[source] ?? source}</option>{/each}</select>
         </label>{/if}
       </div>
+      {#if ordinary}
       <section aria-label="Media types; keep at least one selected">
         <h2>Media types</h2>
         <div class="controls">
@@ -226,34 +277,52 @@
           <label class="option"><input type="checkbox" checked={methods[key]} disabled={(key === 'semantic' && methods.titleOnly) || (key !== 'titleOnly' && methods[key] && [methods.text, methods.fuzzy, methods.semantic].filter(Boolean).length === 1)} onchange={() => toggleMethod(key)} /><span>{method === 'text' && methods.titleOnly ? 'Text (titles only)' : methodLabels[method] ?? method}{#if key === 'titleOnly'}<small>Limit text to titles and turn off Semantic.</small>{/if}</span></label>
         {/each}
       </section>
+      {/if}
       <button class="primary" onclick={dismissSettings}>Done</button>
     </section>
   {/if}
 </div>
 <div aria-live="polite" aria-atomic="true" class="result-status">
-  {#if error}<span role="alert">{error}</span><button onclick={onRetry}>Retry search</button>
-  {:else if !location.query.trim()}Enter a title or search terms.
-  {:else if searching || location.query !== settled}Searching titles…
-  {:else if results.length === 0 && !more}{location.library.id === 'all' ? 'No matches.' : `No matches in ${location.library.title}.`} Try another search.
-  {:else if results.length > 0}{results.length} loaded in {location.library.title}{/if}
+  {#if error || peopleError}<span role="alert"><PlayerIcon name="close" size={20}/>{[error, peopleError].filter(Boolean).join(' ')}</span><button onclick={onRetry}>Retry search</button>
+  {:else if !hasQuery}Enter {location.mode === 'People' ? 'a name' : location.mode === 'Titles' ? 'a title' : 'a name or title'}.
+  {:else if searching || location.query !== settled}Searching…
+  {:else if !people.entries.length && !titles.entries.length && !titles.more && !people.more}{location.library.id === 'all' ? 'No matches.' : `No matches in ${location.library.title}.`} Try another search.
+  {:else}<span class="sr-only">{titles.entries.length + people.entries.length} loaded in {location.library.title}</span>{/if}
 </div>
 {#if !searching && !error && location.query.trim() && searchStatus}<p role="status" class="muted">{searchStatus}</p>{/if}
 {#if searching && !error}<Waiting shape="grid" label="" />{/if}
 {#if resultsVisible}
-  <div class="grid" aria-label="Search results">{#each results as item (item.id)}<PosterCard {item} href={itemHref(location, item)} />{/each}</div>
-  <LoadMore {more} loading={loadingMore} error={pageError} load={loadMore} />
+  {#if people.entries.length}
+    <People title="People" people={people.entries} personLink={person => personHref(location, person)} />
+  {/if}
+  {#if people.entries.length || people.more || people.error}
+    <LoadMore more={people.more} loading={people.loading} error={people.error} load={people.load} label="Load more people" />
+  {/if}
+  {#if titles.entries.length}
+    <h2>Titles{titles.more ? '' : ` · ${titles.entries.length}`}</h2>
+    <div class="grid" aria-label="Search results">{#each titles.entries as result (result.id)}<PosterCard item={result} href={itemHref(location, result)} />{/each}</div>
+  {/if}
+  <LoadMore more={titles.more} loading={titles.loading} error={titles.error} load={titles.load} />
 {/if}
 
 <style>
-  .search-toolbar { margin-top: 1rem; max-width: 54rem; }
+  .back { background: transparent; border: none; margin: -.5rem 0 .5rem -.75rem; }
+  h1 { font-size: clamp(1.75rem, 4vw, 3rem); }
+  .search-toolbar { margin-top: 1.5rem; }
   .query { display: flex; gap: .75rem; }
-  .field { display: flex; align-items: center; position: relative; flex: 1; min-width: 0; color: var(--muted); }
-  .field :global(> svg) { position: absolute; left: .875rem; pointer-events: none; }
-  .field input[type='search'] { width: 100%; min-height: 52px; color: var(--text); padding: .75rem 3rem; font-size: 1.125rem; }
+  .field { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem; position: relative; flex: 1; min-width: 0; background: #141417; border-radius: .625rem; padding: .5rem 1rem; }
+  .field input[type='search'] { flex: 1 1 9rem; min-height: 48px; background: transparent; border: none; color: var(--text); padding: .5rem 3rem .5rem .25rem; font-size: 1.125rem; }
   .field input::-webkit-search-cancel-button { display: none; }
-  .field .icon-button { position: absolute; right: .25rem; background: transparent; }
+  .field .icon-button { position: absolute; right: .25rem; bottom: .625rem; background: transparent; }
+  .chip { --portrait: 32px; max-width: calc(100% - 36px); background: #293242; color: #e3edff; border-radius: 2rem; padding: .5rem .875rem; }
+  .chip span { min-width: 0; }
+  .settings { align-self: start; min-height: 64px; }
+  .modes { display: flex; gap: .625rem; flex-wrap: wrap; margin-top: .875rem; }
+  .modes button { min-height: 48px; color: var(--soft); }
+  .modes button[aria-pressed='true'] { color: var(--you); background: var(--dots); text-shadow: var(--halo); }
   .settings[aria-expanded='true'] { border-color: var(--you); }
   .result-status { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); margin: 1rem 0; font-size: .9375rem; }
+  [role="alert"] { display: flex; align-items: center; gap: .5rem; color: var(--problem); }
   .settings-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: 1.25rem; margin-top: 1rem; }
   .source-control { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--gap); }
   .source-control label { font-weight: 600; min-width: 0; }
@@ -268,6 +337,7 @@
   @media (max-width: 44rem) {
     .search-toolbar { margin-top: 1.25rem; }
     .settings { padding-inline: .875rem; }
+    .modes button { padding-inline: .75rem; }
     .settings span { display: none; }
     .field input[type='search'] { font-size: 1rem; }
     .settings-panel { padding: 1rem; }
