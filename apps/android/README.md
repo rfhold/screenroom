@@ -45,7 +45,7 @@ Continue Watching failures show a generic explanation while other Home rows rema
 Search uses the current library and a 350 ms debounce. **All** searches titles and people independently. **Titles** and **People** show one result type. Catalog, title type and method filters apply to ordinary title search.
 The **Filters** panel starts closed and contains library, catalog, title type, and search method filters. On TV, press Down to move from the query to Filters.
 Search capabilities limit the choices and query length. If matching by meaning fails but other methods return results, Search explains the fallback without exposing diagnostic codes.
-Title details preserve server rating provider/scale, provider identities/statuses/valid links, runtime notes, and metadata snapshot disclosures.
+Title details show the rating provider and scale, valid provider links, listing warnings, runtime notes and metadata dates. Identifiers without a link or a warning stay out of the provider row.
 Unknown vote counts retain numeric scores; explicit zero counts show Unrated. Missing ratings remain distinct from missing metadata dates.
 Compact text breadcrumbs retain search returns within one row.
 Detail headers use two columns at 640 dp of available content width. Narrower screens place the actions and synopsis below the poster and title. At large text sizes the title can move below the poster.

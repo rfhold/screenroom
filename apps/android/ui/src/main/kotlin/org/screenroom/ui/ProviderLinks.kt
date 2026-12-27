@@ -63,9 +63,7 @@ internal fun ProviderLinks(item: Title, initial: Boolean) {
         val metadata = buildList {
             if (record.rating != null) add(rating.disclosure)
             for (ref in record.providerReferences) {
-                val status = providerStatus(ref.status)
-                if (links.none { it.first == ref.provider }) add("${ref.provider} · ${status ?: "No link"}")
-                else if (status != null) add("${ref.provider} · $status")
+                providerStatus(ref.status)?.let { status -> add("${ref.provider} · $status") }
             }
             if (record.metadataRetrievedAt.isNotBlank()) add(metadataDate(record.metadataRetrievedAt))
         }

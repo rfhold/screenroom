@@ -21,8 +21,8 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - Scroll Crew and Cast separately. Select a portrait to see titles with that person in the current library. Initials stand in for missing portraits.
 - Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** appears beside **Resume** and starts at zero.
 - General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
-- People use adaptive grids with 140×140 portraits or honest placeholders, wrapping names and roles, and labels identifying character stills.
-- The provider row uses server identities, statuses, URLs, rating provider and scale. Its native disclosure shows vote counts, snapshot dates, and provider references; unknown votes, zero votes, and absent ratings remain distinct.
+- Portrait rows show names and roles and identify character stills.
+- The provider row uses server identities, statuses and URLs. Rating and snapshot information appears inline.
 - Clickable breadcrumbs return to libraries, series, seasons, or search results.
 - Search offers **All**, **Titles**, and **People**. Choosing a person opens their titles with a removable name chip. Type to narrow those titles or clear the text to see them all. Back restores the previous query, filters, loaded pages, and focus.
 - Arrow keys, Enter and Back reach every screen. Focus shows as a warm outline, and scrolling glides to it. The wheel and touchpad scroll without moving focus.
