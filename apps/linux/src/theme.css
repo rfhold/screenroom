@@ -154,6 +154,8 @@
   background-image: radial-gradient(circle, @you 1.9px, transparent 2.8px); background-size: 7px 7px; background-position: left top; }
 .native-player scale slider, .player-menu scale slider { min-width: 14px; min-height: 14px; margin: 0 -7px; background: @you; border: 0; border-radius: 50%; box-shadow: none; outline: none; }
 .native-player scale.seek slider { min-width: 19px; min-height: 19px; margin: -3px -9px; background: @failed; }
+.native-player scale.seek { padding: 0 14px; }
+.screenroom .poster-card.selected-episode { box-shadow: 0 0 0 3px @you; color: @you; }
 .native-player .player-feedback { padding: 20px 28px; margin: 76px 16px 144px; border-radius: 16px; background: rgba(9,9,11,.92); border: 1px solid @hairline; }
 .native-player .player-notes label { padding: 8px 16px; border-radius: 12px; background: rgba(9,9,11,.88); }
 .native-player .player-numbers { color: @system; font-size: .92rem; font-variant-numeric: tabular-nums; }

@@ -277,16 +277,17 @@ export class Playback {
     }
     this.notify();
   }
-  exit(reason = 'player_exit') {
+  exit(reason = 'player_exit', endTime?: number) {
     if (this.closed) return;
     try { this.snapshotPosition(); } catch {}
     this.exitPosition = this.lastMediaState?.position_ms ?? '0';
+    if (reason === 'ended' && endTime) this.exitPosition = position(endTime, '0');
     this.exitReason = reason;
     this.closed = true; this.blocked = true;
     this.status = exitStatus(reason, 'Jellyfin has not confirmed your final watch progress yet.');
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.detachMedia();
-    this.client.cancel_all();
+    if (reason !== 'ended') this.client.cancel_all();
     void this.enqueue(() => this.stop(reason));
     this.notify();
   }

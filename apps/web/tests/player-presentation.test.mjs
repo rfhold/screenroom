@@ -16,7 +16,10 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
   const result = await build({
     stdin: {
       contents: `import { mount } from 'svelte'; import Screen from './src/lib/components/PlaybackScreen.svelte';
-        mount(Screen, { target: document.body, props: { itemId:'isolated', title:'A very long title '.repeat(30), context:{source_id:'source',library_id:'library'}, onClose:()=>window.closedPlayer=true } });`,
+        window.starts = [];
+        window.events = [];
+        mount(Screen, { target: document.body, props: { itemId:'isolated', title:'A very long title '.repeat(30), context:{source_id:'source',library_id:'library'},
+          hint:{kind:'Episode',progress:50,runtimeSeconds:600}, onNext: next => window.starts.push(next.id), onClose:()=>window.closedPlayer=true } });`,
       resolveDir: root,
     },
     bundle: true, write: false, format: 'iife', platform: 'browser', conditions: ['browser'],
@@ -29,7 +32,13 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
       build.onResolve({ filter: /\/core\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }));
       build.onResolve({ filter: /\/core\/playback$/ }, () => ({ path: 'playback', namespace: 'fixture' }));
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === 'client'
-        ? `export const records={clear(){}}; export const client=async()=>({invalidate_reads(){}}); export const newClient=async()=>({free(){}});`
+        ? `export const records={clear(){}}; export const client=async()=>({invalidate_reads(){}}); export const newClient=async()=>({
+          free(){}, cancel_all(){}, async next_episode(id, scope){
+            window.prefetch=[id, scope];
+            if (location.search==='?last') return null;
+            if (location.search==='?slow') await new Promise(resolve=>window.resolveNext=resolve);
+            return {id:'second',title:'New season',subtitle:'S02E01'};
+          }});`
         : `export const seconds=value=>Number(value)/1000; export const mediaURL=()=> 'isolated-media';
           export class Playback {
             busy=true; closed=false; blocked=false; session=null; status='Preparing player'; started=false;
@@ -41,7 +50,8 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
                 {id:'sub',kind:'subtitle',display_name:'English',available:true,selected:true,subtitle_mode:'webvtt'}]};
               this.view();const video=document.querySelector('video');video.dispatchEvent(new Event('loadeddata'));video.play();
             }; window.failPlayer=()=>{this.blocked=true;this.status='unknown';this.view()}; }
-            event(){} progress(){} update(value){window.trackUpdate=value} exit(){this.closed=true} settled(){return Promise.resolve()}
+            event(kind){window.events.push(kind)} progress(){window.events.push('progress')} update(value){window.trackUpdate=value}
+            exit(reason, end){if(!this.closed)window.stop=[reason,end];this.closed=true} settled(){return Promise.resolve()}
           }` }));
       build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => ({
         contents: compile(await readFile(path, 'utf8'), { filename: path, generate: 'client', css: 'injected' }).js.code,
@@ -76,6 +86,8 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     const video = page.locator('video');
     const dots = page.locator('[role=status] .sweep');
     await dots.waitFor();
+    assert.equal(await page.locator('.elapsed').innerText(), '5:00');
+    assert.deepEqual(await page.evaluate(() => window.prefetch), ['isolated', {source_id:'source', library_id:'library'}]);
     assert.equal(await page.locator('.state .sr-only').textContent(), 'Loading video');
     assert.equal(await page.locator('.state h2, .state svg').count(), 0);
     const geometry = await video.boundingBox();
@@ -114,7 +126,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     await select();
-    assert.equal(await video.evaluate(node => node.currentTime), 30);
+    assert.equal(await video.evaluate(node => node.currentTime), 10);
     await page.clock.runFor(3200);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), true, 'remote Select focus expires');
     assert.equal(await page.locator('section').evaluate(node => node === document.activeElement), true);
@@ -125,7 +137,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
     await page.keyboard.press('Tab');
     await page.keyboard.press('ArrowLeft');
-    assert.equal(await video.evaluate(node => node.currentTime), 20);
+    assert.equal(await video.evaluate(node => node.currentTime), 0);
     await page.clock.runFor(4000);
     assert.equal(await page.getByRole('slider', { name: 'Playback position' }).evaluate(node => node === document.activeElement), true);
     await page.getByRole('button', { name: 'Mute', exact: true }).click();
@@ -148,10 +160,10 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     await page.getByRole('button', { name: 'Playback settings', exact: true }).click();
     await page.mouse.click(700, 400);
     assert.equal(await page.locator('#player-settings').count(), 0);
-    await page.getByRole('button', { name: 'Back 30 seconds' }).click();
+    await page.getByRole('button', { name: 'Back 10 seconds' }).click();
     assert.equal(await video.evaluate(node => node.currentTime), 0, 'seek clamps to transport offset');
-    await page.getByRole('button', { name: 'Forward 30 seconds' }).click();
-    assert.equal(await video.evaluate(node => node.currentTime), 30);
+    await page.getByRole('button', { name: 'Forward 10 seconds' }).click();
+    assert.equal(await video.evaluate(node => node.currentTime), 10);
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
     assert.equal(await page.locator('.transport .play circle').count(), 15);
     assert.equal(await page.locator('.transport .play circle[fill="#ff7a69"]').count(), 1);
@@ -191,10 +203,23 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     const slider = await page.getByRole('slider', { name: 'Playback position' }).boundingBox();
     await page.mouse.move(slider.x + slider.width / 2, slider.y + slider.height / 2);
     await page.mouse.down();
+    assert.equal(await video.evaluate(node => node.paused), true);
     assert.equal(await page.locator('.position .preview').innerText(), '5:05');
+    await page.evaluate(() => window.events = []);
+    await video.dispatchEvent('timeupdate');
+    await video.dispatchEvent('seeked');
+    assert.deepEqual(await page.evaluate(() => window.events), []);
     await page.clock.runFor(4000);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
     await page.mouse.up();
+    assert.equal(await video.evaluate(node => node.paused), false);
+    const committed = await video.evaluate(node => node.currentTime);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowLeft');
+    await page.clock.runFor(100);
+    assert.equal(await video.evaluate(node => node.currentTime), committed - 10);
+    await page.keyboard.press('Escape');
+    assert.equal(await video.evaluate(node => node.currentTime), committed);
     await page.clock.runFor(3200);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), true);
     for (const size of [{ width: 320, height: 568 }, { width: 568, height: 280 }, { width: 1920, height: 1080 }]) {
@@ -230,6 +255,27 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     assert.equal(await video.evaluate(node => node === window.originalVideo), true);
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => window.closedPlayer), true);
+    for (const mode of ['play', 'cancel', 'background', 'slow', 'last', 'autoplay']) {
+      await page.goto(`http://player.test/?${mode}`);
+      await page.waitForFunction(() => !!window.readyPlayer && !!window.prefetch);
+      await page.evaluate(() => window.readyPlayer());
+      if (mode === 'play') await page.getByRole('slider', {name:'Playback position'}).press('End');
+      else await video.dispatchEvent('ended');
+      assert.deepEqual(await page.evaluate(() => window.stop), ['ended', 600]);
+      if (mode === 'last') {
+        assert.equal(await page.evaluate(() => window.closedPlayer), true);
+        continue;
+      }
+      if (mode !== 'slow') await page.getByText('New season', { exact: true }).waitFor();
+      if (mode === 'play') await page.getByRole('button', { name: 'Play now' }).click();
+      if (mode === 'cancel' || mode === 'slow') await page.keyboard.press('Escape');
+      if (mode === 'slow') await page.evaluate(() => window.resolveNext());
+      if (mode === 'background') await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await page.clock.runFor(9000);
+      if (mode !== 'play') assert.deepEqual(await page.evaluate(() => window.starts), []);
+      await page.clock.runFor(2000);
+      assert.deepEqual(await page.evaluate(() => window.starts), ['play', 'autoplay'].includes(mode) ? ['second'] : []);
+    }
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

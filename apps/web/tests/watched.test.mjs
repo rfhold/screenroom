@@ -74,10 +74,12 @@ test('mounted cards and details show only explicit watched state without reacqui
       await page.waitForFunction(watched => document.querySelectorAll('.watched').length === (watched === true ? 3 : 0), watched);
       assert.equal(await page.getByText('Watched', { exact: true }).count(), watched === true ? 3 : 0);
       const label = await page.getByRole('link').getAttribute('aria-label');
-      assert.equal(label, `Example · Movie · Metadata${watched === true ? ' · Watched' : ''} · Playback progress 100%`);
+      assert.equal(label, `Example · Movie · Metadata${watched == null ? '' : watched ? ' · Watched' : ' · Unwatched'} · Playback progress 100%`);
+      assert.equal(await page.locator('.watch-dot:not(.watched)').count(), watched === false ? 3 : 0);
       assert.equal(await page.getByRole('link', { name: label, exact: true }).count(), 1);
       const detailAccessibility = await page.getByTestId('detail').ariaSnapshot();
       if (watched === true) assert.match(detailAccessibility, /Watched/);
+      else if (watched === false) assert.match(detailAccessibility, /Unwatched/);
       else assert.doesNotMatch(detailAccessibility, /Watched|watched/);
       assert.equal(await page.getByRole('link').getAttribute('href'), '/?title=example');
       assert.equal(await page.locator('.progress span[style="width: 100%;"]').count(), 3);

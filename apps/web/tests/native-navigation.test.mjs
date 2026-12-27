@@ -21,14 +21,36 @@ export const loadSettings = async () => settings;
 export const saveSettings = async change => { settings = { ...settings, ...change }; };
 const title = (id, kind = 'Movie', parent) => ({ id, title: id, kind, parent, year: '2026', meta: '', overview: '', cast: [], crew: [], providers: [{ provider: 'IMDb', status: 'source_supplied', url: 'https://www.imdb.com/title/tt1234567/' }], colors: ['#123', '#456'], rights: { label: 'Test' } });
 const catalog = [...Array.from({ length: 24 }, (_, i) => title('Movie-' + i)), title('Show', 'Series'), title('Season', 'Season', 'Show'), title('Episode', 'Episode', 'Season')];
+if (window.longSeason) {
+  catalog.at(-1).progress = 40;
+  catalog.push(...Array.from({ length: 23 }, (_, i) => title('Extra-' + i, 'Episode', 'Season')));
+}
 export const item = value => { records.set(value.id, value); return value; };
-export const getItem = async (id, context) => { window.calls.push(['get', id, context]); if (window.slowRead) await new Promise(resolve => { window.releaseRead = resolve; }); return catalog.find(x => x.id === id); };
+export const getItem = async (id, context) => { window.calls.push(['get', id, context]); if (window.slowRead || id === window.slowId) await new Promise(resolve => { window.releaseRead = resolve; }); return catalog.find(x => x.id === id); };
 const api = {
+ watch_plan: async (id, scope) => {
+   window.calls.push(['plan', id, scope]);
+   if (window.delayPlan) await new Promise(resolve => { window.releasePlan = resolve; });
+   return { count: id === 'Season' ? 23 : 1, token: 'confirmed-plan' };
+ },
+ set_watched: async (id, scope, watched, token) => {
+   window.calls.push(['set', id, scope, watched, token]);
+   if (window.delaySet) await new Promise(resolve => { window.releaseSet = resolve; });
+   catalog.find(x => x.id === 'Episode').watched = watched;
+   return id === 'Season' ? { updated: 21, failed: 2 } : { updated: 1, failed: 0 };
+ },
+ next_episode: async () => null,
  list_libraries: async () => ({ libraries: [{ id: 'opaque-library', title: 'My library' }], next_page_token: '' }),
  get_search_capabilities: async () => ({ sources: ['all'], types: ['Movie', 'Series', 'Episode'], methods: ['text', 'fuzzy', 'semantic'], maximum_query_length: 160 }),
  get_home: async () => [...window.watching ? [{ id: 'continue-watching', title: 'Continue watching', items: catalog.slice(0, 14).map(x => ({ ...x, id: x.id + '-watching', progress: 40 })) }] : [], { title: 'Recent', items: catalog.slice(0, 3) }],
  list_library_items: async (_context, page) => ({ items: catalog.slice(page.token ? 12 : 0, page.token ? 24 : 12), next_page_token: page.token ? '' : 'next' }),
- list_children: async id => ({ items: catalog.filter(x => x.parent === id), next_page_token: '' }),
+ list_children: async (id, page) => {
+   window.calls.push(['children', id, page.token]);
+   const entries = catalog.filter(x => x.parent === id);
+   if (!window.longSeason) return { items: entries, next_page_token: '' };
+   const offset = Number(page.token);
+   return { items: entries.slice(offset, offset + 8), next_page_token: offset + 8 < entries.length ? String(offset + 8) : '' };
+ },
  search_people: async (query, page) => query === 'Morgan'
    ? { credits: [{ id: page.token ? 'second' : 'first', name: page.token ? 'Morgan Lee' : 'Morgan Jones' }], next_page_token: page.token ? '' : 'next' }
    : { credits: [], next_page_token: '' },
@@ -60,6 +82,140 @@ async function serve(t) {
   t.after(() => server.close());
   return `http://127.0.0.1:${server.httpServer.address().port}`;
 }
+
+test('direct episode, scoped Jellyfin confirmation, partial refresh and stale plan rejection', { timeout: 45_000 }, async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
+  await page.addInitScript(() => { window.calls = []; });
+  await page.goto(`${origin}/titles/Episode?library=opaque-library&source_id=source`);
+  const selected = page.locator('.episodes .card[aria-current=page]');
+  const detail = page.locator('.episode-detail');
+  const bulk = page.getByRole('button', { name: 'Mark all watched' });
+  await selected.waitFor();
+  await page.locator('.episode-detail [data-action=play]:focus').waitFor();
+  assert.equal(await page.locator('main article.detail').count(), 1);
+  assert.equal(await page.locator('.episodes article').count(), 0);
+  assert.equal(await bulk.count(), 0);
+  await selected.click();
+  await bulk.waitFor();
+  assert.equal(await detail.count(), 0);
+  let prompt;
+  page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+  await bulk.click();
+  assert.match(prompt, /23 episodes.*Jellyfin.*reset playback progress/);
+  assert.equal(await page.evaluate(() => window.calls.some(([name]) => name === 'set')), false);
+  page.once('dialog', dialog => dialog.accept());
+  await bulk.click();
+  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  await page.locator('.episodes .card .watched').waitFor();
+  await page.locator('.episodes .card').click();
+  await selected.waitFor();
+  const scope = { library_id: 'opaque-library', source_id: 'source' };
+  assert.deepEqual(await page.evaluate(() => window.calls.find(([name]) => name === 'set')), ['set', 'Season', scope, true, 'confirmed-plan']);
+  await detail.getByRole('button', { name: 'Mark unwatched' }).click();
+  await selected.locator('.watch-dot:not(.watched)').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(([name]) => name === 'set').at(-1)), ['set', 'Episode', scope, false, 'confirmed-plan']);
+  const play = detail.getByRole('button', { name: 'Play', exact: true });
+  await play.focus();
+  const before = await page.evaluate(() => scrollY);
+  await play.press('Enter');
+  await page.getByRole('dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.episode-detail [data-action=play]:focus').waitFor();
+  assert.equal(await page.evaluate(() => scrollY), before);
+  await page.evaluate(() => { window.delayPlan = true; });
+  await detail.getByRole('button', { name: 'Mark watched' }).click();
+  await page.waitForFunction(() => !!window.releasePlan);
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Season' }).click();
+  await detail.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.releasePlan());
+  assert.equal(await page.evaluate(() => window.calls.filter(([name]) => name === 'set').length), 2);
+});
+
+test('season depth survives an early selection, watched refresh, playback and Back', { timeout: 45_000 }, async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 700 }, reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.longSeason = window.delaySet = true;
+    window.IntersectionObserver = class { observe() {} disconnect() {} };
+  });
+  await page.goto(`${origin}/titles/Season?library=opaque-library&source_id=source`);
+  const more = page.getByRole('button', { name: 'Load more', exact: true });
+  await more.click();
+  await more.click();
+  const last = page.locator('.episodes .card').nth(23);
+  await last.waitFor();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Mark all watched' }).click();
+  await page.waitForFunction(() => !!window.releaseSet);
+  const deepScroll = () => page.evaluate(() => { scrollTo(0, document.body.scrollHeight - innerHeight - 200); return scrollY; });
+  const seasonY = await deepScroll();
+  await page.locator('.episodes .card').first().evaluate(el => el.click());
+  const resume = page.locator('.episode-detail [data-action=play]');
+  const startOver = page.locator('.episode-detail [data-action=beginning]');
+  await resume.waitFor();
+  assert.equal(await page.locator('.episodes .card').count(), 24);
+  assert.equal(await page.getByRole('button', { name: 'Mark all watched' }).count(), 0);
+  for (const button of [resume, startOver]) {
+    assert.equal(await button.isDisabled(), true);
+    await button.evaluate(el => el.click());
+  }
+  assert.equal(await page.evaluate(() => window.calls.some(([kind]) => kind === 'create')), false);
+  await page.evaluate(() => window.releaseSet());
+  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  await page.locator('.episodes .card[aria-current=page] .watched').waitFor();
+  assert.equal(await resume.isEnabled(), true);
+  assert.equal(await startOver.isEnabled(), true);
+  await last.waitFor();
+  const episodeY = await deepScroll();
+  await resume.evaluate(el => { el.focus({ preventScroll: true }); el.click(); });
+  await page.getByRole('dialog').waitFor();
+  await page.evaluate(() => { window.calls = []; });
+  await page.keyboard.press('Escape');
+  await page.locator('.episode-detail [data-action=play]:focus').waitFor();
+  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  assert.equal(await page.evaluate(() => scrollY), episodeY);
+  await page.goBack();
+  await resume.waitFor({ state: 'detached' });
+  await last.waitFor();
+  assert.equal(await page.evaluate(() => scrollY), seasonY);
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(([kind]) => kind === 'children').map(call => call[2])), ['', '8', '16', '', '8', '16']);
+});
+
+test('rapid sibling switches retain the grid and focus, reject stale details and collapse with one Back', { timeout: 45_000 }, async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.longSeason = true;
+    window.slowId = 'Extra-0';
+  });
+  await page.goto(`${origin}/titles/Season?library=opaque-library&source_id=source`);
+  const cards = page.locator('.episodes .card');
+  await cards.first().evaluate(el => { window.grid = el.parentElement; });
+  await cards.first().press('Enter');
+  await page.getByRole('heading', { name: 'Episode', exact: true }).waitFor();
+  await cards.nth(1).press('Enter');
+  await page.waitForFunction(() => !!window.releaseRead);
+  await cards.nth(2).press('Enter');
+  await page.getByRole('heading', { name: 'Extra-1', exact: true }).waitFor();
+  await page.evaluate(() => window.releaseRead());
+  assert.equal(await page.locator('.episodes').evaluate(el => el === window.grid), true);
+  assert.equal(await page.locator('main article.detail').count(), 1);
+  assert.equal(await page.locator('.episodes article').count(), 0);
+  assert.equal(await cards.nth(2).evaluate(el => el === document.activeElement && el.getAttribute('aria-current') === 'page'), true);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Mark all watched' }).waitFor();
+  assert.equal(await page.locator('.episodes .card[aria-current]').count(), 0);
+  assert.equal(await cards.first().evaluate(el => el === document.activeElement), true);
+});
 
 test('last people page hands focus to the new portrait and filters by ID', { timeout: 45_000 }, async t => {
   const origin = await serve(t);

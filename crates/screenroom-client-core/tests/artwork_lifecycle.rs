@@ -76,6 +76,7 @@ async fn artwork_failures_are_not_cached_redirects_not_followed_and_size_bounded
         (format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n{}", "x".repeat(4194305)), "resource_exhausted"),
         ("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabc".to_owned(), "unavailable"),
     ] {
+        let attempts = if response.contains("Content-Length: 8\r\n") { 4 } else { 2 };
         let (endpoint, count, task) = server(response.into_bytes()).await;
         let c = client(&endpoint, "");
         for _ in 0..2 {
@@ -87,7 +88,37 @@ async fn artwork_failures_are_not_cached_redirects_not_followed_and_size_bounded
             };
             assert_eq!(actual, expected);
         }
-        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(count.load(Ordering::SeqCst), attempts);
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn concurrent_artwork_reads_share_one_retry_after_transient_failure() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for response in [
+            "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        ] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let mut used = 0;
+            while !request[..used].ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut request[used..]).await.unwrap();
+                assert!(n > 0, "incomplete artwork request");
+                used += n;
+            }
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let c = client(&endpoint, "");
+    let (a, b) = tokio::join!(
+        c.clone().load_artwork(artwork(&endpoint)),
+        c.load_artwork(artwork(&endpoint))
+    );
+    assert_eq!(a.unwrap(), b"abc");
+    assert_eq!(b.unwrap(), b"abc");
+    server.await.unwrap();
 }

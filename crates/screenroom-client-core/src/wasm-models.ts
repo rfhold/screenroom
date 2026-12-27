@@ -129,6 +129,14 @@ export interface SourceLibraryScope {
   source_id: string;
   library_id: string;
 }
+export interface WatchPlan {
+  count: number;
+  token: string;
+}
+export interface WatchResult {
+  updated: number;
+  failed: number;
+}
 export interface User {
   id: string;
   display_name: string;

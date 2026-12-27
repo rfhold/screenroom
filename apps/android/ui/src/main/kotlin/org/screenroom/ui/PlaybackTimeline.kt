@@ -1,6 +1,22 @@
 package org.screenroom.ui
 
 internal const val MAX_PLAYBACK_MS = 922_337_203_685_477L
+internal const val SKIP_MS = 10_000L
+
+internal data class TimelineDisplay(val elapsed: String, val total: String, val fraction: Float)
+
+internal fun timelineDisplay(position: Long?, duration: Long?, resume: Int?, runtimeSeconds: UInt?): TimelineDisplay {
+    val hint = resume?.takeIf { position == null && it in 1..99 }
+    val total = duration ?: runtimeSeconds?.takeIf { it > 0u }?.toLong()?.times(1000L)
+    val elapsed = position ?: if (hint != null && total != null) total * hint / 100 else null
+    val fraction = when {
+        hint != null -> hint / 100f
+        total != null && total > 0 && elapsed != null -> (elapsed.toDouble() / total).toFloat()
+        else -> 0f
+    }
+    return TimelineDisplay(elapsed?.let(::playbackTime) ?: hint?.let { "$it%" } ?: "–:––",
+        total?.let(::playbackTime) ?: "–:––", fraction.coerceIn(0f, 1f))
+}
 
 internal fun playbackMilliseconds(value: String): Long {
     require(value.isNotEmpty() && value.all { it in '0'..'9' })

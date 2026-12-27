@@ -21,6 +21,7 @@ pub use delta::{
     DeltaError, DeltaItem, DeltaPage, MetadataRevision, ServerCapabilities, ServerVersion,
 };
 pub use revision::ConfigurationRevision;
+pub use watched::WatchOutcome;
 
 #[derive(Clone)]
 pub struct JellyfinConfig {

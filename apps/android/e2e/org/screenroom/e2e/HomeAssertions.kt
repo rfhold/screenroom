@@ -39,7 +39,7 @@ private data class RealSelection(val library: MediaLibrary, val item: Item)
 private data class RealHierarchy(val library: MediaLibrary, val series: Item, val season: Item, val episode: Item)
 
 private fun cardDescription(item: Item, seasonContext: Boolean = false): String {
-    val playback = listOfNotNull(if (item.watched == true) "Watched" else null, item.progressPercent?.let { "Playback progress $it%" }).joinToString(", ")
+    val playback = listOfNotNull(item.watched?.let { if (it) "Watched" else "Unwatched" }, item.progressPercent?.let { "Playback progress $it%" }).joinToString(", ")
     if (item.kind != "Episode") return listOf(item.title, item.kind, item.subtitle, playback).filter { it.isNotEmpty() }.joinToString(", ")
     val match = Regex("^(?:(.+) · )?S(\\d+)\\s*E(\\d+)(?: · .*)?$").matchEntire(item.subtitle.trim())
     val heading = if (match == null) "Episode" else {
@@ -260,9 +260,14 @@ fun ComposeTestRule.assertRegression(activity: Activity) {
     activate(itemCard(hierarchy.season))
     waitUntil(15_000) { onAllNodes(hasContentDescription(cardDescription(hierarchy.episode, true)) and hasClickAction()).fetchSemanticsNodes().size == 1 }
     activate(itemCard(hierarchy.episode, true))
+    onNodeWithTag("inline-episode").assertExists()
+    onNodeWithTag("detail-header").assertExists()
+    onNodeWithTag("poster-grid").assertExists()
+    itemCard(hierarchy.episode, true).assertIsSelected()
     onNode(hasText(hierarchy.episode.title) and hasAnyAncestor(hasTestTag("title-details"))).assertExists()
     onNode(hasContentDescription(hierarchy.series.title) and hasAnyAncestor(hasTestTag("breadcrumbs"))).assertExists()
     activate(onNode(hasContentDescription(hierarchy.season.title) and hasAnyAncestor(hasTestTag("breadcrumbs"))))
+    onNodeWithTag("inline-episode").assertDoesNotExist()
     itemCard(hierarchy.episode, true).assertExists()
     activate(onNodeWithContentDescription("Expand sidebar"))
     for (choice in listOf("Subtitles", "Library tracks", "Transcription", "Off")) onNodeWithContentDescription(choice).assertDoesNotExist()

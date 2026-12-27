@@ -21,6 +21,7 @@ class NativePlaybackTest {
         var volume = 1f
         var releases = 0
         var installs = 0
+        val seeks = mutableListOf<Long>()
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
                 "addListener" -> { listener = args!![0] as Player.Listener; null }
@@ -34,7 +35,7 @@ class NativePlaybackTest {
                 "setPlayWhenReady" -> { wanted = args!![0] as Boolean; null }
                 "play" -> { start(); listener.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST); null }
                 "pause" -> { playing = false; wanted = false; listener.onIsPlayingChanged(false); listener.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST); null }
-                "seekTo" -> { position = args!![0] as Long; null }
+                "seekTo" -> { position = args!![0] as Long; seeks += position; null }
                 "stop" -> { position = 0; playing = false; null }
                 "release" -> { releases++; null }
                 "prepare", "clearMediaItems", "setTrackSelectionParameters", "removeListener" -> null
@@ -290,9 +291,73 @@ class NativePlaybackTest {
         controller.seekTo(250_123)
         assertEquals(150_123, media.position)
         controller.seekTo(MAX_PLAYBACK_MS)
-        assertEquals(400_000, media.position)
+        assertTrue(controller.completed)
+        assertFalse(controller.active)
         controller.stop("exit"); runCurrent()
         assertEquals("500000", gateway.stops.single().positionMs)
+        assertEquals("ended", gateway.stops.single().stopReason)
+    }
+
+    @Test fun endAndExplicitEndScrubEachFreezeOneStopDespiteLateCallbacks() = runTest {
+        for (natural in listOf(true, false)) {
+            val gateway = Gateway()
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start(); runCurrent()
+            if (natural) media.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+            else {
+                controller.previewAt(500_000)
+                advanceTimeBy(100); runCurrent()
+                assertTrue(media.seeks.isEmpty())
+                assertFalse(controller.completed)
+                controller.finishPreview(true)
+            }
+            media.listener.onPlaybackStateChanged(Player.STATE_ENDED)
+            controller.stop("background"); runCurrent()
+            assertTrue(controller.completed)
+            assertEquals("500000", gateway.stops.single().positionMs)
+            assertEquals(StopOutcome.CONFIRMED, controller.stopOutcome)
+            assertEquals(1, media.releases)
+        }
+    }
+
+    @Test fun previewCoalescesFramesRestoresOriginAndReportsOnlyCommittedSeek() = runTest {
+        val gateway = Gateway()
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent(); media.start(); runCurrent()
+        for (step in 1..12) controller.previewAt(120_000 + SKIP_MS * step)
+        assertFalse(media.wanted)
+        advanceTimeBy(80); runCurrent()
+        assertEquals(listOf(140_000L), media.seeks)
+        controller.finishPreview(false)
+        assertTrue(media.wanted)
+        assertEquals(20_000L, media.position)
+        controller.previewAt(340_000)
+        controller.finishPreview(true)
+        advanceTimeBy(100); runCurrent()
+        assertEquals(listOf(PlaybackEventKind.STARTED, PlaybackEventKind.SEEKED), gateway.reports.map { it.kind })
+        assertEquals(240_000L, media.position)
+        controller.previewAt(400_000)
+        advanceTimeBy(90); runCurrent()
+        controller.stop("background"); runCurrent()
+        assertEquals("340000", gateway.stops.single().positionMs)
+        assertFalse(controller.completed)
+    }
+
+    @Test fun previewsBeforeTransportOffsetOnlyRenegotiateOnCommit() = runTest {
+        val gateway = Gateway()
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent(); media.start(); runCurrent()
+        controller.previewAt(60_000)
+        advanceTimeBy(80); runCurrent()
+        assertTrue(media.seeks.isEmpty())
+        assertTrue(gateway.updates.isEmpty())
+        controller.finishPreview(true); runCurrent()
+        assertEquals("60000", gateway.updates.single().positionMs)
+        assertTrue(media.wanted)
+        controller.stop("exit"); runCurrent()
     }
 
     @Test fun cleanupPendingRetainsAuthorityUntilReadOnlyConfirmationWithoutReplayingStop() = runTest {

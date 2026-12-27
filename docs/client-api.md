@@ -131,9 +131,16 @@ The [backend acquisition boundary](backend.md#watched-snapshots) defines snapsho
 The separate Home Continue Watching path can still read provider state; this overlay does not make every Home operation provider-independent.
 
 Jellyfin supplies explicit `Played` values for movies and episodes. Series and seasons remain unknown; clients do not infer container completion.
-Web, Apple, Android, and Linux posters display a top-right checkmark only for `true`, with the accessible label `Watched`.
-Neither `false` nor unknown displays a checkmark. Progress bars remain independent.
-The field adds no manual watched controls.
+Cards use a filled dot for watched and a hollow dot for unwatched. Unknown status has no dot.
+Progress bars remain independent.
+
+`watch_plan(id, scope)` returns a target count and an opaque confirmation token for the linked Jellyfin profile.
+Show and season actions ask for confirmation with the episode count before calling `set_watched(id, scope, watched, token)`.
+The result separates updated and failed items. Refresh after partial success; never repeat the write automatically.
+Marking an item unwatched can also clear its Jellyfin resume position.
+
+`next_episode(id, scope)` searches scoped child pages using the episode numbers in the catalog subtitle.
+It can advance across seasons. Specials stay within season zero. Missing numbering yields no automatic selection.
 Playback reports write personal provider state; pending or ambiguous effects keep cached watched status unknown.
 
 ### Playback methods
@@ -151,7 +158,8 @@ The ordinary `Client` exposes these methods on Rust, native UniFFI, and WASM:
 The [playback contract](playback.md) owns states, sequences, revisions, receipts, personal identity, and HTTP media rules.
 These methods require an enabled local-user selector; session operations also require an in-memory control capability.
 They do not use `OperatorClient` or direct provider HTTP.
-The core allows 30 seconds for preparation and 10 seconds for each other playback call.
+The core allows 30 seconds for preparation and 10 seconds for other playback calls.
+A lost heartbeat response allows up to seven additional seconds for a read-only session check.
 These deadlines apply independently of the catalog client's timeout.
 Playback calls serialize through the mutation gate and retain no completed-read cache.
 The core never retries mutations automatically.
@@ -335,6 +343,8 @@ Envoy routes both public packages through the same local endpoint.
 | `UserService/ListJellyfinSources` | `list_jellyfin_sources(page)` | Enabled Jellyfin source keys and labels, without upstream URLs or credentials. |
 | `UserService/ListJellyfinProfiles` | `list_jellyfin_profiles(source_id, page)` | Eligible enabled upstream profile choices for one source. |
 | `UserService/GetJellyfinLink` | `get_jellyfin_link(source_id)` | Persisted source/profile link for the selected local user, or absent. |
+| `UserService/WatchPlan` | `watch_plan(id, scope)` | Count and confirmation token for the selected title, profile and source items. |
+| `UserService/SetWatched` | `set_watched(id, scope, watched, token)` | Revalidate the plan and report updated and failed counts. |
 | `UserService/SetJellyfinLink` | `set_jellyfin_link(source_id, jellyfin_user_id)` | Persist a link to an eligible enabled profile for the selected local user. |
 | `UserService/ClearJellyfinLink` | `clear_jellyfin_link(source_id)` | Idempotently unlink the selected local user from one source. |
 
@@ -440,6 +450,8 @@ Shells own error presentation, empty states, and explicit retry actions.
 
 Each client deduplicates equivalent active reads and permits at most 32 distinct active operations.
 `cancel_all()` aborts active shared operations and rejects stale results. It preserves completed caches.
+For transient failures, ordinary catalog, artwork and session reads can retry once after 180 ms within the original deadline.
+Concurrent callers share the retry. Cancellation stops the wait. Operator calls and writes use separate policies.
 `invalidate_reads()` cancels active operations and clears completed read results; artwork remains cached.
 A refresh calls `invalidate_reads()` before fresh reads. It does not trigger library sync.
 Refresh errors remain errors; a client must not report success from an optimistic local state change.

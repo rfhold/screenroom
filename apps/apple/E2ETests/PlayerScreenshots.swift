@@ -601,10 +601,10 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
                 var button = app.buttons[control]
                 if !button.exists {
                     openMenu("session", in: app)
-                    button = app.buttons[id == "seek-forward" ? "Forward 30 seconds" : "Back 30 seconds"]
+                    button = app.buttons[id == "seek-forward" ? "Forward 10 seconds" : "Back 10 seconds"]
                 }
                 #if os(tvOS)
-                let position = app.progressIndicators["Playback position"]
+                let position = app.buttons["playback.position"]
                 #else
                 let position = app.sliders["playback.position"]
                 #endif

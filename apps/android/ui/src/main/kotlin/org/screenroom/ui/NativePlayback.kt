@@ -22,7 +22,7 @@ internal enum class StopOutcome { NONE, LOCAL_ONLY, PENDING, UNCERTAIN, CONFIRME
 @UnstableApi
 internal class NativePlayback(val player: Player, private val gateway: PlaybackGateway, itemId: String, scope: SourceLibraryScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-    startPolicy: PlaybackStartPolicy = PlaybackStartPolicy.RESUME,
+    val startPolicy: PlaybackStartPolicy = PlaybackStartPolicy.RESUME,
     private val mediaItem: (PlaybackSession) -> MediaItem = ::gatewayMediaItem) {
     constructor(context: Context, client: Client, itemId: String, scope: SourceLibraryScope, startPolicy: PlaybackStartPolicy) :
         this(ExoPlayer.Builder(context.applicationContext).setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -66,6 +66,14 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         private set
     var position by mutableLongStateOf(0)
         private set
+    var completed by mutableStateOf(false)
+        private set
+    var preview by mutableStateOf<Long?>(null)
+        private set
+    private var previewJob: Job? = null
+    private var origin = 0L
+    private var resumeAfterPreview = false
+    val duration get() = session?.transport?.durationMs?.let(::playbackMilliseconds)?.takeIf { it > 0 }
     var playing by mutableStateOf(false)
         private set
     var paused by mutableStateOf(true)
@@ -98,20 +106,22 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!current) return
             paused = !playWhenReady
-            if (!applying && !busy && !reportBlocked && started && player.playbackState != Player.STATE_ENDED)
+            if (preview == null && !applying && !busy && !reportBlocked && started && player.playbackState != Player.STATE_ENDED)
                 event(if (playWhenReady) PlaybackEventKind.RESUMED else PlaybackEventKind.PAUSED)
         }
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-            if (current && reason == Player.DISCONTINUITY_REASON_SEEK && !applying && canControl && started) event(PlaybackEventKind.SEEKED)
+            if (current && preview == null && reason == Player.DISCONTINUITY_REASON_SEEK && !applying && canControl && started) event(PlaybackEventKind.SEEKED)
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (!current) return
             buffering = playbackState == Player.STATE_BUFFERING
-            if (playbackState == Player.STATE_ENDED) stop("ended")
+            if (playbackState == Player.STATE_ENDED && preview == null) stop("ended")
         }
         override fun onPlayerError(error: PlaybackException) {
             if (!current) return
             failedMedia = true
+            if (preview != null) detachedPosition = origin
+            discardPreview()
             buffering = false
             player.pause()
             message = if (canFallback) "Could not play this video. Try compatible playback in Settings."
@@ -133,7 +143,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
                 position = currentPosition()
                 ticks++
                 if (ticks % 15 == 0 && canControl && started)
-                    event(if (ticks % 30 == 0 && playing) PlaybackEventKind.PROGRESS else PlaybackEventKind.HEARTBEAT)
+                    event(if (ticks % 30 == 0 && playing && preview == null) PlaybackEventKind.PROGRESS else PlaybackEventKind.HEARTBEAT)
             }
         }
     }
@@ -149,7 +159,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         listener?.let(player::removeListener)
         listener = PlaybackListener(generation).also(player::addListener)
     }
-    private fun currentPosition() = lifetime.finalPosition ?: detachedPosition ?: logicalPosition(player.currentPosition, offset)
+    private fun currentPosition() = lifetime.finalPosition ?: detachedPosition ?: if (preview != null) origin else logicalPosition(player.currentPosition, offset)
     private fun safeSession(value: PlaybackSession?): PlaybackSession = requireNotNull(value) { "Missing playback session" }
     private fun healthy(value: PlaybackSession) = value.state in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED) &&
         value.pendingOperation == null && value.reportOutcome !in setOf(PlaybackReportOutcome.UNCERTAIN, PlaybackReportOutcome.PENDING, PlaybackReportOutcome.FAILED)
@@ -205,6 +215,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         reportBlocked = true
         applying = true
         detachedPosition = currentPosition()
+        discardPreview()
         position = detachedPosition!!
         generation++
         listener?.let(player::removeListener)
@@ -244,18 +255,66 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     }
 
     fun retryCreate() { if (canRetryCreate) { busy = true; enqueue { create() } } }
-    fun togglePlay() { if (canControl) { if (player.playWhenReady) player.pause() else player.play() } }
-    fun changePlaying(value: Boolean) { if (canControl) { if (value) player.play() else player.pause() } }
+    fun togglePlay() { if (preview != null) finishPreview(true) else if (canControl) changePlaying(!player.playWhenReady) }
+    fun changePlaying(value: Boolean) {
+        if (!canControl) return
+        if (preview != null) finishPreview(true, value)
+        else if (value) player.play() else player.pause()
+    }
     fun changeVolume(value: Float) { if (canControl) { volume = value.coerceIn(0f, 1f); player.volume = volume } }
     fun seekBy(delta: Long) {
         if (!canControl) return
+        if (preview != null) { previewAt(preview!! + delta); return }
         seekTo(currentPosition() + delta)
     }
     fun seekTo(logical: Long) {
         if (!canControl) return
-        val duration = session?.transport?.durationMs?.let(::playbackMilliseconds) ?: MAX_PLAYBACK_MS
-        val target = logical.coerceIn(0, duration)
+        val target = logical.coerceIn(0, duration ?: MAX_PLAYBACK_MS)
+        if (target == duration) { stop("ended"); return }
+        position = target
         if (target < offset) update(null, false, target) else player.seekTo(mediaPosition(target, offset))
+    }
+    fun previewAt(logical: Long) {
+        if (!canControl) return
+        val end = duration ?: return
+        if (preview == null) {
+            origin = currentPosition()
+            resumeAfterPreview = player.playWhenReady
+            preview = origin
+            player.pause()
+            (player as? ExoPlayer)?.setScrubbingModeEnabled(true)
+        }
+        preview = logical.coerceIn(0, end)
+        if (previewJob?.isActive == true) return
+        previewJob = work.launch {
+            delay(65)
+            val target = preview ?: return@launch
+            if (canControl && target >= offset && target < end) player.seekTo(mediaPosition(target, offset))
+        }
+    }
+    private fun discardPreview() {
+        if (preview == null) return
+        previewJob?.cancel()
+        (player as? ExoPlayer)?.setScrubbingModeEnabled(false)
+        preview = null
+    }
+    fun finishPreview(commit: Boolean, resume: Boolean = resumeAfterPreview): Boolean {
+        val target = preview ?: return false
+        if (!canControl) return false
+        if (commit && target == duration) { stop("ended"); return true }
+        val destination = if (commit) target else origin
+        val preOffset = destination < offset
+        if (!preOffset) player.seekTo(mediaPosition(destination, offset))
+        position = destination
+        discardPreview()
+        if (preOffset) update(null, false, destination, resume)
+        else {
+            applying = true
+            try { if (resume) player.play() } finally { applying = false }
+            if (commit && destination != origin) event(PlaybackEventKind.SEEKED)
+            else if (resume != resumeAfterPreview) event(if (resume) PlaybackEventKind.RESUMED else PlaybackEventKind.PAUSED)
+        }
+        return true
     }
     fun choose(track: PlaybackTrack?) {
         val choices = when (track?.kind) {
@@ -265,12 +324,11 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         update(choices, false, currentPosition())
     }
     fun fallback() { if (canFallback) { fallbackUsed = true; update(null, true, currentPosition()) } }
-    private fun update(choices: PlaybackTrackChoices?, fallback: Boolean, target: Long) {
+    private fun update(choices: PlaybackTrackChoices?, fallback: Boolean, target: Long, resume: Boolean = player.playWhenReady) {
         val value = session ?: return
         if (!active || busy || reportBlocked || updateRequest != null) return
         updateRequest = UpdatePlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
             value.transportRevision, target.toString(), choices, fallback.takeIf { it })
-        val resume = player.playWhenReady
         busy = true
         applying = true; player.pause(); applying = false
         enqueue { sendUpdate(resume) }
@@ -320,7 +378,9 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
 
     fun stop(reason: String) {
         if (!active) return
-        val finalPosition = lifetime.stop(currentPosition())
+        completed = reason == "ended"
+        val finalPosition = lifetime.stop(if (completed) duration ?: currentPosition() else currentPosition())
+        discardPreview()
         generation++
         playing = false
         paused = true

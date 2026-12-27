@@ -53,7 +53,7 @@ fn current(root: &impl IsA<Widget>, widgets: &[Widget]) -> Option<Widget> {
         .cloned()
 }
 
-fn focus_without_scroll(widget: &Widget) -> Vec<gtk::Viewport> {
+pub(super) fn focus_without_scroll(widget: &Widget) -> Vec<gtk::Viewport> {
     let mut viewports = Vec::new();
     let mut parent = widget.parent();
     while let Some(ancestor) = parent {
@@ -200,6 +200,16 @@ pub(super) fn focus_after_layout(widget: &Widget) {
     });
 }
 
+pub(super) fn focus_episode(list: &gtk::Box, id: &str) {
+    let name = format!("title-{id}");
+    if let Some(card) = controls(list)
+        .into_iter()
+        .find(|w| w.widget_name() == name.as_str())
+    {
+        focus_after_layout(&card);
+    }
+}
+
 pub(crate) fn restore_people_focus(output: &gtk::Box, name: &str, next_index: usize) {
     let widgets = controls(output);
     let first_new = if name == "more-people" {
@@ -263,6 +273,14 @@ fn move_from(root: &impl IsA<Widget>, widgets: &[Widget], from: &Widget, key: Ke
         })
         .min_by_key(|(score, _)| *score);
     if let Some((_, target)) = next {
+        if key == Key::Down
+            && target.has_css_class("poster-card")
+            && !from.has_css_class("poster-card")
+            && let Some(selected) = widgets.iter().find(|w| w.has_css_class("selected-episode"))
+        {
+            reveal(selected);
+            return true;
+        }
         reveal(target);
         return true;
     }
@@ -309,10 +327,11 @@ impl App {
         }
         if let Some(widget) = items
             .iter()
-            .find(|w| {
-                w.has_css_class("preferred")
-                    || w.is::<gtk::Entry>()
-                    || w.has_css_class("poster-card")
+            .find(|w| w.has_css_class("preferred"))
+            .or_else(|| {
+                items
+                    .iter()
+                    .find(|w| w.is::<gtk::Entry>() || w.has_css_class("poster-card"))
             })
             .or_else(|| items.first())
         {

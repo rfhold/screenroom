@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { rememberView, restoreView, returning, viewReady, clearViews, savePages, savedPages } from '../core/view-history';
+  import { rememberView, restoreView, returning, viewReady, clearViews, invalidatePages, savePages, savedPages } from '../core/view-history';
   import { registerPlayback } from '../core/playback-lifecycle';
   import { focusControl, moveFocus, remoteKey, returnToContent, selectControl } from '../core/remote';
   import { numberedChildren } from '../core/card-labels';
@@ -55,7 +55,74 @@
   let search = $state<Search>();
   let keyboard = false;
   let beginning = $state(false);
+  let launch: Location | undefined;
+  let advanced = $state(false);
+  let watchBusy = $state(false);
+  let watchSent = $state(false);
+  let watchPartial = false;
+  let watchId = $state('');
+  let watchScope = $state<ReturnType<typeof scope>>();
+  let watchMessage = $state('');
+  const seasonDepths = new Map<string, number>();
+  let selectingEpisode = $state(false);
+  let watchRequest = 0;
+  function resetWatch() {
+    watchRequest++;
+    watchBusy = false;
+    watchSent = false;
+    watchPartial = false;
+    watchMessage = '';
+  }
+  async function onWatch(target: Item, watched: boolean) {
+    if (watchBusy || selectingEpisode) return;
+    const request = ++watchRequest;
+    const context = scope(location.library.id, location.sourceId);
+    const bulk = target.kind === 'Series' || target.kind === 'Season';
+    watchBusy = true;
+    watchPartial = false;
+    watchId = target.id;
+    watchScope = context;
+    watchMessage = 'Checking Jellyfin…';
+    let sent = false;
+    try {
+      const c = await client();
+      if (request !== watchRequest) return;
+      const plan = await c.watch_plan(target.id, context, undefined);
+      if (request !== watchRequest) return;
+      if (!plan.count) { watchMessage = 'No playable items to update.'; return; }
+      if ((bulk || plan.count > 1) && !confirm(`Mark ${plan.count} ${plan.count === 1 ? 'episode' : 'episodes'} of ${target.title} as ${watched ? 'watched' : 'unwatched'} in Jellyfin? This may reset playback progress.`)) {
+        watchMessage = '';
+        return;
+      }
+      watchMessage = 'Syncing to Jellyfin…';
+      watchSent = sent = true;
+      const result = await c.set_watched(target.id, context, watched, plan.token, undefined);
+      if (request !== watchRequest) return;
+      watchPartial = result.failed > 0;
+      watchMessage = `Jellyfin updated ${result.updated} of ${plan.count}.` + (result.failed ? ` ${result.failed} failed. Check the results before trying again.` : '');
+    } catch {
+      if (request === watchRequest) watchMessage = sent
+        ? 'Jellyfin did not confirm the update. Check the results before trying again.'
+        : 'Could not check watched status. Check your Jellyfin profile and server support, then try again.';
+    } finally {
+      if (sent) {
+        invalidatePages();
+        homeScope = undefined;
+        records.clear();
+        void client().then(c => c.invalidate_reads());
+      }
+      if (request === watchRequest) {
+        watchSent = false;
+        watchBusy = false;
+        if (sent) version++;
+      }
+    }
+  }
   const current = $derived(location.path.at(-1));
+  const seasonReturn = $derived((page.state as { seasonReturn?: string }).seasonReturn);
+  const currentScope = $derived(scope(location.library.id, location.sourceId));
+  const watchHere = $derived(watchScope?.source_id === currentScope.source_id && watchScope.library_id === currentScope.library_id
+    && (watchId === current?.id || watchId === location.title?.id));
   const loadingShape = $derived(page.url.pathname === '/' ? 'shelves' : /^\/(titles|play)\//.test(page.url.pathname) ? 'detail'
     : page.url.pathname === '/libraries' ? 'rows' : 'grid');
   const routeURL = $derived(page.url.origin + page.url.pathname + page.url.search);
@@ -66,7 +133,7 @@
   afterNavigate(navigation => {
     if (navigation.shallow || !navigation.from?.url || navigation.from.url.href === navigation.to?.url.href) return;
     if (navigation.type === 'popstate') depth = Math.max(0, depth + navigation.delta);
-    else if (navigation.type === 'link' || navigation.to?.url.pathname.startsWith('/play/') || (page.state as { filter?: boolean }).filter) depth++;
+    else if (navigation.type === 'link' || seasonReturn === navigation.from.url.pathname + navigation.from.url.search || (navigation.to?.url.pathname.startsWith('/play/') && !navigation.from.url.pathname.startsWith('/play/')) || (page.state as { filter?: boolean }).filter) depth++;
   });
   beforeNavigate(navigation => {
     if (!navigation.shallow && navigation.to?.url.href !== navigation.from?.url.href) {
@@ -78,41 +145,69 @@
       }
       returningTo = '';
       playing = false;
+      if (!watchSent && !watchPartial) resetWatch();
+      const destination = navigation.to && navigation.to.url.pathname + navigation.to.url.search;
+      selectingEpisode = ready && location.screen === 'browse' && current?.kind === 'Season'
+        && (destination === href(location, { title: undefined }) || destination === seasonReturn
+          || items.some(entry => entry.kind === 'Episode' && entry.parent === current?.id && itemHref(location, entry) === destination));
       if (navigation.to && navigation.to.url.pathname !== navigation.from?.url.pathname) {
         if (matchMedia('(max-width: 44rem)').matches) expanded = false;
         status = '';
-        ready = false; location = readLocation(navigation.to.url);
+        if (!selectingEpisode) { ready = false; location = readLocation(navigation.to.url); }
         const from = page.url.href;
         // Without this a navigation that is dropped would leave the page loading for good.
-        void navigation.complete.catch(() => { if (!ready && page.url.href === from) version++; });
+        void navigation.complete.catch(() => {
+          if (page.url.href === from) {
+            selectingEpisode = false;
+            if (!ready) version++;
+          }
+        });
       }
     }
   });
   onMount(() => registerPlayback(() => {
+    resetWatch();
+    seasonDepths.clear();
+    launch = undefined;
     clearViews();
     clearPlaybackIntent();
     records.clear();
     homeScope = undefined;
   }));
-  function play(fromStart = false) {
-    if (!location.title) return;
+  function play(fromStart = false, target = location.title, advance = false) {
+    if (!target || selectingEpisode || watchBusy) return;
     beginning = fromStart;
+    advanced = advance;
+    launch = { ...location, title: target, screen: 'play' };
     const query = new URLSearchParams();
     if (location.sourceId) query.set('source_id', location.sourceId);
     if (location.library.id !== 'all') query.set('library', location.library.id);
-    query.set('return', page.url.pathname + page.url.search);
-    const destination = `/play/${encodeURIComponent(location.title.id)}?${query}`;
+    query.set('return', advance ? itemHref({ ...location, screen: 'browse' }, target) : page.url.pathname + page.url.search);
+    const destination = `/play/${encodeURIComponent(target.id)}?${query}`;
     grantPlayback(destination);
-    void goto(destination);
+    void goto(destination, { replace: advance });
   }
   function closePlayer() {
     playing = false;
     const fallback = href(location, { screen: 'browse' });
     returningTo = safeReturn(page.url.searchParams.get('return'), fallback);
-    if (depth > 0) history.back();
+    if (depth > 0 && !advanced) history.back();
     else void goto(returningTo, { replace: true });
   }
+  function chooseEpisode(entry: Item) {
+    if (entry.id === location.title?.id && !selectingEpisode) { back(); return; }
+    const replace = !!seasonReturn || !!location.title;
+    void goto(itemHref(location, entry), {
+      replace, reset: false,
+      state: { seasonReturn: replace ? seasonReturn : page.url.pathname + page.url.search },
+    });
+  }
   function back() {
+    if (location.title?.kind === 'Episode' && !playing) {
+      if (seasonReturn) history.back();
+      else void goto(href(location, { screen: 'browse', title: undefined }), { replace: true });
+      return;
+    }
     if (location.screen === 'play') { closePlayer(); return; }
     if (depth > 0) { history.back(); return; }
     const path = location.title ? location.path : location.path.slice(0, -1);
@@ -178,6 +273,17 @@
     const current = ++generation;
     cancelPages();
     more = false; loadingMore = false; pageError = '';
+    const intent = launch;
+    launch = undefined;
+    if (arriving && intent && consumePlayback(url.pathname + url.search)) {
+      location = intent;
+      homeScope = undefined;
+      invalidatePages();
+      error = '';
+      ready = true;
+      playing = true;
+      return;
+    }
     const operation = new MetadataOperation(() => current === generation);
     void load(url, current, operation, arriving);
     return () => { operation.cancel(); cancelPages(); };
@@ -207,6 +313,7 @@
       let rows: typeof homeRows = [];
       let list: Item[] = [];
       if (next.notFound) {
+        selectingEpisode = false;
         location = next;
         ready = true;
         await tick();
@@ -226,7 +333,8 @@
           const resume = homeRows.find(row => row.id === 'continue-watching')?.items.find(entry => entry.id === next.title?.id);
           next.title.progress ??= resume?.progress;
         }
-      } else if (next.screen === 'home') {
+      }
+      if (next.screen === 'home') {
         if (sameHome && returning(url.pathname + url.search)) {
           rows = homeRows;
         } else {
@@ -234,7 +342,7 @@
           operation.check();
           rows = response.map(row => ({ id: row.id, title: row.title, readError: row.read_error ? progressError(row.read_error) : '', items: row.items.map(record => { operation.check(); return item(record); }) }));
         }
-      } else if (next.screen === 'browse' && (next.library.id !== 'all' || next.path.length)) {
+      } else if ((next.screen === 'browse' && !next.title && (next.library.id !== 'all' || next.path.length)) || next.title?.kind === 'Episode') {
         const owned = await operation.read(newClient);
         if (current !== generation) { owned.free(); return; }
         const reads = new OwnedReads(owned);
@@ -244,6 +352,18 @@
           return { entries: response.items, next_page_token: response.next_page_token };
         }, isCurrent);
         const viewKey = url.pathname + url.search;
+        const parent = next.path.at(-1);
+        const seasonKey = parent?.kind === 'Season' ? JSON.stringify([context.source_id, context.library_id, parent.id]) : undefined;
+        const depth = seasonKey ? seasonDepths.get(seasonKey) ?? 1 : 1;
+        function saveCatalog() {
+          const value = pages.snapshot();
+          savePages(viewKey, value);
+          if (seasonKey) {
+            seasonDepths.delete(seasonKey);
+            seasonDepths.set(seasonKey, value.seen.length);
+            if (seasonDepths.size > 32) seasonDepths.delete(seasonDepths.keys().next().value!);
+          }
+        }
         const snapshot = refreshing ? undefined : savedPages<Parameters<typeof item>[0]>(viewKey);
         if (snapshot) pages.restore(snapshot);
         let disposed = false;
@@ -252,17 +372,22 @@
         loadMore = async () => {
           if (!isCurrent() || pages.loading || !pages.more) return;
           loadingMore = true; pageError = '';
-          try { await pages.load(); if (isCurrent()) { items = display(); savePages(viewKey, pages.snapshot()); } }
+          try { await pages.load(); if (isCurrent()) { items = display(); saveCatalog(); } }
           catch (cause) { if (isCurrent() && !(cause instanceof MetadataCancelled)) pageError = 'Could not load more titles.'; }
           finally { if (isCurrent()) { loadingMore = false; more = pages.more; } }
         };
-        if (!snapshot) await pages.load(operation);
-        savePages(viewKey, pages.snapshot());
+        let loaded = snapshot?.seen.length ?? 0;
+        while (pages.more && (loaded < depth || (next.title?.kind === 'Episode' && !pages.entries.some(entry => entry.id === next.title?.id)))) {
+          operation.check();
+          await pages.load(operation);
+          loaded++;
+        }
         operation.check();
-        const parent = next.path.at(-1);
+        saveCatalog();
         more = pages.more;
-        list = parent && !more && (!snapshot || snapshot.seen.length === 1)
+        list = parent && !more && loaded === 1
           ? numberedChildren(parent, display()) : display();
+        if (next.title && !list.some(entry => entry.id === next.title?.id)) list.push(next.title);
       }
       await saveSettings({ scope: context }, () => current === generation, operation);
       operation.check();
@@ -274,18 +399,35 @@
         homeRows = rows;
         homeScope = context;
       }
+      const inline = selectingEpisode;
+      selectingEpisode = false;
       items = list; location = next; ready = true;
       if (next.screen === 'play' && arriving) {
+        advanced = false;
         playing = consumePlayback(url.pathname + url.search);
         if (!playing) beginning = false;
       }
       await tick();
-      if (current === generation && next.screen !== 'search') viewReady(url.pathname + url.search);
+      if (current === generation && next.screen !== 'search') {
+        const restore = returning(url.pathname + url.search);
+        viewReady(url.pathname + url.search);
+        if (arriving && !restore && next.title?.kind === 'Episode' && !playing) {
+          const active = document.activeElement;
+          if (inline && keyboard && active instanceof HTMLElement && active.matches('.episodes .card')) {
+            active.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+          } else {
+            const selected = shell.querySelector<HTMLElement>('.episode-detail [data-entry]');
+            selected?.focus({ preventScroll: true });
+            selected?.scrollIntoView({ block: 'center', behavior: 'instant' });
+          }
+        }
+      }
       if (refreshing && (next.title || next.screen !== 'search' || (!next.query.trim() && !next.person))) completeRefresh();
     } catch (cause) {
       if (current !== generation || cause instanceof MetadataCancelled) return;
       operation.stop(cause instanceof Error ? cause : new Error(String(cause)));
       error = 'Try again to reload this page.';
+      selectingEpisode = false;
       ready = true;
       refreshing = false;
       status = '';
@@ -294,14 +436,27 @@
     }
   }
   function refresh() {
+    if (!watchSent) resetWatch();
     homeScope = undefined;
     clearViews();
     if (location.screen === 'maintenance') return;
     playing = false; ready = false; refreshing = true; status = 'Refreshing…'; version++;
   }
   function completeRefresh(cause?: string) { if (!refreshing) return; status = cause ? '' : 'Refreshed from server.'; refreshing = false; }
-  onDestroy(() => { generation++; metadataOperation?.cancel(); cancelPages(); });
+  onDestroy(() => { generation++; resetWatch(); metadataOperation?.cancel(); cancelPages(); });
 </script>
+
+{#snippet detail(target: Item)}
+  {#key `${target.id}:${location.sourceId}:${location.library.id}`}
+    <Detail item={target} personLink={person => personHref(location, person)}
+      {onWatch} watchBusy={watchBusy || selectingEpisode} watchStatus={watchHere ? watchMessage : ''}
+      onPlay={fromStart => {
+        if (watchBusy || selectingEpisode) return;
+        if (location.screen === 'play') { invalidatePages(); beginning = !!fromStart; playing = true; }
+        else play(fromStart);
+      }} />
+  {/key}
+{/snippet}
 
 <svelte:head><title>{location.screen === 'maintenance' ? 'Maintenance' : location.title?.title ?? (location.screen === 'search' ? 'Search' : location.screen === 'home' ? 'Home' : location.path.at(-1)?.title ?? (location.library.id === 'all' ? 'Libraries' : location.library.title))} · Screenroom</title></svelte:head>
 <svelte:window onkeydown={keyDown} onpointerdown={() => { keyboard = false; }} onresize={revealSelection} />
@@ -313,25 +468,27 @@
       <Breadcrumbs {location} onBack={back} />
     {/if}
      {#if status}<p role="status" class="status">{status}</p>{/if}
+     {#if watchMessage && (watchHere ? error : watchSent)}<p role="status" class="status">{watchMessage}</p>{/if}
      {#if $settingsWarning}<p role="status" class="settings-warning">{$settingsWarning}</p>{/if}
      {#if location.screen === 'maintenance'}<Maintenance />
      {:else if error}<section role="alert" class="notice"><DotIcon name="warning" tone="#ff7a69" /><h1>{loadFailure}</h1><p>{error}</p><button class="primary" onclick={() => { ready = false; version++; }}><Icon name="refresh" />Retry</button></section>
      {:else if !ready}<Waiting shape={loadingShape} label="Loading Screenroom…" />
       {:else if location.notFound}<section class="notice"><DotIcon name="search" tone="#9599a2" /><h1>Not found</h1><p>{page.url.pathname.startsWith('/libraries/') ? 'This library is unavailable.' : 'This title is unavailable in the current library.'}</p><a class="button primary" data-entry href="/libraries">Browse libraries</a></section>
-     {:else if location.screen === 'play' && location.title}
-       {#if playing}
-         <PlaybackScreen itemId={location.title.id} title={location.title.title} context={scope(location.library.id, location.sourceId)} {beginning} onClose={closePlayer} />
-       {:else}
-         <Detail item={location.title} personLink={person => personHref(location, person)} onPlay={fromStart => { beginning = !!fromStart; playing = true; }} />
-         <button onclick={closePlayer}>Back to details</button>
-       {/if}
-    {:else if location.title}
-      {#key `${location.title.id}:${location.sourceId}:${location.library.id}`}<Detail item={location.title} personLink={person => personHref(location, person)} onPlay={play} />{/key}
+     {:else if playing && location.title}
+       {#key location.title.id}
+         <PlaybackScreen itemId={location.title.id} title={location.title.title} context={scope(location.library.id, location.sourceId)}
+           hint={location.title} {beginning} {advanced} onClose={closePlayer} onNext={next => play(false, item(next), true)} />
+       {/key}
+    {:else if location.title && location.title.kind !== 'Episode'}
+      {@render detail(location.title)}
+      {#if location.screen === 'play'}<button onclick={closePlayer}>Back to details</button>{/if}
     {:else if location.screen === 'search'}
       {#if searchCapabilities && metadataOperation}<Search bind:this={search} {location} {libraries} capabilities={searchCapabilities} operation={metadataOperation} refreshVersion={version} onBack={back} onReadComplete={completeRefresh} onRetry={() => version++} />{/if}
     {:else}
        {#if current}
-         <Detail item={current} personLink={person => personHref(location, person)} />
+         <div class:episode-detail={location.title?.kind === 'Episode'} aria-busy={selectingEpisode}>
+           {@render detail(location.title ?? current)}
+         </div>
          {#if items.length}<h2>{current.kind === 'Series' ? 'Seasons' : 'Episodes'}</h2>{/if}
        {:else}
          <div class="page-header" class:sr-only={location.screen === 'home'}><h1>{location.screen === 'home' ? 'Home' : location.library.id === 'all' ? 'Libraries' : location.library.title}</h1>
@@ -359,7 +516,14 @@
          {/if}
        {:else}
          {#if !items.length && !more}<p>No titles to show here.</p>{/if}
-         <div class="grid catalog" class:episodes={current?.kind === 'Season'} aria-label="Catalog">{#each items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} seasonContext={location.path.at(-1)?.kind === 'Season' && item.parent === location.path.at(-1)?.id} />{/each}</div>
+         {#if selectingEpisode}<p class="sr-only" role="status">Loading episode details…</p>{/if}
+         <div class="grid catalog" class:episodes={current?.kind === 'Season'} aria-label="Catalog" aria-busy={selectingEpisode}>
+           {#each items as item (item.id)}
+             <PosterCard {item} selected={location.title?.id === item.id} href={itemHref(location, item)}
+               onSelect={current?.kind === 'Season' && item.kind === 'Episode' ? () => chooseEpisode(item) : undefined}
+               seasonContext={location.path.at(-1)?.kind === 'Season' && item.parent === location.path.at(-1)?.id} />
+           {/each}
+         </div>
          <LoadMore {more} loading={loadingMore} error={pageError} load={loadMore} />
        {/if}
     {/if}
@@ -380,6 +544,7 @@
   .library-list a:hover { background: var(--raised); color: var(--text); }
   .library-list li + li { border-top: 1px solid var(--border); }
   .episodes { grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); }
+  .episode-detail { margin-bottom: 2rem; }
   .status, .settings-warning { color: var(--muted); font-size: .9375rem; margin: 0 0 1.25rem; }
   .skip-link { position: fixed; top: 8px; left: 16px; padding: 10px; background: var(--surface); color: var(--text); transform: translateY(-200%); z-index: 4; }
   .skip-link:focus { transform: none; }

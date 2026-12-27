@@ -844,8 +844,8 @@ const MODAL: &str = r#"<Window role="window" name="Nosferatu" showing="true" vis
                 <Slider role="slider" name="Playback position" showing="true" visible="true" sensitive="true" focusable="true" bbox="0,552,1076,68" toolkit="GTK" _ref=":1.77|/fixture/node14"/>
                 <Generic role="generic" showing="true" visible="true" sensitive="true" bbox="0,624,1076,44" toolkit="GTK" _ref=":1.77|/fixture/node15">
                   <Button role="button" name="Pause" showing="true" visible="true" sensitive="true" focusable="true" bbox="0,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node16"/>
-                  <Button role="button" name="Back 30 seconds" showing="true" visible="true" sensitive="true" focusable="true" bbox="48,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node17"/>
-                  <Button role="button" name="Forward 30 seconds" showing="true" visible="true" sensitive="true" focusable="true" bbox="96,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node18"/>
+                  <Button role="button" name="Back 10 seconds" showing="true" visible="true" sensitive="true" focusable="true" bbox="48,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node17"/>
+                  <Button role="button" name="Forward 10 seconds" showing="true" visible="true" sensitive="true" focusable="true" bbox="96,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node18"/>
                   <Generic role="generic" showing="true" visible="true" sensitive="true" bbox="144,624,836,44" toolkit="GTK" _ref=":1.77|/fixture/node19"/>
                   <ToggleButton role="toggle button" name="Mute" showing="true" visible="true" sensitive="true" focusable="true" bbox="984,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node20"/>
                   <Button role="button" name="Audio, subtitles and playback settings" showing="true" visible="true" sensitive="true" bbox="1032,624,44,44" toolkit="GTK" _ref=":1.77|/fixture/node21">
@@ -4779,7 +4779,7 @@ fn idle_observation_contract() -> Result {
         )?,
         Some(true)
     );
-    let duplicate = MODAL.replace("name=\"Back 30 seconds\"", "name=\"Pause\"");
+    let duplicate = MODAL.replace("name=\"Back 10 seconds\"", "name=\"Pause\"");
     assert!(idle_hidden(&duplicate, "Nosferatu").is_err());
     assert!(
         idle_hidden(
@@ -5251,8 +5251,8 @@ async fn normal_states(session: &Arc<Session>, evidence: &mut Evidence) -> Resul
         .await?;
     modal_activate(session, "ToggleButton", "Unmute").await?;
     for (button, id, forward) in [
-        ("Forward 30 seconds", "seek-forward", true),
-        ("Back 30 seconds", "seek-back", false),
+        ("Forward 10 seconds", "seek-forward", true),
+        ("Back 10 seconds", "seek-back", false),
     ] {
         let before = position(session).await?;
         modal_activate(session, "Button", button).await?;
@@ -5263,9 +5263,9 @@ async fn normal_states(session: &Arc<Session>, evidence: &mut Evidence) -> Resul
                 }
                 let after = position(session).await?;
                 if if forward {
-                    after > before + 20_000.0
+                    after > before + 6_000.0
                 } else {
-                    after < before - 20_000.0
+                    after < before - 6_000.0
                 } {
                     return Ok(());
                 }
@@ -5277,7 +5277,7 @@ async fn normal_states(session: &Arc<Session>, evidence: &mut Evidence) -> Resul
             .capture(
                 session,
                 id,
-                "Actual timeline moved more than 20 seconds in the requested 30-second direction.",
+                "Actual timeline moved more than six seconds in the requested ten-second direction.",
             )
             .await?;
     }

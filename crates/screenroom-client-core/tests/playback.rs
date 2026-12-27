@@ -8,6 +8,8 @@ const ID: &str = "11111111-1111-4111-8111-111111111111";
 #[derive(Clone, Default)]
 struct Double {
     creates: Arc<Mutex<Vec<w::CreatePlaybackSessionRequest>>>,
+    reports: Arc<Mutex<Vec<u32>>>,
+    checks: Arc<Mutex<usize>>,
 }
 fn session() -> w::PlaybackSession {
     w::PlaybackSession {
@@ -43,8 +45,14 @@ impl w::playback_service_server::PlaybackService for Double {
         &self,
         _: Request<w::GetPlaybackSessionRequest>,
     ) -> Result<Response<w::GetPlaybackSessionResponse>, Status> {
+        *self.checks.lock().unwrap() += 1;
         Ok(Response::new(w::GetPlaybackSessionResponse {
-            session: None,
+            session: (!self.reports.lock().unwrap().is_empty()).then(|| w::PlaybackSession {
+                state: w::PlaybackState::Playing as i32,
+                report_outcome: w::PlaybackReportOutcome::Confirmed as i32,
+                last_accepted_sequence: 8,
+                ..session()
+            }),
         }))
     }
     async fn update_playback_session(
@@ -55,9 +63,10 @@ impl w::playback_service_server::PlaybackService for Double {
     }
     async fn report_playback_event(
         &self,
-        _: Request<w::ReportPlaybackEventRequest>,
+        r: Request<w::ReportPlaybackEventRequest>,
     ) -> Result<Response<w::ReportPlaybackEventResponse>, Status> {
-        Err(Status::internal("private provider URL"))
+        self.reports.lock().unwrap().push(r.into_inner().sequence);
+        Err(Status::deadline_exceeded("late confirmation"))
     }
     async fn stop_playback_session(
         &self,
@@ -159,6 +168,35 @@ async fn dedicated_deadline_no_mutation_replay_exact_explicit_retry_and_cancella
         })
     ));
     request.item_id = "cancel".into();
+    let mut event = ReportPlaybackEventRequest {
+        session_id: ID.into(),
+        control_capability: "a".repeat(64),
+        transport_revision: 1,
+        sequence: 8,
+        kind: PlaybackEventKind::Heartbeat,
+        position_ms: "75000".into(),
+        ..Default::default()
+    };
+    let recovered = client
+        .clone()
+        .report_playback_event(event.clone())
+        .await
+        .unwrap();
+    assert_eq!(recovered.accepted_sequence, 8);
+    assert_eq!(recovered.report_outcome, PlaybackReportOutcome::Confirmed);
+    event.sequence = 9;
+    assert!(matches!(
+        client.clone().report_playback_event(event.clone()).await,
+        Err(ClientError::PlaybackUncertain)
+    ));
+    event.kind = PlaybackEventKind::Progress;
+    event.sequence = 10;
+    assert!(matches!(
+        client.clone().report_playback_event(event).await,
+        Err(ClientError::PlaybackUncertain)
+    ));
+    assert_eq!(*double.reports.lock().unwrap(), [8, 9, 10]);
+    assert_eq!(*double.checks.lock().unwrap(), 3);
     let pending = tokio::spawn(client.clone().create_playback_session(request.clone()));
     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     client.cancel_all();

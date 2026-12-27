@@ -25,7 +25,10 @@
     {:else}
       {@render cover()}
     {/if}
-    {#if item.watched === true}<span class="watched" title="Watched"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg><span class="watched-label">Watched</span></span>{/if}
+    {#if item.watched != null}
+      {@const label = item.watched ? 'Watched' : 'Unwatched'}
+      <span class="watch-dot" class:watched={item.watched} title={label}><span class="sr-only">{label}</span></span>
+    {/if}
   </div>
   {#if !wide && item.progress}<span class="progress level"><span style={`width: ${item.progress}%`}></span></span>{/if}
 </div>
@@ -62,8 +65,7 @@
     color: var(--soft);
   }
   .landscape .art-title { -webkit-line-clamp: 2; line-clamp: 2; font-size: 1.125rem; }
-  .watched { position: absolute; top: 8px; right: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #000d; color: var(--system); pointer-events: none; }
-  .watched svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-  .watched-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .watch-dot { position: absolute; top: 12px; right: 12px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--system); background: #000d; box-shadow: 0 0 0 5px #000d; }
+  .watched { background: var(--system); }
   .progress { --pitch: 4px; position: absolute; inset: calc(100% + 4px) 0 auto; }
 </style>

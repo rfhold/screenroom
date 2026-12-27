@@ -11,6 +11,39 @@ use std::{
 use crate::dots;
 use crate::media::Media;
 use crate::playback_state::{Timeline, clock, media_position, session_blocked as blocked};
+#[path = "up_next.rs"]
+mod up_next;
+
+#[derive(Default)]
+pub struct Start {
+    pub beginning: bool,
+    pub progress: Option<u8>,
+    pub runtime_ms: Option<u64>,
+    pub next: Option<Box<dyn Fn(core::Item)>>,
+    pub on_saved: Option<Box<dyn Fn()>>,
+}
+
+fn periodic_report(ticks: u64, paused: bool, scrubbing: bool) -> Option<Event> {
+    if ticks.is_multiple_of(15) {
+        Some(Event::Heartbeat)
+    } else if ticks.is_multiple_of(10) && !paused && !scrubbing {
+        Some(Event::Progress)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn scrub_retains_heartbeats_without_reporting_preview_positions() {
+    for paused in [false, true] {
+        let events: Vec<_> = (1..=60)
+            .filter_map(|tick| periodic_report(tick, paused, true))
+            .collect();
+        assert_eq!(events, vec![Event::Heartbeat; 4]);
+    }
+    assert_eq!(periodic_report(10, false, false), Some(Event::Progress));
+    assert_eq!(periodic_report(30, false, false), Some(Event::Heartbeat));
+}
 
 const DIAGNOSTIC_MARKERS: &[&str] = &[
     "open.begin",
@@ -704,7 +737,7 @@ struct Reply {
     blocked: bool,
     retry_create: bool,
     retry_update: bool,
-    finished: bool,
+    stop_confirmed: Option<bool>,
     can_update: bool,
 }
 
@@ -959,7 +992,7 @@ async fn control(
                             blocked: true,
                             retry_create: false,
                             retry_update: false,
-                            finished: false,
+                            stop_confirmed: None,
                             can_update: false,
                         })
                         .await;
@@ -1012,6 +1045,7 @@ async fn control(
                     session = Some(value);
                 }
                 let mut message = "Playback stopped. Your progress may not have been saved.";
+                let mut confirmed = false;
                 if let Some(current) = &session {
                     let body = stop_request(
                         current,
@@ -1026,6 +1060,7 @@ async fn control(
                                     && s.report_outcome == core::PlaybackReportOutcome::Confirmed
                             }) {
                                 message = "Playback stopped. Your progress was saved.";
+                                confirmed = true;
                             }
                         }
                         Err(_) => {
@@ -1042,7 +1077,7 @@ async fn control(
                         blocked: true,
                         retry_create: false,
                         retry_update: false,
-                        finished: true,
+                        stop_confirmed: Some(confirmed),
                         can_update: false,
                     })
                     .await;
@@ -1080,7 +1115,7 @@ async fn control(
                 blocked: denied,
                 retry_create,
                 retry_update,
-                finished: false,
+                stop_confirmed: None,
                 can_update: !failed
                     && !reports.uncertain()
                     && update.is_none()
@@ -1149,6 +1184,9 @@ pub struct Player {
     motion_activity: MotionActivity,
     accessible_chrome: Cell<Option<&'static str>>,
     scrubbing: Cell<bool>,
+    scrub: Cell<crate::playback_state::Scrub>,
+    cancelling_seek: Cell<bool>,
+    resume_after_seek: Cell<bool>,
     presentation_timer: RefCell<Option<gtk::glib::SourceId>>,
     tick_timer: RefCell<Option<gtk::glib::SourceId>>,
     commands: tokio::sync::mpsc::Sender<Command>,
@@ -1182,6 +1220,7 @@ pub struct Player {
     ticks: Cell<u64>,
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     on_close: Box<dyn Fn(&str)>,
+    next: Option<up_next::Next>,
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -1236,7 +1275,7 @@ fn seek_meter(seek: &gtk::Scale) -> gtk::Overlay {
             motion(
                 &scale,
                 &tip,
-                (x - 10.) / f64::from((scale.width() - 20).max(1)),
+                (x - 14.) / f64::from((scale.width() - 28).max(1)),
             );
         }
     });
@@ -1382,7 +1421,7 @@ impl Player {
         item_id: String,
         title: &str,
         scope: core::SourceLibraryScope,
-        beginning: bool,
+        start: Start,
         on_close: impl Fn(&str) + 'static,
     ) -> Result<Rc<Self>, &'static str> {
         let _diagnostic = diagnostic_span("open.begin", "open.end");
@@ -1461,13 +1500,32 @@ impl Player {
         stage.set_measure_overlay(&feedback, false);
         let times = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         times.add_css_class("player-times");
-        let elapsed = dots::Digits::new("0:00", 21.0);
-        let time = crate::home::label("0:00", "muted");
+        let elapsed = dots::Digits::new("", 21.0);
+        elapsed.set_width_request(132);
+        let time = crate::home::label("", "muted");
+        time.set_width_chars(8);
         time.set_wrap(false);
         time.set_valign(gtk::Align::Center);
         times.append(&elapsed);
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
-        seek.set_increments(5_000., 30_000.);
+        seek.set_increments(10_000., 10_000.);
+        seek.set_sensitive(false);
+        let hint =
+            crate::playback_state::resume_hint(start.beginning, start.progress, start.runtime_ms);
+        if let Some((shown, total)) = hint {
+            seek.set_range(0., total as f64);
+            seek.set_value(shown as f64);
+            let spoken = format!("{}% complete", start.progress.unwrap_or_default());
+            seek.update_property(&[gtk::accessible::Property::ValueText(&spoken)]);
+            if start.runtime_ms.is_some_and(|ms| ms > 0) {
+                elapsed.set_text(&clock(shown));
+                time.set_text(&clock(total));
+            } else {
+                time.set_text(&format!("{shown}%"));
+            }
+        } else if !start.beginning {
+            seek.set_opacity(0.);
+        }
         seek.set_draw_value(false);
         crate::home::accessible_label(&seek, "Playback position");
         seek.add_css_class("seek");
@@ -1477,8 +1535,8 @@ impl Player {
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let play = icon_button("pause", "Pause");
         play.add_css_class("main-transport");
-        let backward = icon_button("backward", "Back 30 seconds");
-        let forward = icon_button("forward", "Forward 30 seconds");
+        let backward = icon_button("backward", "Back 10 seconds");
+        let forward = icon_button("forward", "Forward 10 seconds");
         let mute = gtk::ToggleButton::new();
         mute.set_child(Some(&dots::Icon::new("volume", 30)));
         mute.add_css_class("player-icon");
@@ -1581,6 +1639,9 @@ impl Player {
         let quality = QUALITY.with_borrow(Clone::clone);
         let (commands, receiver) = tokio::sync::mpsc::channel(16);
         let (sender, mut replies) = tokio::sync::mpsc::channel(16);
+        let next = start
+            .next
+            .map(|callback| up_next::Next::new(item_id.clone(), scope.clone(), callback));
         crate::backend::runtime().spawn(control(
             client,
             core::CreatePlaybackSessionRequest {
@@ -1588,7 +1649,7 @@ impl Player {
                 item_id,
                 scope: Some(scope),
                 client_capabilities: Some(caps),
-                start_policy: if beginning {
+                start_policy: if start.beginning {
                     core::PlaybackStartPolicy::Beginning
                 } else {
                     core::PlaybackStartPolicy::Resume
@@ -1634,6 +1695,9 @@ impl Player {
             motion_activity: MotionActivity::default(),
             accessible_chrome: Cell::new(None),
             scrubbing: Cell::new(false),
+            scrub: Cell::default(),
+            cancelling_seek: Cell::new(false),
+            resume_after_seek: Cell::new(false),
             presentation_timer: RefCell::default(),
             tick_timer: RefCell::default(),
             commands,
@@ -1663,7 +1727,9 @@ impl Player {
             ticks: Cell::new(0),
             watch: RefCell::default(),
             on_close: Box::new(on_close),
+            next,
         });
+        player.bind_next();
         player.refresh_accessible_chrome();
         for revealer in [&player.header, &player.footer] {
             let weak = Rc::downgrade(&player);
@@ -1684,11 +1750,20 @@ impl Player {
         gtk::glib::MainContext::default().spawn_local(async move {
             let _application_hold = application_hold;
             while let Some(reply) = replies.recv().await {
+                // A replacement player may already own the window when Stop completes.
+                if reply.stop_confirmed == Some(true)
+                    && let Some(refresh) = &start.on_saved
+                {
+                    refresh();
+                }
                 let Some(player) = weak.upgrade() else {
                     continue;
                 };
-                if reply.finished {
+                if reply.stop_confirmed.is_some() {
                     (player.on_close)(reply.message);
+                    if let Some(next) = &player.next {
+                        next.stopped(&player, reply.message);
+                    }
                 } else if !player.closed.get() {
                     let _diagnostic = diagnostic_span("reply.accept.begin", "reply.accept.end");
                     player.accept(reply);
@@ -1719,13 +1794,14 @@ impl Player {
             if let Some(p) = weak.upgrade() {
                 if window.is_active() {
                     p.was_active.set(true);
+                } else if p.closed.get() {
+                    p.leave();
                 } else if p.was_active.get() {
                     // Let popup focus settle, but never exempt an open menu from background stop.
                     let weak = Rc::downgrade(&p);
                     gtk::glib::idle_add_local_once(move || {
                         if let Some(p) = weak.upgrade()
                             && p.window.upgrade().is_some_and(|window| !window.is_active())
-                            && !p.closed.get()
                         {
                             p.close("background");
                         }
@@ -1749,10 +1825,30 @@ impl Player {
             let Some(window) = p.window.upgrade() else {
                 return gtk::glib::Propagation::Proceed;
             };
+            if p.closed.get() {
+                if navigation::back(key, modifiers) || key == Key::AudioStop {
+                    p.leave();
+                    return Propagation::Stop;
+                }
+                if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) {
+                    navigation::move_focus(&p.stage, key);
+                    return Propagation::Stop;
+                }
+                if navigation::select(key)
+                    && gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|w| w.activate())
+                {
+                    return Propagation::Stop;
+                }
+                return Propagation::Proceed;
+            }
             let hidden = !p.footer.reveals_child();
             idle_receipt(IdleRevealOrigin::Key, None, p.last_activity.get().elapsed());
             p.reveal();
             if navigation::back(key, modifiers) {
+                if p.scrubbing.get() {
+                    p.finish_scrub(false);
+                    return Propagation::Stop;
+                }
                 use screenroom_linux::player_presentation::{Escape, escape};
                 // Fullscreen the player entered by itself ends with the player, in one step.
                 let chosen = window.is_fullscreen() && !p.entered_fullscreen.get();
@@ -1819,6 +1915,14 @@ impl Player {
                             | Key::KP_Enter
                             | Key::Select
                             | Key::SelectButton => p.play.emit_clicked(),
+                            Key::Left | Key::Right if p.paused.get() && p.seek.is_sensitive() => {
+                                p.seek.grab_focus();
+                                p.begin_scrub();
+                                let step = if key == Key::Right { 10_000. } else { -10_000. };
+                                let target =
+                                    (p.seek.value() + step).clamp(0., p.seek.adjustment().upper());
+                                p.scrub_to(target);
+                            }
                             Key::Left => p.seek_relative(false),
                             Key::Right => p.seek_relative(true),
                             Key::Down => {
@@ -1838,6 +1942,7 @@ impl Player {
                         return Propagation::Stop;
                     }
                     if navigation::select(key) {
+                        p.finish_scrub(true);
                         if focus.as_ref().is_some_and(|w| w.is::<gtk::Scale>()) {
                             p.play.grab_focus();
                         } else if let Some(menu) = menu_button
@@ -1943,7 +2048,7 @@ impl Player {
             if let Some(p) = weak.upgrade() {
                 match event.event_type() {
                     gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
-                        p.scrubbing.set(true);
+                        p.begin_scrub();
                         idle_receipt(
                             IdleRevealOrigin::ScrubPress,
                             None,
@@ -1954,7 +2059,7 @@ impl Player {
                     gtk::gdk::EventType::ButtonRelease
                     | gtk::gdk::EventType::TouchEnd
                     | gtk::gdk::EventType::TouchCancel => {
-                        p.scrubbing.set(false);
+                        p.finish_scrub(event.event_type() != gtk::gdk::EventType::TouchCancel);
                         idle_receipt(
                             IdleRevealOrigin::ScrubRelease,
                             None,
@@ -1968,6 +2073,14 @@ impl Player {
             gtk::glib::Propagation::Proceed
         });
         player.seek.add_controller(scrub);
+        let weak = Rc::downgrade(&player);
+        player.seek.connect_has_focus_notify(move |scale| {
+            if !scale.has_focus()
+                && let Some(player) = weak.upgrade()
+            {
+                player.finish_scrub(false);
+            }
+        });
         let weak = Rc::downgrade(&player);
         player.menu.connect_closed(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -1994,6 +2107,10 @@ impl Player {
         let weak = Rc::downgrade(&player);
         player.play.connect_clicked(move |_| {
             let Some(p) = weak.upgrade() else { return };
+            if p.scrubbing.get() {
+                p.finish_scrub(true);
+                return;
+            }
             if p.denied.get() || p.busy.get() || p.preroll.get() {
                 return;
             }
@@ -2043,9 +2160,13 @@ impl Player {
             }
         });
         let weak = Rc::downgrade(&player);
-        player.seek.connect_change_value(move |_, _, value| {
+        player.seek.connect_change_value(move |scale, _, value| {
             if let Some(p) = weak.upgrade() {
-                p.seek_to(value);
+                let value = value.clamp(0., scale.adjustment().upper());
+                if !p.scrubbing.get() && scale.has_focus() {
+                    p.begin_scrub();
+                }
+                p.scrub_to(value);
             }
             gtk::glib::Propagation::Stop
         });
@@ -2118,7 +2239,9 @@ impl Player {
             let Some(p) = weak.upgrade() else {
                 return gtk::glib::ControlFlow::Break;
             };
-            if let Some(target) = p.jump.get() {
+            if p.scrubbing.get() {
+                p.preview_scrub();
+            } else if let Some(target) = p.jump.get() {
                 p.seek_to(target);
             }
             if p.closed.get() {
@@ -2349,14 +2472,73 @@ impl Player {
             .jump
             .get()
             .map_or(timeline.position, |target| target as u64);
-        let target = if forward {
-            from.saturating_add(30_000)
-                .min(timeline.duration.unwrap_or(u64::MAX))
-        } else {
-            from.saturating_sub(30_000)
-        };
+        let target = crate::playback_state::skip(from, forward, timeline.duration);
         drop(timeline);
         self.seek_to(target as f64);
+    }
+
+    fn begin_scrub(&self) {
+        if self.denied.get()
+            || self.closed.get()
+            || self.preroll.get()
+            || self.seeking.get()
+            || self.scrubbing.get()
+            || self.jump.get().is_some()
+        {
+            return;
+        }
+        self.observe();
+        if self.media.pipeline.set_state(gst::State::Paused).is_err() {
+            self.media_error();
+            return;
+        }
+        self.scrubbing.set(true);
+    }
+
+    fn scrub_to(&self, value: f64) {
+        if self.scrubbing.get() {
+            let mut scrub = self.scrub.get();
+            scrub.target = Some(value.round() as u64);
+            self.scrub.set(scrub);
+            self.show_position();
+        } else {
+            self.seek_to(value);
+        }
+    }
+
+    fn preview_scrub(&self) {
+        let mut scrub = self.scrub.get();
+        let position = scrub.preview(&self.timeline.borrow());
+        self.scrub.set(scrub);
+        if let Some(position) = position {
+            // Unsupported keyframe seeks still allow an accurate seek on release.
+            let _ = self.media.preview(position);
+        }
+    }
+
+    fn finish_scrub(&self, commit: bool) {
+        if !self.scrubbing.replace(false) {
+            return;
+        }
+        let target = self.scrub.take().finish(&self.timeline.borrow(), commit);
+        if let Some(target) = target {
+            self.cancelling_seek.set(!commit);
+            self.resume_after_seek.set(!self.paused.get());
+            self.seek_to(target as f64);
+            return;
+        }
+        self.resume_pipeline();
+    }
+
+    fn resume_pipeline(&self) {
+        if self.attached.get()
+            && !self.denied.get()
+            && !self.paused.get()
+            && !self.buffering.get()
+            && self.media.pipeline.set_state(gst::State::Playing).is_err()
+        {
+            self.media_error();
+        }
     }
 
     fn observation(&self) -> Observation {
@@ -2386,7 +2568,12 @@ impl Player {
     }
 
     fn observe(&self) {
-        if self.preroll.get() || self.denied.get() {
+        if self.preroll.get()
+            || self.denied.get()
+            || self.scrubbing.get()
+            || self.seeking.get()
+            || self.jump.get().is_some()
+        {
             return;
         }
         let position = {
@@ -2405,6 +2592,10 @@ impl Player {
     }
 
     fn detach(&self) {
+        self.resume_after_seek.set(false);
+        self.cancelling_seek.set(false);
+        self.scrubbing.set(false);
+        self.scrub.take();
         self.keep_awake(false);
         let _diagnostic = diagnostic_span("detach.begin", "detach.end");
         {
@@ -2483,6 +2674,7 @@ impl Player {
         self.attached.set(true);
         self.initial_seek.set(false);
         self.preroll.set(true);
+        self.show_position();
         self.preroll_ticks.set(0);
         let subtitle = session
             .tracks
@@ -2547,6 +2739,9 @@ impl Player {
                 self.media_error_with(classify_media_error(&error.error()))
             }
             gst::MessageView::Eos(_) => {
+                if self.scrubbing.get() || self.jump.get().is_some() {
+                    return;
+                }
                 self.observe();
                 let timeline = self.timeline.borrow();
                 let early = crate::playback_state::ends_early(timeline.position, timeline.duration);
@@ -2564,6 +2759,8 @@ impl Player {
                 );
                 if self.buffering.replace(waiting) != waiting
                     && !self.preroll.get()
+                    && !self.scrubbing.get()
+                    && !self.resume_after_seek.get()
                     && !self.paused.get()
                 {
                     let _ = self.media.pipeline.set_state(if waiting {
@@ -2612,7 +2809,12 @@ impl Player {
             }
             gst::MessageView::AsyncDone(_) if self.seeking.replace(false) => {
                 self.observe();
-                self.send(Command::Report(Event::Seeked, self.observation()));
+                if self.resume_after_seek.replace(false) {
+                    self.resume_pipeline();
+                }
+                if !self.cancelling_seek.replace(false) && self.jump.get().is_none() {
+                    self.send(Command::Report(Event::Seeked, self.observation()));
+                }
             }
             gst::MessageView::StateChanged(state)
                 if message
@@ -2632,6 +2834,13 @@ impl Player {
         self.observe();
         let ticks = self.ticks.get() + 1;
         self.ticks.set(ticks);
+        if self.attached.get() {
+            self.show_position();
+        }
+        self.tick_reports(ticks);
+    }
+
+    fn show_position(&self) {
         let timeline = self.timeline.borrow();
         let duration = timeline.duration.or_else(|| {
             let _diagnostic = diagnostic_span("query.duration.begin", "query.duration.end");
@@ -2641,9 +2850,18 @@ impl Player {
         });
         // A jump that has not started yet already shows where it leads.
         let shown = self
-            .jump
+            .scrub
             .get()
-            .map_or(timeline.position, |target| target as u64);
+            .target
+            .or_else(|| self.jump.get().map(|v| v as u64))
+            .unwrap_or(timeline.position);
+        let upper = duration.unwrap_or(timeline.position.max(timeline.offset + 1));
+        drop(timeline);
+        if duration.is_some() {
+            self.timeline.borrow_mut().duration = duration;
+        }
+        self.seek
+            .set_opacity(if duration.is_some() { 1. } else { 0. });
         let elapsed = clock(shown);
         self.elapsed.set_text(&elapsed);
         self.time.set_text(&duration.map(clock).unwrap_or_default());
@@ -2655,14 +2873,13 @@ impl Player {
             .update_property(&[gtk::accessible::Property::Label(&spoken)]);
         self.seek
             .update_property(&[gtk::accessible::Property::ValueText(&spoken)]);
-        self.seek.set_range(
-            0.0,
-            duration.unwrap_or(timeline.position.max(timeline.offset + 1)) as f64,
-        );
+        self.seek.set_range(0.0, upper.max(1) as f64);
         self.seek.set_value(shown as f64);
         self.seek
             .set_sensitive(!self.denied.get() && !self.preroll.get() && duration.is_some());
-        drop(timeline);
+    }
+
+    fn tick_reports(&self, ticks: u64) {
         self.refresh_numbers();
         if self.preroll.get() && !self.busy.get() && self.direct_play() {
             self.preroll_ticks.set(self.preroll_ticks.get() + 1);
@@ -2680,17 +2897,25 @@ impl Player {
                 && !self.fallback_used.get()
                 && self.session.borrow().as_ref().is_some_and(|s| !blocked(s)),
         );
-        if !self.busy.get() && !self.denied.get() && self.started.get() && !self.preroll.get() {
-            if ticks.is_multiple_of(15) {
-                self.send(Command::Report(Event::Heartbeat, self.observation()));
-            } else if ticks.is_multiple_of(10) && !self.paused.get() {
-                self.send(Command::Report(Event::Progress, self.observation()));
-            }
+        if !self.busy.get()
+            && !self.denied.get()
+            && self.started.get()
+            && !self.preroll.get()
+            && !self.seeking.get()
+            && self.jump.get().is_none()
+            && let Some(event) = periodic_report(ticks, self.paused.get(), self.scrubbing.get())
+        {
+            // observe() freezes the logical position while preview seeks move the pipeline.
+            self.send(Command::Report(event, self.observation()));
         }
     }
 
     pub fn seek_to(&self, value: f64) {
-        if self.denied.get() || !value.is_finite() || value < 0.0 {
+        if self.closed.get() || self.denied.get() || !value.is_finite() || value < 0.0 {
+            return;
+        }
+        if self.timeline.borrow().at_end(value.round() as u64) && !self.preroll.get() {
+            self.close("ended");
             return;
         }
         if self.busy.get() || self.preroll.get() || self.seeking.get() {
@@ -2725,6 +2950,8 @@ impl Player {
             return;
         }
         self.seeking.set(true);
+        self.timeline.borrow_mut().position = logical;
+        self.show_position();
         if self.media.seek(media).is_err() {
             self.media_error();
         }
@@ -3028,6 +3255,9 @@ impl Player {
 
     pub fn close(&self, reason: &str) {
         if self.closed.replace(true) {
+            if reason != "ended" {
+                self.leave();
+            }
             return;
         }
         if let Some(timer) = self.presentation_timer.borrow_mut().take() {
@@ -3038,6 +3268,10 @@ impl Player {
         }
         self.menu.popdown();
         self.observe();
+        let ended = reason == "ended";
+        if ended {
+            self.timeline.borrow_mut().finish();
+        }
         self.timeline.borrow_mut().freeze();
         let observation = self.observation();
         self.detach();
@@ -3047,6 +3281,28 @@ impl Player {
         crate::backend::runtime().spawn(async move {
             let _ = commands.send(Command::Stop(observation, reason)).await;
         });
+        (self.on_close)("Playback stopped. Checking saved progress…");
+        if ended && let Some(next) = &self.next {
+            next.wait(self);
+        } else {
+            self.leave();
+        }
+    }
+
+    pub fn replace_return_focus(&self, old: &gtk::Widget, primary: &gtk::Widget) {
+        if let Some(target) = &self.previous_focus
+            && target
+                .upgrade()
+                .is_some_and(|widget| widget.is_ancestor(old))
+        {
+            target.set(Some(primary));
+        }
+    }
+
+    fn leave(&self) {
+        if let Some(next) = &self.next {
+            next.cancel();
+        }
         if let Some(window) = self.window.upgrade() {
             for signal in self.window_signals.borrow_mut().drain(..) {
                 window.disconnect(signal);
@@ -3072,7 +3328,6 @@ impl Player {
                 focus.grab_focus();
             }
         }
-        (self.on_close)("Playback stopped. Checking saved progress…");
     }
 }
 

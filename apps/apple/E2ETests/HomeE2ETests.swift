@@ -73,7 +73,7 @@ final class HomeE2ETests: XCTestCase {
         let libraries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu.library.'"))
         XCTAssertTrue(libraries.firstMatch.waitForExistence(timeout: 10), "This journey requires an indexed real library; use empty-state tests before setup")
         var libraryTitle = ""
-        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label MATCHES %@", ".+, [0-9]{1,4}(, (Watched|Playback progress [0-9]+%))*")).firstMatch
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label MATCHES %@", ".+, [0-9]{1,4}(, (Watched|Unwatched|Playback progress [0-9]+%))*")).firstMatch
         for library in libraries.allElementsBoundByIndex.prefix(8) {
             if app.buttons["sidebar.toggle"].label == "Expand sidebar" { activate(app.buttons["sidebar.toggle"]) }
             libraryTitle = library.label
@@ -205,13 +205,30 @@ final class HomeE2ETests: XCTestCase {
         activate(season)
         let episode = boundedFirstChild(app)
         XCTAssertTrue(episode.waitForExistence(timeout: 10), "The discovered season must contain an episode")
+        let episodeID = String(episode.identifier.dropFirst(5))
         activate(episode)
         XCTAssertTrue(app.buttons["breadcrumb.\(seriesID)"].exists)
         XCTAssertTrue(app.buttons["breadcrumb.\(seasonID)"].exists)
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Resume"].exists)
+        XCTAssertTrue(app.buttons["card.\(episodeID)"].isSelected)
+        XCTAssertEqual(text(app.staticTexts["detail.kind"]).components(separatedBy: " · ").first, "Episode")
+        XCTAssertTrue(app.buttons["watch.\(episodeID).true"].exists || app.buttons["watch.\(episodeID).false"].exists)
+        XCTAssertFalse(app.buttons["watch.\(seasonID).true"].exists)
+        XCTAssertFalse(app.buttons["watch.\(seasonID).false"].exists)
+        let siblings = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND identifier != %@", "card.\(episodeID)"))
+        if let sibling = siblings.allElementsBoundByIndex.first(where: { $0.isHittable }) {
+            let siblingID = sibling.identifier
+            activate(sibling)
+            XCTAssertTrue(app.buttons[siblingID].isSelected)
+            XCTAssertFalse(app.buttons["card.\(episodeID)"].isSelected)
+            XCTAssertEqual(app.buttons.matching(identifier: "detail.play").count, 1)
+        }
         activate(app.buttons["breadcrumb.\(seasonID)"])
-        XCTAssertTrue(firstCard(app).waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["detail.play"].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["watch.\(seasonID).true"].exists)
+        XCTAssertTrue(app.buttons["watch.\(seasonID).false"].exists)
+        XCTAssertEqual(text(app.staticTexts["detail.kind"]).components(separatedBy: " · ").first, "Season")
+        XCTAssertTrue(episode.waitForExistence(timeout: 10))
     }
 
     @MainActor

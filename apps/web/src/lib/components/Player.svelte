@@ -10,13 +10,23 @@
   import PlayerIcon from './PlayerIcon.svelte';
   import DotText from './DotText.svelte';
   import type { SourceLibraryScope, PlaybackTransport, PlaybackSession } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { itemId, title, context, onClose, beginning = false, fullscreen = false, fullscreenSupported = false, onFullscreen }: { itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean; fullscreen?: boolean; fullscreenSupported?: boolean; onFullscreen?: () => void } = $props();
+  import type { Item } from '../core/models';
+  let { itemId, title, context, onClose, beginning = false, fullscreen = false, fullscreenSupported = false, onFullscreen, hint, onComplete, onFinishing, advanced = false }: {
+    itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean;
+    fullscreen?: boolean; fullscreenSupported?: boolean; onFullscreen?: () => void; hint?: Item; onComplete?: (status: string) => void; onFinishing?: () => void; advanced?: boolean;
+  } = $props();
   let video: HTMLVideoElement;
   let playback = $state<Playback>();
   let session = $state<PlaybackSession | null>(null);
   let status = $state('');
   let busy = $state(true);
   let autoplayBlocked = $state(false);
+  let autoplayCancelled = false;
+  function cancelAutoplay() {
+    if (!advanced || playback?.started) return;
+    autoplayCancelled = true;
+    if (video && !video.paused) video.pause();
+  }
   let restoredPaused = $state(false);
   let paused = $state(true);
   let muted = $state(false);
@@ -42,6 +52,14 @@
   let keyboardFocus = $state(false);
   let tabNavigation = false;
   let scrubbing = $state(false);
+  let targetTime = $state(0);
+  let scrubStart = 0;
+  let wasPlaying = false;
+  let frame = 0;
+  let pendingPreview = false;
+  let finishing = $state(false);
+  let positioned = $state(false);
+  let seeking = $state(false);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const controlsVisible = $derived(!idle || paused || busy || buffering || !ready || blocked || autoplayBlocked || detailsOpen || scrubbing || keyboardFocus);
   function reveal() {
@@ -92,6 +110,19 @@
     keyboardFocus = tabNavigation && isChromeFocus(active);
     flushSync(reveal);
     if (!key) return;
+    if (scrubbing) {
+      if (key === 'Back') endScrub(false);
+      else if (key === 'Enter' || key === 'Select') endScrub(true);
+      else if (key === 'ArrowLeft' || key === 'ArrowRight') scrub(targetTime + (key === 'ArrowLeft' ? -10 : 10));
+      else if (key === 'Tab') { endScrub(true); return; }
+      event.preventDefault();
+      return;
+    }
+    if (active === timeline && (key === 'Select' || key === 'Enter')) {
+      event.preventDefault();
+      if (!event.repeat) beginScrub();
+      return;
+    }
     if (hidden && (key === 'Enter' || key === 'Select')) {
       event.preventDefault();
       return;
@@ -111,8 +142,8 @@
       if (!hidden) {
         if (active === surface && !playDisabled) focusControl(playButton);
         else if (active === timeline && (key === 'ArrowLeft' || key === 'ArrowRight')) {
-          const jump = Math.min(10, (duration - offset) / 10);
-          seek(video.currentTime + offset + (key === 'ArrowRight' ? jump : -jump));
+          const step = Math.min(10, (duration - offset) / 10);
+          seek(video.currentTime + offset + (key === 'ArrowRight' ? step : -step));
         }
         else if (active === timeline && key === 'ArrowDown') {
           focusControl(matchMedia('(max-width: 740px), (max-height: 480px)').matches ? muteButton : playButton);
@@ -132,8 +163,8 @@
         case 'MediaPlayPause': if (!event.repeat) togglePlay(); break;
         case 'MediaPause': if (!paused) togglePlay(); break;
         case 'MediaPlay': if (paused) togglePlay(); break;
-        case 'MediaFastForward': seek(logicalTime + 30); break;
-        case 'MediaRewind': seek(logicalTime - 30); break;
+        case 'MediaFastForward': seek(logicalTime + 10); break;
+        case 'MediaRewind': seek(logicalTime - 10); break;
         case 'MediaStop': if (!event.repeat) onClose(); break;
         default: return;
       }
@@ -144,23 +175,28 @@
     return target instanceof Node && !!(surface?.querySelector('header')?.contains(target) || surface?.querySelector('.controls')?.contains(target));
   }
   const offset = $derived(session?.transport ? seconds(session.transport.timeline_offset_ms) : 0);
-  const duration = $derived(session?.transport?.duration_ms ? seconds(session.transport.duration_ms) : mediaDuration + offset);
-  const logicalTime = $derived(Math.min(duration || Infinity, Math.max(0, currentTime + offset)));
-  const played = $derived(duration > offset ? (logicalTime - offset) / (duration - offset) * 100 : 0);
+  const duration = $derived(session?.transport?.duration_ms ? seconds(session.transport.duration_ms) : mediaDuration ? mediaDuration + offset : hint?.runtimeSeconds ?? 0);
+  const percent = $derived(!beginning && hint?.progress && hint.progress < 100 ? hint.progress : 0);
+  const initial = $derived(session?.transport?.start_position_ms ? seconds(session.transport.start_position_ms) : duration * percent / 100);
+  const logicalTime = $derived(finishing ? duration : scrubbing ? targetTime : Math.min(duration || Infinity, Math.max(offset, positioned ? currentTime + offset : initial)));
+  const played = $derived(duration > offset ? (logicalTime - offset) / (duration - offset) * 100 : percent);
   const canStart = $derived(ready || autoplayBlocked || restoredPaused);
   const playDisabled = $derived(!canStart || busy || blocked || !session?.transport);
-  const disabled = $derived(!ready || playDisabled);
-  const unavailable = $derived(!busy && (!session?.transport || blocked));
+  const disabled = $derived(!scrubbing && (!ready || playDisabled));
+  const seekDisabled = $derived(!duration || (!scrubbing && (!positioned || busy || blocked || !session?.transport || (!ready && !seeking))));
+  const unavailable = $derived(!finishing && !busy && (!session?.transport || blocked));
   function showTime(event: PointerEvent) {
     const box = timeline.getBoundingClientRect();
-    preview = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+    preview = Math.min(1, Math.max(0, (event.clientX - box.left - 9.5) / Math.max(1, box.width - 19)));
   }
   function syncMedia() {
+    seeking = video.seeking;
     currentTime = video.currentTime;
     mediaDuration = Number.isFinite(video.duration) ? video.duration : 0;
     paused = video.paused; muted = video.muted; volume = video.volume;
     if (volume > 0) audibleVolume = volume;
     ready = video.readyState >= 2 && (!!video.getAttribute('src') || !!hls);
+    if (ready && !installing) positioned = true;
   }
   function formatTime(value: number) {
     const total = Math.max(0, Math.floor(value));
@@ -200,18 +236,66 @@
     video.muted = false;
   }
   function seek(value: number) {
-    if (disabled || !Number.isFinite(value)) return;
+    if (seekDisabled || !Number.isFinite(value)) return;
+    if (duration && value >= duration) { finish(); return; }
     const target = Math.max(offset, Math.min(duration, value)) - offset;
     if (Number.isSafeInteger(Math.round(target * 1000))) {
       video.currentTime = target;
       currentTime = video.currentTime;
     }
   }
+  function finish() {
+    if (!playback || playback.closed || finishing || installing || scrubbing) return;
+    finishing = true;
+    onFinishing?.();
+    const owner = playback;
+    owner.exit('ended', duration);
+    void owner.settled().then(() => {
+      if (onComplete) onComplete(owner.status);
+      else onClose();
+    });
+  }
+  function beginScrub() {
+    if (seekDisabled || scrubbing) return;
+    scrubStart = video.currentTime;
+    targetTime = scrubStart + offset;
+    wasPlaying = !video.paused;
+    scrubbing = true;
+    if (wasPlaying) video.pause();
+  }
+  function scrub(value: number) {
+    if (!scrubbing) { seek(value); return; }
+    targetTime = Math.max(offset, Math.min(duration, value));
+    pendingPreview = true;
+    if (frame || video.seeking) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      pendingPreview = false;
+      const target = Math.max(0, Math.min(duration - .05, targetTime) - offset);
+      if (video.fastSeek) video.fastSeek(target);
+      else video.currentTime = target;
+    });
+  }
+  function endScrub(commit: boolean) {
+    if (!scrubbing) return;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    preview = undefined;
+    scrubbing = false;
+    if (commit && targetTime >= duration) { finish(); return; }
+    video.currentTime = commit ? targetTime - offset : scrubStart;
+    currentTime = video.currentTime;
+    if (wasPlaying && !document.hidden) startVideo();
+  }
   let hls: Hls | undefined;
   let installing = false;
   let mediaGeneration = 0;
   const { endpoint } = webConfig();
   function detach() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    scrubbing = false;
+    positioned = false;
     buffering = false;
     autoplayBlocked = false;
     restoredPaused = false;
@@ -235,8 +319,16 @@
     const ready = () => {
       if (generation !== mediaGeneration || playback?.closed) return;
       video.currentTime = start;
+      currentTime = start;
+      positioned = true;
       installing = false;
       if (restore?.paused) { video.pause(); syncMedia(); restoredPaused = true; return; }
+      if (advanced && (autoplayCancelled || document.hidden)) {
+        video.pause();
+        syncMedia();
+        autoplayBlocked = true;
+        return;
+      }
       startVideo();
     };
     video.addEventListener('loadedmetadata', ready, { once: true });
@@ -274,6 +366,7 @@
     blocked = !!(playback?.blocked || playback?.closed);
   }
   onMount(() => {
+    if (document.hidden) cancelAutoplay();
     let disposed = false;
     let owned: Awaited<ReturnType<typeof newClient>> | undefined;
     const frameObservation = observeFirstFrame(video);
@@ -284,11 +377,11 @@
       else { status = 'Your Jellyfin profile changed. Reopen this title to continue.'; busy = false; }
     });
     video.crossOrigin = 'anonymous';
-    void newClient(3000).then(c => {
+    void newClient().then(c => {
       if (disposed) { c.free(); return; }
       owned = c;
       playback = new Playback(c, {
-        get currentTime() { return video.currentTime; }, get paused() { return video.paused; },
+        get currentTime() { return scrubbing ? scrubStart : video.currentTime; }, get paused() { return scrubbing ? !wasPlaying : video.paused; },
         get positionReady() { return !installing; },
         get muted() { return video.muted; }, get volume() { return video.volume; }, detach, attach,
       }, updateView, () => {
@@ -313,7 +406,8 @@
   }
 </script>
 
-<svelte:window onkeydown={keyDown} onpointerup={() => { scrubbing = false; preview = undefined; }} onpointercancel={() => { scrubbing = false; preview = undefined; }} />
+<svelte:document onvisibilitychange={() => { if (document.hidden) cancelAutoplay(); }} />
+<svelte:window onpagehide={cancelAutoplay} onkeydown={keyDown} onpointerup={() => endScrub(true)} onpointercancel={() => endScrub(false)} onblur={() => endScrub(false)} />
 <section bind:this={surface} aria-label={`${title} player`} tabindex="-1"
   onpointermove={reveal} onpointerdown={pointerDown}
   onfocusin={event => { keyboardFocus = tabNavigation && isChromeFocus(event.target); }}
@@ -328,14 +422,19 @@
     onplay={syncMedia} onemptied={syncMedia}
     onwaiting={() => { buffering = !video.paused; }} oncanplay={() => { buffering = false; syncMedia(); }}
     onplaying={() => { buffering = false; syncMedia(); autoplayBlocked = false; if (!installing) void playback?.event(playback.started ? 'resumed' : 'started'); }}
-    onpause={() => { buffering = false; syncMedia(); if (!installing) void playback?.event('paused'); }}
-    onseeked={() => { syncMedia(); if (!installing) void playback?.event('seeked'); }}
-    ontimeupdate={() => { syncMedia(); if (!installing && session?.transport) playback?.progress(); }}
-    onended={() => playback?.exit('ended')}
+    onpause={() => { buffering = false; syncMedia(); if (!installing && !scrubbing && video.paused && !video.ended) void playback?.event('paused'); }}
+    onseeked={() => {
+      syncMedia();
+      if (scrubbing) {
+        if (pendingPreview) scrub(targetTime);
+      } else if (!installing && !video.ended) void playback?.event('seeked');
+    }}
+    ontimeupdate={() => { syncMedia(); if (!installing && !scrubbing && !video.seeking && session?.transport) playback?.progress(); }}
+    onended={finish}
     onerror={() => { if (video.getAttribute('src')) void playback?.update(null, true); }}>
     Your browser does not support video playback.
   </video>
-  {#if playDisabled || buffering}
+  {#if !scrubbing && (playDisabled || buffering)}
     <div class="state" role="status">
       <div class="state-content">
         {#if unavailable}
@@ -357,22 +456,23 @@
   <div class="controls" class:hidden={!controlsVisible} inert={!controlsVisible} aria-label="Playback controls">
     {#if autoplayBlocked}<p class="hint" role="status">Press Play to begin.</p>{/if}
     <div class="timeline" role="group" aria-label="Playback time">
-      <DotText text={formatTime(logicalTime)} height={1.3125}/>
+      <span class="elapsed"><DotText text={!positioned && !duration && percent ? `${percent}%` : formatTime(logicalTime)} height={1.3125}/></span>
       <span class="slider position">
         <span class="level warm"><span style:width={`${played}%`}></span></span>
-        <input bind:this={timeline} aria-label="Playback position" type="range" min={offset} max={duration || offset + 1} step="0.1" value={logicalTime} disabled={disabled || !duration} aria-valuetext={`${formatTime(logicalTime)} of ${formatTime(duration)}`} onpointerdown={event => { scrubbing = true; showTime(event); }} onpointermove={showTime} onpointerleave={() => preview = undefined} oninput={event => seek(Number(event.currentTarget.value))} />
+        <input bind:this={timeline} aria-label="Playback position" type="range" min={duration ? offset : 0} max={duration || 100} step="0.001" value={duration ? logicalTime : percent} disabled={seekDisabled} aria-valuetext={duration ? `${formatTime(logicalTime)} of ${formatTime(duration)}` : `${percent}%`}
+          onpointerdown={event => { beginScrub(); showTime(event); }} onpointermove={showTime} onpointerleave={() => preview = undefined} oninput={event => scrub(Number(event.currentTarget.value))} />
         {#if !disabled && duration && !detailsOpen}
-          {@const ratio = preview ?? played / 100}
+          {@const ratio = scrubbing ? played / 100 : preview ?? played / 100}
           <span aria-hidden="true" class="preview" class:shown={preview !== undefined || scrubbing} style:left={`${ratio * 100}%`}>{formatTime(offset + ratio * (duration - offset))}</span>
         {/if}
       </span>
-      <span class="time">{formatTime(duration)}</span>
+      <span class="time">{duration ? formatTime(duration) : '–:––'}</span>
     </div>
     <div class="toolbar">
       <div class="transport" class:covered={playDisabled || buffering || detailsOpen || scrubbing}>
-        <button class="icon" disabled={disabled} onclick={() => seek(logicalTime - 30)} aria-label="Back 30 seconds" title="Back 30 seconds"><PlayerIcon name="rewind" size={39} /></button>
+        <button class="icon" disabled={disabled} onclick={() => seek(logicalTime - 10)} aria-label="Back 10 seconds" title="Back 10 seconds"><PlayerIcon name="rewind" size={39} /></button>
         <button bind:this={playButton} class="icon play" disabled={playDisabled} onclick={togglePlay} aria-label={paused ? 'Play' : 'Pause'} title={paused ? 'Play' : 'Pause'}><PlayerIcon name={paused ? 'play' : 'pause'} size={42} /></button>
-        <button class="icon" disabled={disabled} onclick={() => seek(logicalTime + 30)} aria-label="Forward 30 seconds" title="Forward 30 seconds"><PlayerIcon name="forward" size={39} /></button>
+        <button class="icon" disabled={disabled} onclick={() => seek(logicalTime + 10)} aria-label="Forward 10 seconds" title="Forward 10 seconds"><PlayerIcon name="forward" size={39} /></button>
       </div>
       <button bind:this={muteButton} class="icon" disabled={disabled} onclick={toggleMute} aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'} title={muted || volume === 0 ? 'Unmute' : 'Mute'}><PlayerIcon name={muted || volume === 0 ? 'muted' : 'volume'} /></button>
       <span class="slider volume"><span class="level"><span style:width={`${muted ? 0 : volume * 100}%`}></span></span><input bind:this={volumeSlider} data-vertical aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} /></span>
@@ -440,7 +540,11 @@
   .timeline { display: flex; gap: 16px; align-items: center; }
   .position { flex: 1; }
   .slider .level { --pitch: 6px; }
-  .position .level { --pitch: 7px; }
+  .position .level { --pitch: 7px; inset-inline: 10px; }
+  .position input { touch-action: none; padding: 0; }
+  .elapsed { width: min(7.875rem, 29vw); }
+  .time { width: min(5.25rem, 20vw); text-align: end; }
+  header, .controls { text-shadow: 0 1px 4px #000; }
   .position input::-webkit-slider-thumb { width: 19px; height: 19px; border-radius: 50%; background: var(--problem); }
   .position input::-moz-range-thumb { width: 19px; height: 19px; border-radius: 50%; background: var(--problem); }
   .time, .preview { font-size: 1.125rem; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--soft); }
@@ -482,7 +586,7 @@
     .settings { max-width: calc(100% - 24px); }
     h2 { font-size: 18px; }
   }
-  @media (max-width: 600px) { section { --edge: 12px; } .toolbar { gap: 0; } .icon { width: 44px; height: 44px; } }
+  @media (max-width: 600px) { section { --edge: max(12px, env(safe-area-inset-left), env(safe-area-inset-right)); } .toolbar { gap: 0; } .icon { width: 44px; height: 44px; } }
   @media (max-width: 360px) { .volume { display: none; } .compact-volume { display: grid; } .time { font-size: 14px; } }
   @media (max-height: 480px) { header { padding-top: 4px; padding-bottom: 8px; } .controls { padding-top: 8px; padding-bottom: max(4px, env(safe-area-inset-bottom)); } .settings { bottom: 100%; max-height: calc(100dvh - 168px); padding: 12px; } .state { inset: 56px 16px 104px; } .state-content h2 { margin: 4px; font-size: 16px; } .state-content p { margin: 4px; } .state-actions { margin-top: 8px; } }
   @media (max-height: 360px) { .transport { top: 42%; } .preview { bottom: 100%; } .preview::after { height: 10px; } }

@@ -18,7 +18,7 @@ assert "profile.change(client: catalog.profileClient" in views
 
 store = source[source.index("@MainActor @Observable\nfinal class JellyfinProfileStore"):
                source.index("struct SearchOptions:")]
-budget = source[source.index("private struct OperationTimeout:"):
+budget = source[source.index("struct OperationTimeout:"):
                 source.index("private struct SettingsFile {")]
 fakes = tests[tests.index("private final class InvalidationProbe"):
               tests.index("private final class ProfileClient:")]
@@ -44,6 +44,7 @@ home = r'''
 stubs = r'''
 import Foundation
 import Observation
+enum ClientError: Error { case DeadlineExceeded }
 struct Page: Sendable { var size: Int; var token: String }
 struct JellyfinSource: Sendable { var id: String; var displayName: String }
 struct JellyfinProfile: Sendable { var id: String; var displayName: String }

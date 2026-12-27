@@ -80,6 +80,25 @@ struct PlaybackScrubBounds {
     func milliseconds(_ value: Double) -> Int64 { Int64(clamp(value)) }
 }
 
+struct EpisodeCountdown {
+    private(set) var remaining = 10
+    private(set) var dismissed = false
+
+    mutating func cancel() { dismissed = true }
+
+    mutating func claim(active: Bool) -> Bool {
+        guard !dismissed, active else { cancel(); return false }
+        cancel()
+        return true
+    }
+
+    mutating func tick(active: Bool) -> Bool {
+        guard !dismissed, active else { cancel(); return false }
+        remaining -= 1
+        return remaining == 0 && claim(active: active)
+    }
+}
+
 private final class SubtitleRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
@@ -233,6 +252,24 @@ final class NativePlayback {
     private(set) var duration: Int64 = 0
     private(set) var paused = true
     private(set) var closed = false
+    private(set) var finished = false
+    private(set) var previewing = false
+    private var previewTask: Task<Void, Never>?
+    private var pendingPreview: Int64?
+    private var previewMoved = false
+    private var endObserver: NSObjectProtocol?
+    private let resumeFraction: Double?
+    private let runtimeHint: Int64
+    var displayDuration: Int64 { installedRevision == 0 ? runtimeHint : duration }
+    var displayPosition: Int64? {
+        if installedRevision != 0 { return position }
+        guard let resumeFraction, runtimeHint > 0 else { return nil }
+        return Int64(Double(runtimeHint) * resumeFraction)
+    }
+    var displayFraction: Double? {
+        if installedRevision == 0 { return resumeFraction }
+        return duration > 0 ? Double(position) / Double(duration) : nil
+    }
     private(set) var muted = false
     private(set) var volume: Float = 1
     private var subtitleCues: [NativeSubtitleCue] = []
@@ -312,9 +349,12 @@ final class NativePlayback {
     }
 
     init(client: Client, itemID: String, scope: SourceLibraryScope, startPolicy: PlaybackStartPolicy = .resume,
+         progress: Double? = nil, runtime: UInt32? = nil,
          prepareTransport: ((PlaybackTransport) async throws -> Void)? = nil,
          readPosition: (() -> Double)? = nil, seekTransport: ((Double) async -> Void)? = nil) {
         self.client = client
+        resumeFraction = startPolicy == .resume ? progress.flatMap { $0 > 0 && $0 < 100 ? $0 / 100 : nil } : nil
+        runtimeHint = Int64(runtime ?? 0) * 1000
         self.prepareTransport = prepareTransport
         self.readPosition = readPosition
         self.seekTransport = seekTransport
@@ -327,7 +367,7 @@ final class NativePlayback {
     }
 
     func prepareOnPresentation() async {
-        guard !presented else { return }
+        guard !presented, !Task.isCancelled, !closed else { return }
         presented = true
         startupTime = ProcessInfo.processInfo.systemUptime
         await start()
@@ -389,6 +429,9 @@ final class NativePlayback {
     }
 
     private func preparationError(_ error: Error) -> String {
+        if let error = error as? ClientError, case .DeadlineExceeded = error {
+            return "Playback preparation timed out. Retry playback uses the same request."
+        }
         guard let error = error as? ClientError, case .Playback(let code) = error else {
             return "Couldn’t confirm playback. Retry playback uses the same request and won’t start a second session."
         }
@@ -435,7 +478,21 @@ final class NativePlayback {
         player.pause()
         mediaPositionReady = false
         if let prepareTransport { try await prepareTransport(transport) }
-        else { player.replaceCurrentItem(with: AVPlayerItem(url: url)) }
+        else {
+            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+            let media = AVPlayerItem(url: url)
+            player.replaceCurrentItem(with: media)
+            let identity = ObjectIdentifier(media)
+            endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
+                object: media, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let current = self.player.currentItem, ObjectIdentifier(current) == identity,
+                          self.mediaPositionReady, !self.paused, !self.previewing, !self.blocked else { return }
+                    await self.finish()
+                }
+            }
+        }
+        guard !closed else { return }
         offset = nextOffset
         position = start
         duration = length
@@ -501,7 +558,7 @@ final class NativePlayback {
     }
 
     private func capturePosition() {
-        guard finalPosition == nil, installedRevision != 0,
+        guard !previewing, finalPosition == nil, installedRevision != 0,
               readPosition != nil || (mediaPositionReady && player.currentItem?.status == .readyToPlay) else { return }
         let seconds = readPosition?() ?? player.currentTime().seconds
         if seconds.isFinite {
@@ -525,10 +582,10 @@ final class NativePlayback {
                 self.waitingForMedia = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.capturePosition()
                 self.checkMediaFailure()
-                if !self.paused, self.player.currentItem?.status == .readyToPlay,
-                   self.player.currentItem?.duration.seconds.isFinite == true,
-                   self.player.currentTime().seconds >= self.player.currentItem!.duration.seconds {
-                    await self.close(reason: "ended")
+                if self.mediaPositionReady, !self.paused, !self.previewing, self.player.currentItem?.status == .readyToPlay,
+                   let length = self.player.currentItem?.duration.seconds, length.isFinite, length > 0,
+                   self.player.currentTime().seconds >= length {
+                    Task { await self.finish() }
                     return
                 }
                 self.ticks += 1
@@ -541,11 +598,11 @@ final class NativePlayback {
         guard started, !busy, !blocked, !closed else { return }
         guard sequence < UInt32.max else { await close(reason: "sequence_exhausted"); return }
         await report(.heartbeat)
-        if !paused, !blocked { await report(.progress) }
+        if !paused, !previewing, !blocked { await report(.progress) }
     }
 
     func toggle() async {
-        guard !busy, !blocked, !closed, session != nil else { return }
+        guard !previewing, !busy, !blocked, !closed, session != nil else { return }
         guard sequence < UInt32.max else { await close(reason: "sequence_exhausted"); return }
         if paused {
             checkMediaFailure()
@@ -574,26 +631,96 @@ final class NativePlayback {
     }
 
     func seek(by seconds: Int64) async {
-        guard !busy, !blocked, !closed, installedRevision != 0 else { return }
+        guard !previewing, !busy, !blocked, !closed, installedRevision != 0 else { return }
         capturePosition()
         await seek(to: position + seconds * 1000)
     }
 
+    func preview(_ target: Int64) {
+        guard !showsBusy, !blocked, !closed, mediaPositionReady, duration > 0 else { return }
+        if !previewing {
+            capturePosition()
+            previewing = true
+            player.pause()
+        }
+        pendingPreview = target
+        guard previewTask == nil, let media = player.currentItem else { return }
+        previewTask = Task { [weak self, weak media] in
+            do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.previewTask = nil
+            guard let media, self.previewing, self.player.currentItem === media,
+                  let target = self.pendingPreview, target >= self.offset else { return }
+            let seconds = PlaybackTimeline.transport(position: min(target, self.duration - 1), offset: self.offset)
+            self.previewMoved = true
+            media.cancelPendingSeeks()
+            let tolerance = CMTime(seconds: 0.35, preferredTimescale: 1000)
+            await self.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000),
+                toleranceBefore: tolerance, toleranceAfter: tolerance)
+        }
+    }
+
+    private func clearPreview() {
+        pendingPreview = nil
+        previewTask?.cancel()
+        previewTask = nil
+        if previewMoved { player.currentItem?.cancelPendingSeeks() }
+        previewMoved = false
+        previewing = false
+    }
+
+    func cancelPreview() async {
+        while backgroundReport { await withCheckedContinuation { idleWaiters.append($0) } }
+        guard previewing, !closed, !busy else { return }
+        let restore = previewMoved
+        clearPreview()
+        if restore {
+            busy = true
+            mediaPositionReady = false
+            let seconds = PlaybackTimeline.transport(position: position, offset: offset)
+            await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000),
+                              toleranceBefore: .zero, toleranceAfter: .zero)
+            mediaPositionReady = !closed
+            busy = false
+        }
+        if !closed && !blocked && !paused { player.play() }
+    }
+
+    func finish() async {
+        guard !closed, !blocked, !previewing, installedRevision != 0 else { return }
+        if duration > 0 {
+            position = duration
+            finalPosition = duration
+        }
+        await close(reason: "ended")
+    }
+
     func seek(to milliseconds: Int64, diagnostic: Int? = nil) async {
+        while backgroundReport { await withCheckedContinuation { idleWaiters.append($0) } }
         guard !busy, !blocked, !closed, installedRevision != 0 else { return }
+        let wasPlaying = !paused
+        let resume = previewing && wasPlaying
+        clearPreview()
         pendingSeekDiagnostic = nil
         let target = max(0, min(duration > 0 ? duration : 922_337_203_685_477, milliseconds))
+        if duration > 0 && target == duration {
+            await finish()
+            return
+        }
         // Seeking before an HLS transport's origin requires a new gateway timeline.
         if target < offset {
             recordSeekDispatch(diagnostic, target: target, media: nil)
             await update(choices: nil, fallback: nil, target: target)
+            if wasPlaying && paused && !closed && !blocked && updateRequest == nil { await toggle() }
             return
         }
         busy = true
         let current = generation
         let mediaTarget = PlaybackTimeline.transport(position: target, offset: offset)
         recordSeekDispatch(diagnostic, target: target, media: mediaTarget * 1000)
+        mediaPositionReady = false
         await seekMedia(mediaTarget)
+        mediaPositionReady = !closed && generation == current
         busy = false
         guard !closed, generation == current else { return }
         position = target
@@ -601,6 +728,7 @@ final class NativePlayback {
             pendingSeekDiagnostic = (diagnostic, current)
         }
         if started { await report(.seeked) }
+        if resume && !closed && !blocked && !paused { player.play() }
     }
 
     private func report(_ kind: PlaybackEventKind, intendedPaused: Bool? = nil) async {
@@ -686,8 +814,8 @@ final class NativePlayback {
     }
 
     private func update(choices: PlaybackTrackChoices?, fallback: Bool?, target: Int64? = nil) async {
-        guard let value = session, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
-        capturePosition()
+        guard let value = session, !previewing, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
+        if target == nil { capturePosition() }
         player.pause()
         paused = true
         let request = UpdatePlaybackSessionRequest(sessionId: value.sessionId, controlCapability: value.controlCapability,
@@ -723,6 +851,8 @@ final class NativePlayback {
         finalPosition = position
         exitReason = reason
         closed = true
+        clearPreview()
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         generation += 1
         player.pause()
         player.currentItem?.cancelPendingSeeks()
@@ -758,7 +888,10 @@ final class NativePlayback {
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
             if next.cleanupPending { message = "Playback stopped on this device. The server hasn’t finished yet." }
-            else if next.state == .stopped && next.reportOutcome == .confirmed { message = "Playback stopped." }
+            else if next.state == .stopped && next.reportOutcome == .confirmed {
+                message = "Playback stopped."
+                finished = exitReason == "ended" && !personalUncertain
+            }
             else { message = "Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop." }
             if personalUncertain { message += " Screenroom couldn’t confirm earlier watch progress." }
         } catch {
@@ -945,7 +1078,7 @@ struct NativePlayerStageLayout {
         return controls.filter { !transport.contains($0) }
     }
     func restoredFocus(_ saved: String, canSeek: Bool = true) -> String {
-        if saved == "back" || (!television && saved == "position" && canSeek) ||
+        if saved == "back" || (saved == "position" && canSeek) ||
             (transport + utilities).contains(where: { $0.rawValue == saved }) { return saved }
         return controls.contains(.play) ? "play" : "session"
     }
@@ -1321,6 +1454,9 @@ private struct NativePlaybackContent: View {
     @State private var chrome = NativePlayerChromeState()
     @State private var scrubPosition = 0.0
     @State private var scrubbing = false
+    #if os(iOS)
+    @State private var cancelOnRelease = false
+    #endif
     @State private var keyboardInput = false
     @FocusState private var focusedControl: String?
     @AccessibilityFocusState(for: .voiceOver) private var accessibleControl: String?
@@ -1335,6 +1471,9 @@ private struct NativePlaybackContent: View {
     #endif
     private var scrubBounds: PlaybackScrubBounds { PlaybackScrubBounds(duration: playback.duration) }
     private var unavailable: Bool { playback.busy || playback.blocked || playback.closed }
+    private var seekUnavailable: Bool {
+        playback.showsBusy || playback.blocked || playback.closed || !scrubBounds.canSeek
+    }
     private var hasNotice: Bool {
         !playback.subtitleWarning.isEmpty || !playback.message.isEmpty
     }
@@ -1390,19 +1529,23 @@ private struct NativePlaybackContent: View {
                                 }
                             }
                         #else
-                        if layout.centered && !scrubbing && chrome.menu == nil && !playback.showsBusy {
+                        if layout.centered && !scrubbing && chrome.menu == nil {
                             HStack(spacing: 22) {
                                 ForEach(layout.transport, id: \.self) { control in
                                     toolbarControl(control, layout: layout)
                                         .padding(7).background(.black.opacity(0.65), in: Circle())
                                 }
                             }
+                            .opacity(playback.showsBusy ? 0 : 1)
+                            .shadow(color: .black.opacity(0.9), radius: 5, y: 2)
                         }
                         VStack(spacing: 0) {
                             header(layout)
                             Spacer(minLength: 0)
                             footer(layout)
-                        }.transition(.opacity)
+                        }
+                        .shadow(color: .black.opacity(0.85), radius: 4, y: 2)
+                        .transition(.opacity)
                         #endif
                     }
                 }
@@ -1443,6 +1586,9 @@ private struct NativePlaybackContent: View {
                 .accessibilityHidden(true).allowsHitTesting(false)
         }
         .background(Color.black.ignoresSafeArea())
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar, .tabBar)
+        #endif
         .preferredColorScheme(.dark)
         .onAppear {
             scrubPosition = scrubBounds.clamp(Double(playback.position))
@@ -1461,6 +1607,7 @@ private struct NativePlaybackContent: View {
         }
         .onChange(of: focusedControl) { _, value in
             #if os(tvOS)
+            if scrubbing && value != "position" { cancelScrub() }
             traceFocus(.nativeBefore, value: value)
             let returning = menuReturn.nativeFocusChanged(value, interaction: chrome.interaction,
                 visible: chrome.visible, menuOpen: chrome.menu != nil, closed: playback.closed, active: televisionActive)
@@ -1521,9 +1668,9 @@ private struct NativePlaybackContent: View {
             case .space where focusedControl == nil || focusedControl == "stage" || focusedControl == "play":
                 Task { await playback.toggle() }; return .handled
             case .leftArrow where focusedControl == "stage" || focusedControl == nil:
-                Task { await playback.seek(by: -30) }; return .handled
+                Task { await playback.seek(by: -10) }; return .handled
             case .rightArrow where focusedControl == "stage" || focusedControl == nil:
-                Task { await playback.seek(by: 30) }; return .handled
+                Task { await playback.seek(by: 10) }; return .handled
             case "f":
                 guard !playback.busy && (!playback.closed || playback.presentation.fullscreen) else { return .handled }
                 playback.presentation.toggle(); return .handled
@@ -1538,6 +1685,7 @@ private struct NativePlaybackContent: View {
             menuReturn.cancel()
             traceFocus(.exitAfter, outcome: .cancelled)
             #endif
+            if scrubbing { cancelScrub(); return }
             if dismissMenu() { return }
             #if os(macOS)
             if playback.presentation.fullscreen { playback.presentation.toggle(); return }
@@ -1577,6 +1725,7 @@ private struct NativePlaybackContent: View {
         })
         .onPlayPauseCommand {
             interact(keyboard: false)
+            if scrubbing { commitScrub(); return }
             Task { await playback.handleRemotePlayPause() }
         }
         #endif
@@ -1746,32 +1895,70 @@ private struct NativePlaybackContent: View {
         #endif
     }
 
+    private func cancelScrub() {
+        scrubbing = false
+        scrubPosition = scrubBounds.clamp(Double(playback.position))
+        Task { await playback.cancelPreview() }
+    }
+
+    private func commitScrub() {
+        scrubbing = false
+        let target = scrubBounds.milliseconds(scrubPosition)
+        scrubPosition = Double(target)
+        let diagnostic = playback.recordSliderEnded(target: target)
+        Task { await playback.seek(to: target, diagnostic: diagnostic) }
+    }
+
+    private func previewScrub(_ value: Double) {
+        scrubPosition = scrubBounds.clamp(value)
+        playback.preview(scrubBounds.milliseconds(scrubPosition))
+    }
+
     private func timeline(_ layout: NativePlayerStageLayout) -> some View {
-        let fraction = scrubBounds.clamp(scrubPosition) / scrubBounds.upperBound
+        let fraction = scrubbing ? scrubBounds.clamp(scrubPosition) / scrubBounds.upperBound : playback.displayFraction ?? 0
         return ZStack {
-            DotMeter(fraction: fraction, seek: true).accessibilityHidden(true)
+            DotMeter(fraction: fraction, seek: true, showThumb: playback.displayFraction != nil).accessibilityHidden(true)
             #if !os(tvOS)
             Slider(value: Binding(get: { scrubBounds.clamp(scrubPosition) }, set: {
                 playback.recordSliderReceived($0)
                 scrubPosition = scrubBounds.clamp($0)
+                if scrubbing { playback.preview(scrubBounds.milliseconds(scrubPosition)) }
             }),
                    in: scrubBounds.range, step: scrubBounds.step) { editing in
                 interact(keyboard: keyboardInput)
-                scrubbing = editing
-                if !editing && scrubBounds.canSeek {
-                    let target = scrubBounds.milliseconds(scrubPosition)
-                    scrubPosition = Double(target)
-                    let diagnostic = playback.recordSliderEnded(target: target)
-                    Task { await playback.seek(to: target, diagnostic: diagnostic) }
+                if editing {
+                    #if os(iOS)
+                    cancelOnRelease = false
+                    #endif
+                    scrubbing = true
+                    previewScrub(scrubPosition)
+                } else if scrubbing && scrubBounds.canSeek {
+                    #if os(iOS)
+                    if cancelOnRelease { cancelScrub(); return }
+                    #endif
+                    commitScrub()
                 }
             }
             .frame(minHeight: 44).opacity(0.02)
             .focused($focusedControl, equals: "position")
             .accessibilityFocused($accessibleControl, equals: "position")
             .accessibilityLabel("Playback position")
-            .accessibilityValue(time(scrubBounds.milliseconds(scrubPosition)))
+            .accessibilityValue(Text(elapsedLabel))
+            .accessibilityAction(.escape) { if scrubbing { cancelScrub() } }
             .accessibilityIdentifier("playback.position")
-            .disabled(unavailable || !scrubBounds.canSeek)
+            .disabled(seekUnavailable)
+            #if os(iOS)
+            .simultaneousGesture(DragGesture().onChanged { value in
+                cancelOnRelease = value.translation.height < -64
+            })
+            .overlay(alignment: .top) {
+                if scrubbing {
+                    Text(cancelOnRelease ? "Release to cancel" : "Slide up to cancel")
+                        .font(.caption).padding(6).background(.black.opacity(0.9)).offset(y: -78)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             .overlay {
                 if focusedControl == "position" {
                     RoundedRectangle(cornerRadius: 8).strokeBorder(ScreenroomTheme.cream, style: StrokeStyle(lineWidth: 2, dash: [2, 4]))
@@ -1789,23 +1976,87 @@ private struct NativePlaybackContent: View {
                 }
             }
             #else
-            Color.clear.frame(height: 32).accessibilityElement(children: .ignore)
-                .accessibilityLabel("Playback position")
-                .accessibilityValue(time(playback.position))
-                .accessibilityFocused($accessibleControl, equals: "position")
+            televisionTimeline
             #endif
         }
     }
 
+    #if os(tvOS)
+    private var televisionTimeline: some View {
+        let move: ((MoveCommandDirection) -> Void)? = scrubbing ? { direction in moveScrub(direction) } : nil
+        return Button {
+                if scrubbing { commitScrub() }
+                else {
+                    scrubbing = true
+                    previewScrub(Double(playback.position))
+                }
+            } label: {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(focusedControl == "position" ? ScreenroomTheme.cream : .clear, lineWidth: 3)
+                    .frame(height: 42).contentShape(Rectangle())
+            }
+            .buttonStyle(StageButtonStyle())
+            .focusEffectDisabled()
+            .focused($focusedControl, equals: "position")
+            .modifier(PositionAccessibility(value: elapsedLabel, scrubbing: scrubbing))
+            .accessibilityFocused($accessibleControl, equals: "position")
+            .disabled(seekUnavailable)
+            .background {
+                if scrubbing {
+                    TelevisionScrubPan { delta in
+                        previewScrub(scrubPosition + delta * max(100, scrubBounds.upperBound / 2500))
+                    }
+                }
+            }
+            .onMoveCommand(perform: move)
+            .overlay(alignment: .top) {
+                if scrubbing {
+                    Text("Swipe to preview · Select to seek · Back to cancel")
+                        .padding(8).background(.black.opacity(0.85)).offset(y: -65)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    private struct PositionAccessibility: ViewModifier {
+        let value: String
+        let scrubbing: Bool
+
+        func body(content: Content) -> some View {
+            content
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(value)
+                .accessibilityIdentifier("playback.position")
+                .accessibilityHint(scrubbing ? "Swipe to preview, select to seek, Back to cancel" : "Select to scrub")
+        }
+    }
+
+    private func moveScrub(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .left: previewScrub(scrubPosition - 10_000)
+        case .right: previewScrub(scrubPosition + 10_000)
+        default: cancelScrub()
+        }
+    }
+    #endif
+
+    private var elapsedLabel: String {
+        if scrubbing { return time(scrubBounds.milliseconds(scrubPosition)) }
+        if let value = playback.displayPosition { return time(value) }
+        if let fraction = playback.displayFraction { return "\(Int(fraction * 100))%" }
+        return "—"
+    }
+
     private func footer(_ layout: NativePlayerStageLayout) -> some View {
-        let elapsed = time(scrubbing ? scrubBounds.milliseconds(scrubPosition) : playback.position)
-        let duration = playback.duration > 0 ? time(playback.duration) : "—"
+        let elapsed = elapsedLabel
+        let duration = playback.displayDuration > 0 ? time(playback.displayDuration) : "—"
         let height: CGFloat = television ? 24 : layout.size.width < 600 ? 14 : 19
         return VStack(spacing: layout.minimalHeight ? 0 : 8) {
             if !layout.minimalHeight && layout.size.width >= 300 {
                 ZStack {
                 HStack {
-                    DotGlyph(symbol: elapsed, size: height)
+                    if elapsed.contains(":") { DotGlyph(symbol: elapsed, size: height) }
+                    else { Text(elapsed) }
                     Spacer()
                     Text(duration)
                 }.font(.system(size: height).monospacedDigit()).foregroundStyle(ScreenroomTheme.text)
@@ -1815,8 +2066,8 @@ private struct NativePlaybackContent: View {
                     .accessibilityLabel("\(elapsed), \(duration)")
                     .allowsHitTesting(false)
                     timeline(layout)
-                        .padding(.leading, height * CGFloat(elapsed.count) * 0.87 + 12)
-                        .padding(.trailing, height * CGFloat(duration.count) * 0.65 + 12)
+                        .padding(.leading, height * 5.22 + 12)
+                        .padding(.trailing, height * 3.9 + 12)
                 }
             } else {
                 timeline(layout)
@@ -1848,12 +2099,12 @@ private struct NativePlaybackContent: View {
                 Task { await playback.toggle() }
             }.disabled(unavailable)
         case .backward:
-            icon("Back 30 seconds", symbol: "gobackward.30", id: control.rawValue, layout: layout) {
-                Task { await playback.seek(by: -30) }
+            icon("Back 10 seconds", symbol: "gobackward.10", id: control.rawValue, layout: layout) {
+                Task { await playback.seek(by: -10) }
             }.disabled(unavailable)
         case .forward:
-            icon("Forward 30 seconds", symbol: "goforward.30", id: control.rawValue, layout: layout) {
-                Task { await playback.seek(by: 30) }
+            icon("Forward 10 seconds", symbol: "goforward.10", id: control.rawValue, layout: layout) {
+                Task { await playback.seek(by: 10) }
             }.disabled(unavailable)
         case .mute:
             icon(playback.muted ? "Unmute" : "Mute", symbol: playback.muted ? "speaker.slash" : "speaker.wave.2", id: control.rawValue, layout: layout) {
@@ -2008,11 +2259,11 @@ private struct NativePlaybackContent: View {
             }
         }
         if !layout.controls.contains(.backward) {
-            menuRow("Back 30 seconds", symbol: "gobackward.30", id: "session.backward", layout: layout) {
-                Task { await playback.seek(by: -30) }
+            menuRow("Back 10 seconds", symbol: "gobackward.10", id: "session.backward", layout: layout) {
+                Task { await playback.seek(by: -10) }
             }.disabled(unavailable)
-            menuRow("Forward 30 seconds", symbol: "goforward.30", id: "session.forward", layout: layout) {
-                Task { await playback.seek(by: 30) }
+            menuRow("Forward 10 seconds", symbol: "goforward.10", id: "session.forward", layout: layout) {
+                Task { await playback.seek(by: 10) }
             }.disabled(unavailable)
         }
         #if !os(tvOS)
@@ -2284,6 +2535,33 @@ private final class NativePlayerNativeItemObservation: NSObject {
             control: owner == .owned ? control : .other, relation: owner,
             canBecomeFocused: item.canBecomeFocused, frameSpace: space, frame: frame)
     }
+}
+
+private struct TelevisionScrubPan: UIViewRepresentable {
+    let move: (Double) -> Void
+
+    final class Surface: UIView {
+        var move: ((Double) -> Void)?
+        private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(drag))
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            pan.view?.removeGestureRecognizer(pan)
+            pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
+            pan.allowedPressTypes = []
+            window?.addGestureRecognizer(pan)
+        }
+
+        @objc private func drag() {
+            guard pan.state == .changed else { return }
+            let delta = pan.translation(in: window).x
+            pan.setTranslation(.zero, in: window)
+            move?(Double(delta))
+        }
+    }
+
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ view: Surface, context: Context) { view.move = move }
 }
 
 private struct NativePlayerTelevisionInputObserver: UIViewRepresentable {

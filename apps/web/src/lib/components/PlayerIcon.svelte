@@ -20,7 +20,7 @@
           dot(9 + direction * 8 * Math.cos(angle), 10 + 8 * Math.sin(angle));
         }
         line(9, 2, 9 + 2 * direction, 0); line(9, 2, 9 + 2 * direction, 4);
-        [3, 0].forEach((digit, index) => glyphs[digit].forEach((row, y) => {
+        [1, 0].forEach((digit, index) => glyphs[digit].forEach((row, y) => {
           for (let x = 0; x < 5; x++) if (row & (16 >> x)) dot(x + 4 + index * 6, y + 7);
         }));
         break;

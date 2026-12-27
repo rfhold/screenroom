@@ -4,7 +4,10 @@
   import Icon from './Icon.svelte';
   import PlayerIcon from './PlayerIcon.svelte';
   import type { Item, PersonCredit } from '../core/models';
-  let { item, onPlay, personLink }: { item: Item; personLink: (person: PersonCredit) => string; onPlay?: (fromStart?: boolean) => void } = $props();
+  let { item, onPlay, personLink, onWatch, watchBusy, watchStatus }: {
+    item: Item; personLink: (person: PersonCredit) => string; onPlay?: (fromStart?: boolean) => void;
+    onWatch?: (item: Item, watched: boolean) => void; watchBusy?: boolean; watchStatus?: string;
+  } = $props();
   const resume = $derived(!!item.progress && item.progress < 100);
   const parent = $derived(item.kind === 'Season' || item.kind === 'Series');
   const metadata = $derived([...new Set([
@@ -40,12 +43,22 @@
         </div>
       {/if}
     </div>
-    {#if item.kind === 'Movie' || item.kind === 'Episode'}
+    {#if item.kind !== 'Collection'}
       <div class="actions">
-        <button data-entry data-action="play" class="primary" onclick={() => onPlay?.()}><PlayerIcon name="play" size={25}/>{resume ? 'Resume' : 'Play'}</button>
-        {#if resume}
-          <button data-action="beginning" onclick={() => onPlay?.(true)}>Start over</button>
-          <span class="resume"><span class="level"><span style:width={`${item.progress}%`}></span></span>{item.progress}% complete</span>
+        {#if !parent}
+          <button data-entry data-action="play" class="primary" disabled={watchBusy} onclick={() => onPlay?.()}><PlayerIcon name="play" size={25}/>{resume ? 'Resume' : 'Play'}</button>
+          {#if resume}
+            <button data-action="beginning" disabled={watchBusy} onclick={() => onPlay?.(true)}>Start over</button>
+            <span class="resume"><span class="level"><span style:width={`${item.progress}%`}></span></span>{item.progress}% complete</span>
+          {/if}
+        {/if}
+        {#if onWatch}
+          {#each [true, false] as watched}
+            <button aria-disabled={watchBusy} onclick={() => !watchBusy && onWatch?.(item, watched)}>
+              Mark {parent ? 'all ' : ''}{watched ? 'watched' : 'unwatched'}
+            </button>
+          {/each}
+          <span class="result" role="status">{watchStatus ?? ''}</span>
         {/if}
       </div>
     {/if}
@@ -69,6 +82,8 @@
   .actions, .synopsis { grid-column: 1 / -1; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
   .actions button { flex: auto; min-height: 54px; font-size: clamp(1rem, 1.6cqw, 1.2rem); }
+  .actions button[aria-disabled="true"] { opacity: .6; cursor: wait; }
+  .result { flex-basis: 100%; min-height: 1.5em; }
   .actions .primary { background-color: #252427; font-weight: 600; border-color: transparent; }
   .synopsis { max-width: 68ch; font-size: clamp(1rem, 1.6cqw, 1.125rem); line-height: 1.6; color: var(--soft); }
   .resume { display: flex; align-items: center; gap: .75rem; }

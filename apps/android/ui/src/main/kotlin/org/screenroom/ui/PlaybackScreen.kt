@@ -10,6 +10,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -41,12 +43,13 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.screenroom.core.PlaybackTrackKind
+import org.screenroom.core.PlaybackStartPolicy
 
 private val LocalPlayerControlSize = staticCompositionLocalOf<Dp?> { null }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-internal fun PlaybackScreen(playback: NativePlayback, title: String, television: Boolean, presentation: PlaybackPresentation, exit: () -> Unit) {
+internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: Boolean, presentation: PlaybackPresentation, exit: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(playback, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -56,6 +59,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
         onDispose { lifecycle.removeObserver(observer); playback.stop("disposed") }
     }
     val chrome = remember(playback) { PlayerChrome() }
+    LaunchedEffect(playback.preview != null) { chrome.scrubbing = playback.preview != null }
     val colors = LocalScreenroomColors.current
     var toolbarHeight by remember { mutableIntStateOf(0) }
     val activity = LocalContext.current.activity()
@@ -107,7 +111,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
     }
     fun back() {
         chrome.reveal()
-        if (!chrome.dismiss() && !presentation.exitFullscreen()) { playback.stop("exit"); exit() }
+        if (!playback.finishPreview(false) && !chrome.dismiss() && !presentation.exitFullscreen()) { playback.stop("exit"); exit() }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)
         .pointerInput(chrome) {
@@ -171,7 +175,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 }
             }
         }
-        if (playback.active && (playback.busy || playback.buffering) && !bufferingInHeader) {
+        if (playback.active && playback.preview == null && (playback.busy || playback.buffering) && !bufferingInHeader) {
             PlaybackProgress(Modifier.align(Alignment.Center))
         }
         if (playerMessageOnStage(playback.message, playback.canControl) && (!playback.active || !playback.busy && !playback.buffering)) {
@@ -191,9 +195,10 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 .focusGroup(), verticalAlignment = Alignment.CenterVertically) {
                 PlayerButton(PlayerSymbol.BACK, if (presentation.fullscreen) "Exit fullscreen" else "Back to details", television,
                     Modifier.focusRequester(backFocus), enabled = chrome.visible, click = ::back)
-                BasicText(title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.bright, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
+                BasicText(item.title, Modifier.weight(1f).padding(horizontal = 12.dp), style = BodyStyle.copy(color = colors.bright, fontSize = if (television) 21.sp else 17.sp, fontWeight = FontWeight.SemiBold),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (bufferingInHeader) PlaybackProgress()
+                if (playback.preview != null && keyboardNavigation()) PlayerText("Select to seek · Back to cancel")
             }
         }
         AnimatedVisibility(chrome.visible, Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
@@ -203,8 +208,7 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                 .padding(horizontal = if (television && windowWidth >= 400.dp) 28.dp else 12.dp, vertical = if (short) 0.dp else 12.dp)
                 .focusGroup()) {
-                val duration = playback.session?.transport?.durationMs?.let(::playbackMilliseconds)
-                PlaybackSeekBar(playback, duration, television, chrome)
+                PlaybackSeekBar(playback, item, television, chrome)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val layout = playerToolbarLayout(maxWidth.value, television, compact)
                 SideEffect { separateTracks.value = layout.separateTracks }
@@ -241,13 +245,13 @@ internal fun PlaybackScreen(playback: NativePlayback, title: String, television:
 private fun Transport(playback: NativePlayback, chrome: PlayerChrome, playFocus: FocusRequester,
     television: Boolean, compact: Boolean = false, enabled: Boolean = playback.canControl && chrome.visible) {
     Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 22.dp else 0.dp)) {
-        PlayerButton(PlayerSymbol.REWIND, "Back 30 seconds", television, enabled = enabled, circular = compact) {
-            chrome.reveal(); playback.seekBy(-30_000)
+        PlayerButton(PlayerSymbol.REWIND, "Back 10 seconds", television, enabled = enabled, circular = compact) {
+            chrome.reveal(); playback.seekBy(-SKIP_MS)
         }
         PlayerButton(if (playback.paused) PlayerSymbol.PLAY else PlayerSymbol.PAUSE, if (playback.paused) "Play" else "Pause", television,
             Modifier.focusRequester(playFocus), enabled = enabled, circular = compact) { chrome.reveal(); playback.togglePlay() }
-        PlayerButton(PlayerSymbol.FORWARD, "Forward 30 seconds", television, enabled = enabled, circular = compact) {
-            chrome.reveal(); playback.seekBy(30_000)
+        PlayerButton(PlayerSymbol.FORWARD, "Forward 10 seconds", television, enabled = enabled, circular = compact) {
+            chrome.reveal(); playback.seekBy(SKIP_MS)
         }
     }
 }
@@ -259,8 +263,8 @@ private fun NativePlayback.handleMediaKey(key: Key): Boolean {
         Key.MediaPlay -> changePlaying(true)
         Key.MediaPause -> changePlaying(false)
         Key.MediaStop -> stop("remote")
-        Key.MediaRewind -> seekBy(-30_000)
-        Key.MediaFastForward -> seekBy(30_000)
+        Key.MediaRewind -> seekBy(-SKIP_MS)
+        Key.MediaFastForward -> seekBy(SKIP_MS)
         else -> return false
     }
     return true
@@ -313,6 +317,7 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
     val menuWidth = (size.width - 32.dp).coerceIn(0.dp, 360.dp)
     Box {
         PlayerButton(symbol, label, television, Modifier.focusRequester(anchors.getValue(menu)), enabled = chrome.visible, selected = chrome.menu == menu) {
+            playback.finishPreview(false)
             if (chrome.menu == menu) chrome.dismiss() else chrome.open(menu)
         }
         DropdownMenu(expanded = chrome.menu == menu, onDismissRequest = { chrome.dismiss() },
@@ -436,20 +441,31 @@ private fun Modifier.sliderNavigation(): Modifier {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, television: Boolean, chrome: PlayerChrome) {
-    var preview by remember(playback) { mutableStateOf<Float?>(null) }
+private fun PlaybackSeekBar(playback: NativePlayback, item: Title, television: Boolean, chrome: PlayerChrome) {
+    val duration = playback.duration
+    val preview = playback.preview
     var focused by remember { mutableStateOf(false) }
-    val position = preview?.let { (it.toDouble() * (duration ?: 0)).toLong() } ?: playback.position
-    val fraction = preview ?: if (duration != null && duration > 0) (playback.position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
+    val position = preview ?: playback.position.takeIf { playback.session?.transport != null || !playback.active }
+    val display = timelineDisplay(position, duration, item.progress.takeIf { playback.startPolicy == PlaybackStartPolicy.RESUME },
+        item.record.runtime?.seconds)
+    val fraction = display.fraction
+    val interactions = remember(playback) { MutableInteractionSource() }
+    LaunchedEffect(interactions) {
+        interactions.interactions.collect { if (it is DragInteraction.Cancel) playback.finishPreview(false) }
+    }
+    val labelWidth = if (television) 110.dp else 80.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-    ElapsedDigits(playbackTime(position), television)
+    Box(Modifier.width(labelWidth), contentAlignment = Alignment.CenterEnd) {
+        if (display.elapsed.all { it.isDigit() || it == ':' }) ElapsedDigits(display.elapsed, television)
+        else PlayerText(display.elapsed)
+    }
     BoxWithConstraints(Modifier.weight(1f).height(48.dp)) {
     Slider(
         value = fraction,
-        onValueChange = { preview = it; chrome.scrubbing = true; chrome.reveal() },
+        interactionSource = interactions,
+        onValueChange = { if (duration != null) playback.previewAt((it.toDouble() * duration).toLong()); chrome.reveal() },
         onValueChangeFinished = {
-            if (duration != null) preview?.let { playback.seekTo((it.toDouble() * duration).toLong()) }
-            preview = null; chrome.scrubbing = false; chrome.reveal()
+            playback.finishPreview(true); chrome.reveal()
         },
         enabled = playback.canControl && duration != null && duration > 0 && chrome.visible,
         colors = playerSlider(),
@@ -461,14 +477,25 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
         track = { DotMeter(it.value) },
         modifier = Modifier.fillMaxWidth().height(48.dp).semantics {
             contentDescription = "Playback position"
-            stateDescription = playbackTime(position)
+            stateDescription = display.elapsed
         }
-            .onFocusChanged { focused = it.isFocused }.dotControl(focused && keyboardNavigation(), outlined = true).sliderNavigation()
+            .onFocusChanged {
+                if (focused && !it.isFocused) playback.finishPreview(false)
+                focused = it.isFocused
+            }.dotControl(focused && keyboardNavigation(), outlined = true).sliderNavigation()
             .onPreviewKeyEvent {
-                if (!television || it.type != KeyEventType.KeyDown) false
-                else when (it.key) {
-                    Key.DirectionLeft -> { chrome.reveal(); playback.seekBy(-30_000); true }
-                    Key.DirectionRight -> { chrome.reveal(); playback.seekBy(30_000); true }
+                when (it.key) {
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        if (it.type == KeyEventType.KeyDown) {
+                            chrome.reveal()
+                            playback.previewAt((playback.preview ?: playback.position) + if (it.key == Key.DirectionLeft) -SKIP_MS else SKIP_MS)
+                        }
+                        true
+                    }
+                    Key.DirectionCenter, Key.Enter -> {
+                        if (it.type == KeyEventType.KeyDown) playback.finishPreview(true)
+                        true
+                    }
                     else -> false
                 }
             })
@@ -477,7 +504,7 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
             .offset(x = (maxWidth - 24.dp) * (fraction - .5f), y = (-42).dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.background(Color(0xF7111114), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                PlayerText(playbackTime(position), 16)
+                PlayerText(display.elapsed, 16)
             }
             repeat(3) {
                 Spacer(Modifier.padding(top = 3.dp).size(3.dp).background(Color(0xFFFAF5EB), androidx.compose.foundation.shape.CircleShape))
@@ -485,8 +512,8 @@ private fun PlaybackSeekBar(playback: NativePlayback, duration: Long?, televisio
         }
     }
     }
-    Box(Modifier.widthIn(max = if (television) 150.dp else 88.dp)) {
-        PlayerText(duration?.let(::playbackTime) ?: "Unknown duration", if (television) 18 else 14)
+    Box(Modifier.width(labelWidth)) {
+        PlayerText(display.total, if (television) 18 else 14)
     }
     }
 }

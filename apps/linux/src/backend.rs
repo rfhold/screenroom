@@ -167,18 +167,7 @@ async fn load_snapshot(
     let mut next = String::new();
     if let Some(id) = target {
         let item = client.clone().get_item(id.clone(), scope.clone()).await?;
-        let credits = {
-            paginate(|page| {
-                let client = client.clone();
-                let id = id.clone();
-                let scope = scope.clone();
-                async move {
-                    let r = client.list_credits(id, page, scope).await?;
-                    Ok((r.credits, r.next_page_token))
-                }
-            })
-            .await?
-        };
+        let credits = credits(client.clone(), id.clone(), scope.clone()).await?;
         let mut parent = item.parent_id.clone();
         data.items.push(catalog::map_item(item, credits));
         let mut ancestors = HashSet::new();
@@ -190,9 +179,15 @@ async fn load_snapshot(
             parent = ancestor.parent_id.clone();
             data.items.push(catalog::map_item(ancestor, Vec::new()));
         }
-        items = if detail {
+        let season = (data.items[0].kind == catalog::Kind::Episode)
+            .then(|| data.items.get(1))
+            .flatten()
+            .filter(|p| p.kind == catalog::Kind::Season);
+        items = if detail && season.is_none() {
             Vec::new()
         } else {
+            let parent = season.unwrap_or(&data.items[0]);
+            let id = parent.id.clone();
             let response = item_page(
                 client.clone(),
                 scope.clone(),
@@ -202,8 +197,24 @@ async fn load_snapshot(
             .await?;
             next = response.next_page_token;
             let mut children = response.items;
+            if season.is_some() {
+                let mut tokens = HashSet::new();
+                while !next.is_empty() && !children.iter().any(|child| child.id == data.items[0].id)
+                {
+                    if tokens.len() >= 511
+                        || children.len() >= 10_000
+                        || !tokens.insert(next.clone())
+                    {
+                        return Err(invalid("invalid season continuation"));
+                    }
+                    let response =
+                        item_page(client.clone(), scope.clone(), Some(id.clone()), next).await?;
+                    next = response.next_page_token;
+                    children.extend(response.items);
+                }
+            }
             if next.is_empty() {
-                numbered_children(&data.items[0], &mut children);
+                numbered_children(parent, &mut children);
             }
             data.children
                 .insert(id, children.iter().map(|i| i.id.clone()).collect());
@@ -242,6 +253,23 @@ async fn load_snapshot(
         capabilities,
         next,
     })
+}
+
+pub async fn credits(
+    client: Arc<Client>,
+    id: String,
+    scope: SourceLibraryScope,
+) -> Result<Vec<core::Credit>, core::ClientError> {
+    paginate(|page| {
+        let client = client.clone();
+        let id = id.clone();
+        let scope = scope.clone();
+        async move {
+            let r = client.list_credits(id, page, scope).await?;
+            Ok((r.credits, r.next_page_token))
+        }
+    })
+    .await
 }
 
 fn numbered_children(parent: &catalog::Item, children: &mut [core::Item]) {

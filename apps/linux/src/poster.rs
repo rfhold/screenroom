@@ -413,7 +413,7 @@ pub fn view_context(
     overlay.upcast()
 }
 fn watched(overlay: &gtk::Overlay, item: &Item) {
-    if item.is_watched() {
+    if let Some(watched) = item.watched {
         let badge = gtk::DrawingArea::builder()
             .content_width(26)
             .content_height(26)
@@ -424,18 +424,14 @@ fn watched(overlay: &gtk::Overlay, item: &Item) {
             .accessible_role(gtk::AccessibleRole::Presentation)
             .can_target(false)
             .build();
-        badge.set_draw_func(|_, cr, _, _| {
+        badge.set_draw_func(move |_, cr, _, _| {
             cr.set_source_rgba(9. / 255., 9. / 255., 11. / 255., 0.93);
             cr.arc(13., 13., 13., 0., std::f64::consts::TAU);
             let _ = cr.fill();
             cr.set_source_rgb(179. / 255., 199. / 255., 230. / 255.);
             cr.set_line_width(2.);
-            cr.set_line_cap(cairo::LineCap::Round);
-            cr.set_line_join(cairo::LineJoin::Round);
-            cr.move_to(7.5, 13.3);
-            cr.line_to(11.4, 17.2);
-            cr.line_to(19., 9.1);
-            let _ = cr.stroke();
+            cr.arc(13., 13., 6.5, 0., std::f64::consts::TAU);
+            let _ = if watched { cr.fill() } else { cr.stroke() };
         });
         overlay.add_overlay(&badge);
     }

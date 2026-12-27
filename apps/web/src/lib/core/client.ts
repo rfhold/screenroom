@@ -28,6 +28,7 @@ export function item(record: CoreItem): Item {
   const value: Item = { id: record.id, title: record.title, kind: record.kind as Item['kind'], year: record.year, parent: record.parent_id ?? undefined, meta: record.subtitle, overview: record.overview, tags: record.tags.join(' '), colors: record.colors, addedOrder: record.added_order, releaseDate: record.release_date, progress: record.progress_percent ?? undefined, rights: rights(record.title_rights), metadataRights: rights(record.metadata_rights), provenanceNotes: record.provenance_notes, metadataRetrievedAt: record.metadata_retrieved_at, artwork: artwork(record.artwork), cast: [], crew: [], rating: record.rating ? { provider: record.rating.provider, value: record.rating.value, scale: record.rating.scale, count: record.rating.votes, retrievedAt: record.rating.retrieved_at } : undefined, providers: record.provider_references };
   if (record.kind === 'collection') value.kind = 'Collection';
   value.watched = record.watched ?? null;
+  value.runtimeSeconds = record.runtime?.seconds ?? undefined;
   const minutes = record.runtime?.seconds && Math.round(record.runtime.seconds / 60);
   value.runtime = record.runtime?.display || (minutes ? `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m` : undefined);
   records.set(value.id, value);

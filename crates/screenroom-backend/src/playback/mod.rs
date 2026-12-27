@@ -1628,7 +1628,7 @@ async fn reserve_effect(
         ))
         .execute(&mut **tx)
         .await?;
-    let pending: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM playback.effects WHERE source_id=$1 AND remote_profile_id=$2 AND status IN ('pending','unknown'))")
+    let pending: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM playback.effects WHERE source_id=$1 AND remote_profile_id=$2 AND status IN ('pending','unknown')) OR EXISTS(SELECT FROM personal.watch_effects WHERE source_id=$1 AND remote_profile_id=$2)")
         .bind(session.source_id).bind(&session.remote_profile_id).fetch_one(&mut **tx).await?;
     if pending {
         return Err(Error::Invalid("personal_state_unknown"));

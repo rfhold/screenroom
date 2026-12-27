@@ -220,6 +220,58 @@ impl State {
             }
         }
     }
+    pub fn resolve_episode(&mut self, items: &[Item]) {
+        let Some(episode) = items
+            .iter()
+            .find(|i| Some(&i.id) == self.detail.as_ref() && i.kind == Kind::Episode)
+        else {
+            return;
+        };
+        if let Some(season) = items
+            .iter()
+            .find(|i| Some(&i.id) == episode.parent.as_ref() && i.kind == Kind::Season)
+        {
+            self.search_origin |= self.screen == Screen::Search;
+            self.screen = Screen::Browse;
+            self.path = season
+                .parent
+                .iter()
+                .cloned()
+                .chain([season.id.clone()])
+                .collect();
+        }
+    }
+    pub fn season_selection<'a>(&self, items: &'a [Item]) -> Option<&'a Item> {
+        let season = self.path.last()?;
+        let selected = self.detail.as_ref()?;
+        items.iter().find(|item| {
+            item.kind == Kind::Episode
+                && &item.id == selected
+                && item.parent.as_ref() == Some(season)
+        })
+    }
+    pub fn season_panel<'a>(&self, items: &'a [Item]) -> Option<&'a Item> {
+        self.season_selection(items).or_else(|| {
+            items
+                .iter()
+                .find(|item| item.kind == Kind::Season && Some(&item.id) == self.path.last())
+        })
+    }
+
+    pub fn toggle_episode(&mut self, id: &str, items: &[Item]) -> bool {
+        let Some(season) = self.path.last() else {
+            return false;
+        };
+        if self.screen != Screen::Browse
+            || !items.iter().any(|item| {
+                item.kind == Kind::Episode && item.id == id && item.parent.as_ref() == Some(season)
+            })
+        {
+            return false;
+        }
+        self.detail = (self.detail.as_deref() != Some(id)).then(|| id.to_owned());
+        true
+    }
     pub fn toggle_type(&mut self, index: usize) {
         toggle_required(&mut self.types, index);
     }
@@ -450,6 +502,88 @@ mod tests {
         records.reverse();
         state.open("episode-x", &records);
         assert_eq!(state.detail.as_deref(), Some("episode-x"));
+        state.navigate(Screen::Search, Library::default());
+        state.open("episode-x", &records);
+        state.resolve_episode(&records);
+        assert_eq!(state.path, ["series-x", "season-x"]);
+        assert_eq!(state.detail.as_deref(), Some("episode-x"));
+        assert!(state.search_origin);
+    }
+    #[test]
+    fn episode_switches_and_deselection_keep_the_season_and_search_origin() {
+        let items = [
+            ("season", "series", "Season"),
+            ("first", "season", "Episode"),
+            ("second", "season", "Episode"),
+            ("other", "different", "Episode"),
+        ]
+        .into_iter()
+        .map(|(id, parent, kind)| {
+            crate::catalog::map_item(
+                screenroom_client_core::Item {
+                    id: id.into(),
+                    parent_id: Some(parent.into()),
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+        })
+        .collect::<Vec<_>>();
+        let mut state = State {
+            screen: Screen::Search,
+            ..Default::default()
+        };
+        state.open("first", &items);
+        state.resolve_episode(&items);
+        assert_eq!(state.season_selection(&items).unwrap().id, "first");
+        assert_eq!(state.season_panel(&items).unwrap().kind, Kind::Episode);
+        for id in ["second", "first", "second"] {
+            assert!(state.toggle_episode(id, &items));
+            assert_eq!(state.season_selection(&items).unwrap().id, id);
+            assert_eq!(state.path, ["series", "season"]);
+        }
+        assert!(!state.toggle_episode("other", &items));
+        assert_eq!(state.season_selection(&items).unwrap().id, "second");
+        assert!(state.toggle_episode("second", &items));
+        assert!(state.detail.is_none());
+        assert_eq!(state.season_panel(&items).unwrap().id, "season");
+        assert!(state.search_origin);
+        assert_eq!(state.path, ["series", "season"]);
+    }
+    #[test]
+    fn deep_episode_selection_does_not_consume_siblings_or_change_pending_page() {
+        let mut page = crate::paging::Paging::default();
+        page.accept((1..=100).map(|n| n.to_string()), "more".into())
+            .unwrap();
+        page.accept((101..=200).map(|n| n.to_string()), "next".into())
+            .unwrap();
+        let items = page
+            .ids
+            .iter()
+            .map(|id| {
+                crate::catalog::map_item(
+                    screenroom_client_core::Item {
+                        id: id.clone(),
+                        parent_id: Some("s".into()),
+                        kind: "Episode".into(),
+                        ..Default::default()
+                    },
+                    Vec::new(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut state = State {
+            screen: Screen::Browse,
+            path: vec!["s".into()],
+            ..Default::default()
+        };
+        for id in ["170", "200", "1", "170"] {
+            assert!(state.toggle_episode(id, &items));
+            assert_eq!(state.season_panel(&items).unwrap().id, id);
+        }
+        assert_eq!(page.ids.len(), 200);
+        assert_eq!(page.begin().as_deref(), Some("next"));
     }
     #[test]
     fn query_debounce_and_network_pending_are_distinct() {

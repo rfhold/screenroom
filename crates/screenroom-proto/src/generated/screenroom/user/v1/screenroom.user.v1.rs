@@ -3,6 +3,48 @@
 #[derive(serde::Serialize)]
 #[derive(serde::Deserialize)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchPlanRequest {
+    #[prost(string, tag="1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub scope: ::core::option::Option<super::super::common::v1::SourceLibraryScope>,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WatchPlanResponse {
+    #[prost(uint32, tag="1")]
+    pub count: u32,
+    /// Opaque confirmation for this user, binding, scope and exact target set.
+    #[prost(string, tag="2")]
+    pub token: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetWatchedRequest {
+    #[prost(string, tag="1")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(message, optional, tag="2")]
+    pub scope: ::core::option::Option<super::super::common::v1::SourceLibraryScope>,
+    #[prost(bool, tag="3")]
+    pub watched: bool,
+    #[prost(string, tag="4")]
+    pub token: ::prost::alloc::string::String,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetWatchedResponse {
+    #[prost(uint32, tag="1")]
+    pub updated: u32,
+    /// Includes unconfirmed writes. Refresh provider state before trying again.
+    #[prost(uint32, tag="2")]
+    pub failed: u32,
+}
+#[derive(serde::Serialize)]
+#[derive(serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct User {
     #[prost(string, tag="1")]
     pub id: ::prost::alloc::string::String,

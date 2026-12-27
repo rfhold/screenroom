@@ -271,6 +271,21 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     assert.ok(Number(await positionSlider.inputValue()) > 1);
     await positionSlider.fill('2.5');
     await page.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - 1.5) < 0.05);
+    await page.waitForFunction(() => !document.querySelector('video').seeking);
+    const bounds = await positionSlider.boundingBox();
+    await page.mouse.move(bounds.x + bounds.width * .6, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * .75, bounds.y + bounds.height / 2, { steps: 6 });
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video');
+      return video.paused && video.currentTime > 4 && !video.seeking && video.readyState >= 2;
+    });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await page.waitForFunction(() => {
+      const video = document.querySelector('video');
+      return video.paused && !video.seeking && Math.abs(video.currentTime - 1.5) < .05;
+    });
     await page.waitForFunction(() => document.querySelector('[aria-label="Playback time"]').textContent.includes('0:02'));
     assert.match(await page.getByLabel('Playback time', { exact: true }).textContent(), /0:02.*0:09/);
     await page.locator('video').evaluate(video => {

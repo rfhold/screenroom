@@ -299,6 +299,58 @@ impl WasmClient {
             .map_err(js_error)?,
         )
     }
+    #[wasm_bindgen(unchecked_return_type = "Item | null")]
+    pub async fn next_episode(
+        &self,
+        id: String,
+        #[wasm_bindgen(unchecked_param_type = "SourceLibraryScope")] scope: JsValue,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(
+                trace_parent,
+                self.inner.clone().next_episode(id, from_js(scope)?),
+            )
+            .await
+            .map_err(js_error)?,
+        )
+    }
+    #[wasm_bindgen(unchecked_return_type = "WatchPlan")]
+    pub async fn watch_plan(
+        &self,
+        id: String,
+        #[wasm_bindgen(unchecked_param_type = "SourceLibraryScope")] scope: JsValue,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(
+                trace_parent,
+                self.inner.clone().watch_plan(id, from_js(scope)?),
+            )
+            .await
+            .map_err(js_error)?,
+        )
+    }
+    #[wasm_bindgen(unchecked_return_type = "WatchResult")]
+    pub async fn set_watched(
+        &self,
+        id: String,
+        #[wasm_bindgen(unchecked_param_type = "SourceLibraryScope")] scope: JsValue,
+        watched: bool,
+        token: String,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(
+                trace_parent,
+                self.inner
+                    .clone()
+                    .set_watched(id, from_js(scope)?, watched, token),
+            )
+            .await
+            .map_err(js_error)?,
+        )
+    }
     #[wasm_bindgen(unchecked_return_type = "CatalogInfo")]
     pub async fn get_catalog_info(&self) -> Result<JsValue, JsValue> {
         to_js(

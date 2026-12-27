@@ -1,6 +1,7 @@
 mod profiles;
 pub mod progress;
 pub mod repository;
+mod watch_actions;
 pub mod watched;
 
 use repository::{Repository, uuid};
@@ -34,6 +35,38 @@ pub fn local_selector<T>(request: &Request<T>) -> Result<screenroom_backend::Uui
 
 #[tonic::async_trait]
 impl user_service_server::UserService for UserService {
+    async fn watch_plan(
+        &self,
+        request: Request<WatchPlanRequest>,
+    ) -> Result<Response<WatchPlanResponse>, Status> {
+        let user = local_selector(&request)?;
+        let body = request.into_inner();
+        let selection = watch_actions::selection(user, body.id, body.scope)?;
+        let plan =
+            screenroom_backend::watched::WatchedRepository::new(self.repository.pool().clone())
+                .watch_plan(&selection)
+                .await
+                .map_err(watch_actions::status)?;
+        Ok(Response::new(WatchPlanResponse {
+            count: plan.count(),
+            token: plan.token,
+        }))
+    }
+
+    async fn set_watched(
+        &self,
+        request: Request<SetWatchedRequest>,
+    ) -> Result<Response<SetWatchedResponse>, Status> {
+        let user = local_selector(&request)?;
+        let body = request.into_inner();
+        let selection = watch_actions::selection(user, body.id, body.scope)?;
+        let (updated, failed) =
+            screenroom_backend::watched::WatchedRepository::new(self.repository.pool().clone())
+                .set_watched(&self.connections, &selection, &body.token, body.watched)
+                .await
+                .map_err(watch_actions::status)?;
+        Ok(Response::new(SetWatchedResponse { updated, failed }))
+    }
     async fn list_jellyfin_sources(
         &self,
         request: Request<ListJellyfinSourcesRequest>,

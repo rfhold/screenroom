@@ -9,6 +9,7 @@ export function rememberPerson(person: PersonCredit) {
 }
 export function rememberedPerson(id: string) { return people.get(id); }
 const pages = new Map<string, PageSnapshot<{ id: string }>>();
+export function invalidatePages() { pages.clear(); }
 const positions = new Map<string, {
   x: number;
   y: number;

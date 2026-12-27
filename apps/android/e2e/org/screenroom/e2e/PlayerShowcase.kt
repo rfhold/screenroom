@@ -84,7 +84,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
         transportUnconfirmed = text("Could not confirm the playback change."),
     )
     fun searchCard(item: Item) = ShowcaseSearchCard(item.id, item.title, item.year.toString(),
-        showcaseCardDescription(item.title, item.kind, item.subtitle, item.watched == true, item.progressPercent?.toInt()))
+        showcaseCardDescription(item.title, item.kind, item.subtitle, item.watched, item.progressPercent?.toInt()))
     val required = listOf("playing", "paused", "idle", "seek-before", "seek-after", "volume-0", "volume-50", "volume-100", "mute", "tracks", "subtitles-off", "settings", "fullscreen", "loading", "error", "stop", "cleanup")
     var started = false
     var blocked = false
@@ -273,11 +273,11 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
             click(hasContentDescription("Pause"))
             onNodeWithContentDescription("Play").assertIsEnabled()
             row("paused", "captured", "Play control visible after normal Pause action")
-            row("seek-before", "captured", "Paused position before Forward 30 seconds")
+            row("seek-before", "captured", "Paused position before Forward 10 seconds")
             val position = onNodeWithContentDescription("Playback position").fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
-            click(hasContentDescription("Forward 30 seconds"))
+            click(hasContentDescription("Forward 10 seconds"))
             waitUntil(15_000) { onNodeWithContentDescription("Playback position").fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current > position }
-            row("seek-after", "captured", "Displayed playback position advanced after Forward 30 seconds")
+            row("seek-after", "captured", "Displayed playback position advanced after Forward 10 seconds")
             click(hasContentDescription("Volume, 100 percent"))
             for ((value, key) in listOf(0f to "volume-0", .5f to "volume-50", 1f to "volume-100")) {
                 onNodeWithContentDescription("Volume").performSemanticsAction(SemanticsActions.SetProgress) { check(it(value)) }

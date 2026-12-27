@@ -324,7 +324,10 @@ async fn title(window: &adw::ApplicationWindow, options: &Options) -> Result<Str
         id,
         &name,
         core::SourceLibraryScope::default(),
-        true,
+        playback::Start {
+            beginning: true,
+            ..Default::default()
+        },
         move |message| messages.borrow_mut().push(message.into()),
     )?;
     player.media().pipeline.set_property("mute", !options.sound);

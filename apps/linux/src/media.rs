@@ -447,13 +447,24 @@ impl Media {
     }
 
     pub fn seek(&self, position_ms: u64) -> Result<(), ()> {
+        self.seek_with(position_ms, gst::SeekFlags::ACCURATE)
+    }
+
+    pub fn preview(&self, position_ms: u64) -> Result<(), ()> {
+        self.seek_with(
+            position_ms,
+            gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_NEAREST,
+        )
+    }
+
+    fn seek_with(&self, position_ms: u64, flags: gst::SeekFlags) -> Result<(), ()> {
         if position_ms > gst::ClockTime::MAX.mseconds() {
             return Err(());
         }
         self.clear_caption();
         self.pipeline
             .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                gst::SeekFlags::FLUSH | flags,
                 gst::ClockTime::from_mseconds(position_ms),
             )
             .map_err(|_| ())

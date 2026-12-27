@@ -9,9 +9,9 @@ internal data class ShowcaseSearchCard(val id: String, val title: String, val ye
 internal fun showcaseItemTestTag(id: String): String = "screenroom_item_" +
     id.toByteArray(Charsets.UTF_8).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
-internal fun showcaseCardDescription(title: String, kind: String, subtitle: String, watched: Boolean, progress: Int?): String =
+internal fun showcaseCardDescription(title: String, kind: String, subtitle: String, watched: Boolean?, progress: Int?): String =
     listOf(title, kind.replaceFirstChar { it.uppercase() }, subtitle,
-        listOfNotNull("Watched".takeIf { watched }, progress?.let { "Playback progress $it%" }).joinToString(", "))
+        listOfNotNull(watched?.let { if (it) "Watched" else "Unwatched" }, progress?.let { "Playback progress $it%" }).joinToString(", "))
         .filter(String::isNotEmpty).joinToString(", ")
 
 internal fun showcaseSearchOptionSettled(states: List<Boolean?>, requested: Boolean): Boolean {

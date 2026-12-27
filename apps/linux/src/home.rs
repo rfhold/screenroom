@@ -15,6 +15,8 @@ use std::{
 pub mod navigation;
 #[path = "people.rs"]
 mod people;
+#[path = "watch.rs"]
+mod watch;
 
 fn provider_code(window: &gtk::Window, name: &str, uri: &str) {
     let content = column(14);
@@ -161,6 +163,31 @@ mod artwork_lifecycle_tests;
 
 const SHELF_EDGE: i32 = 8;
 
+#[derive(Default)]
+struct PersonalReads(std::collections::HashMap<String, tokio::task::AbortHandle>);
+
+impl PersonalReads {
+    fn track(&mut self, id: String, task: tokio::task::AbortHandle) {
+        if let Some(previous) = self.0.insert(id, task) {
+            previous.abort();
+        }
+    }
+
+    fn finish(&mut self, id: &str, task: tokio::task::Id) -> bool {
+        if self.0.get(id).is_some_and(|current| current.id() == task) {
+            self.0.remove(id);
+            return true;
+        }
+        false
+    }
+
+    fn cancel(&mut self) {
+        for (_, task) in self.0.drain() {
+            task.abort();
+        }
+    }
+}
+
 pub struct App {
     pub state: RefCell<State>,
     pub client: Result<Arc<screenroom_client_core::Client>, screenroom_client_core::ClientError>,
@@ -176,6 +203,14 @@ pub struct App {
     pub people_task: RefCell<Option<tokio::task::AbortHandle>>,
     pub people_results: RefCell<gtk::glib::WeakRef<gtk::Box>>,
     load_task: RefCell<Option<tokio::task::AbortHandle>>,
+    watch_task: RefCell<watch::WatchTask>,
+    episode_task: RefCell<Option<tokio::task::AbortHandle>>,
+    personal_reads: RefCell<PersonalReads>,
+    playable_detail: RefCell<gtk::glib::WeakRef<gtk::Box>>,
+    play_button: RefCell<gtk::glib::WeakRef<gtk::Button>>,
+    episodes: RefCell<gtk::glib::WeakRef<gtk::Box>>,
+    season_panel: RefCell<gtk::glib::WeakRef<gtk::Box>>,
+    season_credits: RefCell<gtk::glib::WeakRef<gtk::Box>>,
     pub search_results: RefCell<gtk::glib::WeakRef<gtk::Box>>,
     pub search_notice: RefCell<gtk::glib::WeakRef<gtk::Label>>,
     pub browse_paging: RefCell<crate::paging::Paging>,
@@ -209,6 +244,7 @@ enum SettingsWarning {
 }
 
 struct HistoryEntry {
+    dirty: bool,
     scope: screenroom_client_core::SourceLibraryScope,
     state: State,
     catalog: catalog::Catalog,
@@ -258,6 +294,14 @@ pub fn view() -> gtk::Stack {
         people_task: RefCell::default(),
         people_results: RefCell::default(),
         load_task: RefCell::default(),
+        watch_task: RefCell::default(),
+        episode_task: RefCell::default(),
+        personal_reads: RefCell::default(),
+        playable_detail: RefCell::default(),
+        play_button: RefCell::default(),
+        episodes: RefCell::default(),
+        season_panel: RefCell::default(),
+        season_credits: RefCell::default(),
         search_results: RefCell::new(gtk::glib::WeakRef::new()),
         search_notice: RefCell::default(),
         browse_paging: RefCell::default(),
@@ -458,6 +502,7 @@ impl App {
         search.busy = false;
         let mut history = self.history.borrow_mut();
         history.push_back(HistoryEntry {
+            dirty: false,
             scope: self.scope(),
             state: self.state.borrow().clone(),
             catalog: data,
@@ -477,6 +522,24 @@ impl App {
         }
     }
     fn back(self: &Rc<Self>) {
+        let selected = self
+            .state
+            .borrow()
+            .season_selection(&catalog::catalog())
+            .map(|i| i.id.clone());
+        if self
+            .season_panel
+            .borrow()
+            .upgrade()
+            .is_some_and(|panel| panel.is_mapped())
+            && let Some(selected) = selected
+        {
+            self.deselect_episode(&selected);
+            return;
+        }
+        self.back_history();
+    }
+    fn back_history(self: &Rc<Self>) {
         let Some(entry) = self.history.borrow_mut().pop_back() else {
             return;
         };
@@ -491,7 +554,7 @@ impl App {
         self.browse_paging.replace(entry.browse);
         self.search_paging.replace(entry.search);
         catalog::install(entry.catalog);
-        if self.home_dirty.get() && self.state.borrow().screen == Screen::Home {
+        if entry.dirty || self.home_dirty.get() && self.state.borrow().screen == Screen::Home {
             self.reload();
         } else {
             self.render();
@@ -535,7 +598,180 @@ impl App {
             self.request_search();
         }
     }
+    fn deselect_episode(self: &Rc<Self>, selected: &str) {
+        self.state.borrow_mut().detail = None;
+        self.select_episode(Some(selected));
+    }
+    fn select_episode(self: &Rc<Self>, return_to: Option<&str>) {
+        // The season, its page cursor and profile are unchanged.
+        self.watch_task.borrow_mut().cancel_plan();
+        if let Some(task) = self.episode_task.take() {
+            task.abort();
+        }
+        if !self.watch_task.borrow().busy() {
+            self.playback_notice.set_text("");
+        }
+        self.playback_error.take();
+        let Some(panel) = self.season_panel.borrow().upgrade() else {
+            return;
+        };
+        let Some(credits) = self.season_credits.borrow().upgrade() else {
+            return;
+        };
+        let Some(list) = self.episodes.borrow().upgrade() else {
+            return;
+        };
+        let items = catalog::catalog();
+        let state = self.state.borrow();
+        let selected = state.season_selection(&items);
+        self.fill_season_panel(&panel, &credits, &items);
+        let selected_name = selected.map(|item| format!("title-{}", item.id));
+        let mut row = list.first_child();
+        while let Some(widget) = row {
+            if let Some(card) = widget.first_child().and_downcast::<gtk::Button>() {
+                Self::highlight_episode(
+                    &card,
+                    selected_name.as_deref() == Some(card.widget_name().as_str()),
+                );
+            }
+            row = widget.next_sibling();
+        }
+        drop(state);
+        self.update_page_controls(false);
+        if let Some(id) = return_to {
+            navigation::focus_episode(&list, id);
+        } else {
+            self.focus_content();
+        }
+        self.update_viewport();
+    }
+    fn episode_credits(self: &Rc<Self>, detail: &gtk::Box, id: String) {
+        if let Some(task) = self.episode_task.take() {
+            task.abort();
+        }
+        let generation = self.generation.get();
+        let scope = self.scope();
+        let client = self.client.clone();
+        let task = crate::backend::runtime()
+            .spawn(async move { crate::backend::credits(client?, id, scope).await });
+        let task_id = task.id();
+        self.episode_task.replace(Some(task.abort_handle()));
+        let weak = Rc::downgrade(self);
+        let detail = detail.downgrade();
+        gtk::glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(app) = weak
+                .upgrade()
+                .filter(|app| app.generation.is_current(generation))
+            else {
+                return;
+            };
+            let Some(detail) = detail.upgrade() else {
+                return;
+            };
+            if app
+                .episode_task
+                .borrow()
+                .as_ref()
+                .is_none_or(|task| task.id() != task_id)
+            {
+                return;
+            }
+            app.episode_task.take();
+            let Ok(Ok(credits)) = result else {
+                detail.append(&app.button("Retry loading credits", |app| app.render_page()));
+                return;
+            };
+            app.append_credits(&detail, &credits);
+            app.update_viewport();
+        });
+    }
+    fn refresh_personal(self: &Rc<Self>, id: String) {
+        if self.watch_task.borrow().dispatched() {
+            return;
+        }
+        let generation = self.generation.get();
+        let scope = self.scope();
+        // Later playback notices can invalidate pending catalog reads.
+        let request = (crate::backend::catalog_client(), id.clone(), scope.clone());
+        let task = crate::backend::runtime().spawn(async move {
+            let (client, id, scope) = request;
+            client?.get_item(id, scope).await
+        });
+        let task_id = task.id();
+        self.personal_reads
+            .borrow_mut()
+            .track(id.clone(), task.abort_handle());
+        let weak = Rc::downgrade(self);
+        gtk::glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(app) = weak.upgrade() else { return };
+            if !app.generation.is_current(generation)
+                || app.scope() != scope
+                || !app.personal_reads.borrow_mut().finish(&id, task_id)
+            {
+                return;
+            }
+            let Ok(Ok(fresh)) = result else {
+                app.playback_notice.set_text(
+                    "Progress saved. Couldn’t refresh watched status. Reopen the title to retry.",
+                );
+                return;
+            };
+            if fresh.id != id {
+                return;
+            }
+            for entry in app
+                .history
+                .borrow_mut()
+                .iter_mut()
+                .filter(|e| e.scope == scope)
+            {
+                entry.catalog.update_personal(&fresh);
+            }
+            let Some(item) = catalog::update_personal(&fresh) else {
+                return;
+            };
+            if item.kind == Kind::Episode {
+                app.refresh_episode_card(&item.id);
+                app.update_viewport();
+            }
+            if app.state.borrow().detail.as_ref() != Some(&id) {
+                return;
+            }
+            let Some(detail) = app.playable_detail.borrow().upgrade() else {
+                return;
+            };
+            let Some(old) = detail.first_child() else {
+                return;
+            };
+            let scroll = app.page.vadjustment().value();
+            let focused = detail
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is_ancestor(&old));
+            let header = app.detail_header(&item);
+            detail.prepend(&header);
+            if let Some(primary) = app.play_button.borrow().upgrade() {
+                if focused {
+                    navigation::focus_without_scroll(primary.upcast_ref());
+                }
+                if let Some(player) = app.player.borrow().as_ref() {
+                    player.replace_return_focus(&old, primary.upcast_ref());
+                }
+            }
+            detail.remove(&old);
+            app.page.vadjustment().set_value(scroll);
+            app.update_viewport();
+        });
+    }
     fn play_item(self: &Rc<Self>, id: String, title: String, beginning: bool) {
+        if self.watch_task.borrow().busy() {
+            self.playback_notice
+                .set_text("Wait for the Jellyfin update to finish before playing.");
+            self.playback_notice.set_visible(true);
+            return;
+        }
         self.stop_playback("replacement");
         self.player.borrow_mut().take();
         let Ok(client) = crate::backend::client() else {
@@ -548,8 +784,48 @@ impl App {
             return;
         };
         let weak = Rc::downgrade(self);
+        let generation = self.generation.get();
+        let item = catalog::catalog().into_iter().find(|item| item.id == id);
+        let saved = weak.clone();
+        let played = id.clone();
+        let played_scope = self.scope();
+        let mut start = crate::playback::Start {
+            beginning,
+            progress: item.as_ref().and_then(|i| self.resume_progress(i)),
+            runtime_ms: item.as_ref().and_then(|i| i.runtime_ms),
+            next: None,
+            on_saved: Some(Box::new(move || {
+                if let Some(app) = saved.upgrade().filter(|app| {
+                    app.generation.is_current(generation) && app.scope() == played_scope
+                }) {
+                    app.refresh_personal(played.clone());
+                }
+            })),
+        };
+        if item.is_some_and(|i| i.kind == Kind::Episode) {
+            let weak = weak.clone();
+            start.next = Some(Box::new(move |next| {
+                let Some(app) = weak
+                    .upgrade()
+                    .filter(|app| app.generation.is_current(generation))
+                else {
+                    return;
+                };
+                let same_season = next.parent_id.is_some()
+                    && app.state.borrow().path.last() == next.parent_id.as_ref();
+                let id = next.id.clone();
+                let title = next.title.clone();
+                catalog::merge_items(vec![next]);
+                app.state.borrow_mut().detail = Some(id.clone());
+                if same_season && app.browse_paging.borrow().ids.contains(&id) {
+                    app.select_episode(None);
+                } else {
+                    app.reload();
+                }
+                app.play_item(id, title, false);
+            }));
+        }
         self.playback_notice.set_text("");
-        self.playback_notice.set_visible(false);
         match crate::playback::Player::open(
             &parent,
             &pages,
@@ -557,16 +833,24 @@ impl App {
             id,
             &title,
             self.scope(),
-            beginning,
+            start,
             move |message| {
-                if let Some(app) = weak.upgrade() {
+                if let Some(app) = weak
+                    .upgrade()
+                    .filter(|app| app.generation.is_current(generation))
+                {
                     app.home_dirty.set(true);
                     if let Ok(catalog) = &app.client {
                         catalog.invalidate_reads();
                     }
                     app.playback_notice.set_text(message);
                     app.playback_notice.set_visible(!message.is_empty());
-                    // Keep the visible details stable; the next catalog read observes live personal state.
+                    if app.pages.upgrade().is_some_and(|pages| {
+                        pages.visible_child_name().as_deref() == Some("catalog")
+                    }) && app.page.root().is_some_and(|root| root.focus().is_none())
+                    {
+                        app.focus_content();
+                    }
                 }
             },
         ) {
@@ -581,6 +865,11 @@ impl App {
         }
     }
     fn cancel_load(&self) {
+        self.personal_reads.borrow_mut().cancel();
+        if let Some(task) = self.episode_task.take() {
+            task.abort();
+        }
+        self.watch_task.borrow_mut().cancel();
         if let Some(task) = self.load_task.borrow_mut().take() {
             task.abort();
         }
@@ -633,6 +922,9 @@ impl App {
             app.loading.set(false);
             match result {
                 Ok(Ok(snapshot)) => {
+                    app.state
+                        .borrow_mut()
+                        .resolve_episode(&snapshot.catalog.items);
                     let state = app.state.borrow();
                     let ids = if let Some(parent) = state.path.last() {
                         snapshot.catalog.children.get(parent)
@@ -886,6 +1178,15 @@ impl App {
         });
     }
     pub fn append_cards(self: &Rc<Self>, search: bool, ids: &[String]) {
+        if !search && let Some(list) = self.episodes.borrow().upgrade() {
+            let items = catalog::catalog();
+            for id in ids {
+                if let Some(index) = items.iter().position(|i| &i.id == id) {
+                    list.append(&self.episode_row(&items, index, false));
+                }
+            }
+            return;
+        }
         let weak = if search {
             &self.search_grid
         } else {
@@ -1426,9 +1727,9 @@ impl App {
         if let Some(parent) = self.playback_notice.parent().and_downcast::<gtk::Box>() {
             parent.remove(&self.playback_notice);
         }
-        if self.state.borrow().detail.is_some() {
-            self.playback_notice
-                .set_visible(!self.playback_notice.text().is_empty());
+        if self.state.borrow().detail.is_some() || !self.state.borrow().path.is_empty() {
+            self.playback_notice.set_visible(true);
+            self.playback_notice.set_height_request(26);
             content.append(&self.playback_notice);
             if let Some(message) = self.playback_error.borrow().as_deref() {
                 content.append(&label(message, "warning"));
@@ -1473,7 +1774,14 @@ impl App {
         let state = self.state.borrow();
         if let Some(id) = &state.detail {
             if let Some(index) = items.iter().position(|i| &i.id == id) {
-                content.append(&self.detail(index));
+                if items[index].kind == Kind::Episode
+                    && let Some(parent) = state.path.last()
+                    && items[index].parent.as_ref() == Some(parent)
+                {
+                    self.episode_list(&content, &items, parent, Some(&items[index]));
+                } else {
+                    content.append(&self.detail(index));
+                }
             } else {
                 content.append(&label("This title is no longer available.", "muted"));
             }
@@ -1569,13 +1877,14 @@ impl App {
                         .last()
                         .and_then(|id| items.iter().position(|i| &i.id == id))
                     {
+                        if items[index].kind == Kind::Season {
+                            self.episode_list(&content, &items, &items[index].id, None);
+                            self.page.set_child(Some(&content));
+                            self.page.vadjustment().set_value(0.);
+                            return;
+                        }
                         content.append(&self.detail(index));
-                        let section = if items[index].kind == Kind::Season {
-                            "Episodes"
-                        } else {
-                            "Seasons"
-                        };
-                        content.append(&label(section, "row-heading"));
+                        content.append(&label("Seasons", "row-heading"));
                     } else {
                         content.append(&label(&state.library.label(), "heading"));
                     }
@@ -1624,8 +1933,12 @@ impl App {
         let from_search = self.history.borrow().back().is_some_and(|entry| {
             entry.state.screen == Screen::Search && entry.state.detail.is_none()
         });
+        let season_view = state.screen == Screen::Browse
+            && items
+                .iter()
+                .any(|i| i.kind == Kind::Season && state.path.last() == Some(&i.id));
         if !self.history.borrow().is_empty() {
-            let title = if from_search {
+            let title = if from_search && !season_view {
                 "Back to search"
             } else {
                 "Back"
@@ -1647,7 +1960,9 @@ impl App {
             });
             line.append(&root);
             let mut path = state.path.clone();
-            if let Some(id) = &state.detail {
+            if season_view {
+                path.pop();
+            } else if let Some(id) = &state.detail {
                 // A title opened from Home or Search may have no prior browse path.
                 let mut ancestors = vec![];
                 let mut current = items.iter().find(|item| &item.id == id);
@@ -1698,7 +2013,7 @@ impl App {
                 }));
             }
         }
-        if !from_search
+        if (!from_search || season_view)
             && ((state.screen == Screen::Search && state.detail.is_some()) || state.search_origin)
         {
             line.append(&label("›", "muted"));
@@ -1708,7 +2023,7 @@ impl App {
                 });
                 if let Some(depth) = depth {
                     app.history.borrow_mut().truncate(depth + 1);
-                    app.back();
+                    app.back_history();
                     return;
                 }
                 app.remember();
@@ -1736,12 +2051,157 @@ impl App {
         }
         line
     }
+    fn episode_list(
+        self: &Rc<Self>,
+        content: &gtk::Box,
+        items: &[catalog::Item],
+        parent: &str,
+        selected: Option<&catalog::Item>,
+    ) {
+        let panel = column(12);
+        let credits = column(28);
+        self.season_panel.replace(panel.downgrade());
+        self.season_credits.replace(credits.downgrade());
+        self.fill_season_panel(&panel, &credits, items);
+        content.append(&panel);
+        content.append(&label("Episodes", "row-heading"));
+        let list = column(20);
+        self.episodes.replace(list.downgrade());
+        let mut ids = catalog::children(parent);
+        let selected = selected.map(|item| &item.id);
+        if let Some(id) = selected
+            && !ids.contains(id)
+        {
+            ids.insert(0, id.clone());
+        }
+        if ids.is_empty() {
+            list.append(&empty("view-grid-symbolic", "No episodes here."));
+        }
+        for id in ids {
+            if let Some(index) = items.iter().position(|i| i.id == id) {
+                list.append(&self.episode_row(items, index, selected == Some(&id)));
+            }
+        }
+        content.append(&list);
+        content.append(&self.page_controls(false));
+        content.append(&credits);
+    }
+    fn fill_season_panel(
+        self: &Rc<Self>,
+        panel: &gtk::Box,
+        credits: &gtk::Box,
+        items: &[catalog::Item],
+    ) {
+        clear(panel);
+        clear(credits);
+        let Some(item) = self.state.borrow().season_panel(items) else {
+            return;
+        };
+        let detail = column(12);
+        detail.append(&self.detail_header(item));
+        panel.append(&detail);
+        if item.kind == Kind::Episode {
+            self.playable_detail.replace(detail.downgrade());
+            let id = item.id.clone();
+            let season = self.button("Season details", move |app| app.deselect_episode(&id));
+            season.set_halign(gtk::Align::Start);
+            panel.append(&season);
+        }
+        if item.credits.is_empty() {
+            self.episode_credits(credits, item.id.clone());
+        } else {
+            self.append_credits(credits, &item.credits);
+        }
+    }
+    fn highlight_episode(card: &gtk::Button, selected: bool) {
+        card.set_hexpand(false);
+        if selected {
+            card.add_css_class("selected-episode");
+        } else {
+            card.remove_css_class("selected-episode");
+        }
+        card.update_state(&[gtk::accessible::State::Pressed(if selected {
+            gtk::AccessibleTristate::True
+        } else {
+            gtk::AccessibleTristate::False
+        })]);
+    }
+    fn refresh_episode_card(self: &Rc<Self>, id: &str) {
+        let Some(list) = self.episodes.borrow().upgrade() else {
+            return;
+        };
+        let items = catalog::catalog();
+        let Some(index) = items.iter().position(|item| item.id == id) else {
+            return;
+        };
+        let name = format!("title-{id}");
+        let mut child = list.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = widget.downcast_ref::<gtk::Box>()
+                && let Some(card) = row.first_child().and_downcast::<gtk::Button>()
+                && card.widget_name() == name.as_str()
+            {
+                let updated = self.card(&items, index, None);
+                Self::highlight_episode(
+                    &updated,
+                    self.state.borrow().detail.as_deref() == Some(id),
+                );
+                row.prepend(&updated);
+                if card.has_focus() {
+                    navigation::focus_without_scroll(updated.upcast_ref());
+                }
+                row.remove(&card);
+                return;
+            }
+            child = widget.next_sibling();
+        }
+    }
+    fn episode_row(
+        self: &Rc<Self>,
+        items: &[catalog::Item],
+        index: usize,
+        selected: bool,
+    ) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        let card = self.card(items, index, None);
+        Self::highlight_episode(&card, selected);
+        row.append(&card);
+        let overview = label(&items[index].overview, "overview");
+        overview.set_hexpand(true);
+        overview.set_halign(gtk::Align::Fill);
+        overview.set_lines(4);
+        overview.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        overview.set_max_width_chars(60);
+        overview.set_valign(gtk::Align::Center);
+        self.page
+            .hadjustment()
+            .bind_property("page-size", &overview, "visible")
+            .transform_to(|_, width: f64| Some(width > 620.))
+            .sync_create()
+            .build();
+        row.append(&overview);
+        row
+    }
     fn card_button(self: &Rc<Self>, item: &catalog::Item) -> gtk::Button {
         let id = item.id.clone();
+        let inline = item.kind == Kind::Episode
+            && item.parent.is_some()
+            && self.state.borrow().path.last() == item.parent.as_ref();
         let button = self.button(&item.title, move |app| {
-            app.remember();
-            app.state.borrow_mut().open(&id, &catalog::catalog());
-            app.reload();
+            if inline {
+                let changed = app
+                    .state
+                    .borrow_mut()
+                    .toggle_episode(&id, &catalog::catalog());
+                if changed {
+                    let deselected = app.state.borrow().detail.is_none();
+                    app.select_episode(deselected.then_some(id.as_str()));
+                }
+            } else {
+                app.remember();
+                app.state.borrow_mut().open(&id, &catalog::catalog());
+                app.reload();
+            }
         });
         button.add_css_class("poster-card");
         button.set_tooltip_text(Some(&item.title));
@@ -1870,20 +2330,21 @@ impl App {
         grid
     }
     fn resume_progress(&self, item: &catalog::Item) -> Option<u8> {
+        if item.progress.is_some() {
+            return item.progress;
+        }
         if self.home_dirty.get() {
             return None;
         }
         let scope = self.scope();
-        item.progress.or_else(|| {
-            let history = self.history.borrow();
-            let rows = history
-                .iter()
-                .rev()
-                .filter(|entry| entry.scope == scope)
-                .find_map(|entry| entry.catalog.homes.get(&scope.library_id))?;
-            let row = rows.iter().find(|row| row.id == "continue-watching")?;
-            row.items.iter().find(|(id, _)| id == &item.id)?.1
-        })
+        let history = self.history.borrow();
+        let rows = history
+            .iter()
+            .rev()
+            .filter(|entry| entry.scope == scope)
+            .find_map(|entry| entry.catalog.homes.get(&scope.library_id))?;
+        let row = rows.iter().find(|row| row.id == "continue-watching")?;
+        row.items.iter().find(|(id, _)| id == &item.id)?.1
     }
     fn play_actions(self: &Rc<Self>, item: &catalog::Item, progress: Option<u8>) -> gtk::FlowBox {
         let playback = flow();
@@ -1906,6 +2367,7 @@ impl App {
         labelled_by(&primary, &play_label);
         primary.add_css_class("primary");
         primary.add_css_class("preferred");
+        self.play_button.replace(primary.downgrade());
         accessible_label(&primary, play);
         playback.insert(&primary, -1);
         if play == "Resume" {
@@ -1923,9 +2385,17 @@ impl App {
     fn detail(self: &Rc<Self>, index: usize) -> gtk::Box {
         let items = catalog::catalog();
         let item = &items[index];
+        let detail = column(28);
+        if matches!(item.kind, Kind::Movie | Kind::Episode) {
+            self.playable_detail.replace(detail.downgrade());
+        }
+        detail.append(&self.detail_header(item));
+        self.append_credits(&detail, &item.credits);
+        detail
+    }
+    fn detail_header(self: &Rc<Self>, item: &catalog::Item) -> gtk::Box {
         let playable = matches!(item.kind, Kind::Movie | Kind::Episode);
         let progress = self.resume_progress(item);
-        let detail = column(28);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 28);
         let desktop_poster = poster::view(
             item,
@@ -1975,6 +2445,9 @@ impl App {
         if playable {
             text.append(&self.play_actions(item, progress));
         }
+        if playable || matches!(item.kind, Kind::Series | Kind::Season) {
+            text.append(&self.watch_actions(item));
+        }
         if !item.overview.is_empty() {
             let overview = label(&item.overview, "overview");
             overview.set_max_width_chars(78);
@@ -1991,7 +2464,6 @@ impl App {
             text.append(&label(&format!("{score} · {rating_info}"), "muted"));
         }
         header.append(&text);
-        detail.append(&header);
         self.page
             .hadjustment()
             .bind_property("page-size", &header, "orientation")
@@ -2015,15 +2487,20 @@ impl App {
             })
             .sync_create()
             .build();
+        header
+    }
+    fn append_credits(
+        self: &Rc<Self>,
+        detail: &gtk::Box,
+        credits: &[screenroom_client_core::Credit],
+    ) {
         for heading in ["Crew", "Cast"] {
-            let credits = item
-                .credits
+            let credits = credits
                 .iter()
                 .filter(|p| p.department.eq_ignore_ascii_case(heading));
             if let Some(section) = self.people_row(heading, credits) {
                 detail.append(&section);
             }
         }
-        detail
     }
 }

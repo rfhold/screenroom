@@ -1,3 +1,4 @@
+mod episodes;
 mod models;
 mod operator;
 mod operator_models;
@@ -25,7 +26,7 @@ mod wire {
         ClearJellyfinLinkRequest, ClearJellyfinLinkResponse, GetCurrentUserRequest,
         GetCurrentUserResponse, GetJellyfinLinkRequest, GetJellyfinLinkResponse,
         ListJellyfinProfilesRequest, ListJellyfinSourcesRequest, SetJellyfinLinkRequest,
-        SetJellyfinLinkResponse, user_service_client,
+        SetJellyfinLinkResponse, SetWatchedRequest, WatchPlanRequest, user_service_client,
     };
 }
 use serde::{Serialize, de::DeserializeOwned};
@@ -474,6 +475,49 @@ impl Client {
             reason: "missing item".into(),
         })?)
     }
+    pub async fn next_episode(
+        self: Arc<Self>,
+        id: String,
+        scope: SourceLibraryScope,
+    ) -> Result<Option<Item>, ClientError> {
+        episodes::next(self, id, scope).await
+    }
+    pub async fn watch_plan(
+        self: Arc<Self>,
+        id: String,
+        scope: SourceLibraryScope,
+    ) -> Result<WatchPlan, ClientError> {
+        self.require_user()?;
+        self.read(
+            "watch_plan",
+            wire::WatchPlanRequest {
+                id,
+                scope: Some(bridge(scope)?),
+            },
+        )
+        .await
+    }
+    pub async fn set_watched(
+        self: Arc<Self>,
+        id: String,
+        scope: SourceLibraryScope,
+        watched: bool,
+        token: String,
+    ) -> Result<WatchResult, ClientError> {
+        if token.is_empty() {
+            return Err(invalid("requires a watch plan token"));
+        }
+        self.mutate(
+            "set_watched",
+            wire::SetWatchedRequest {
+                id,
+                scope: Some(bridge(scope)?),
+                watched,
+                token,
+            },
+        )
+        .await
+    }
     pub async fn get_catalog_info(self: Arc<Self>) -> Result<CatalogInfo, ClientError> {
         let response: wire::GetCatalogInfoResponse = self
             .read("catalog_info", wire::GetCatalogInfoRequest {})
@@ -751,7 +795,7 @@ impl Client {
         // Item responses carry personal observations without a validity deadline or revision.
         let retain = !matches!(
             op,
-            "home" | "items" | "item" | "children" | "search" | "person_titles"
+            "home" | "items" | "item" | "children" | "search" | "person_titles" | "watch_plan"
         );
         if retain
             && let Some(v) = self
@@ -846,8 +890,56 @@ impl Client {
         result
     }
     async fn call(&self, op: &str, value: Value) -> Result<Value, ClientError> {
-        let budget = playback::budget(op).unwrap_or(self.config.timeout_ms);
-        let operation = timeout(budget, self.network(op, value));
+        let budget = playback::request_budget(op, &value).unwrap_or(self.config.timeout_ms);
+        let operation = timeout(budget, async {
+            // Backoff belongs to the shared, cancellable read, inside its original deadline.
+            if !matches!(
+                op,
+                "home"
+                    | "libraries"
+                    | "items"
+                    | "item"
+                    | "children"
+                    | "credits"
+                    | "people"
+                    | "person_titles"
+                    | "search"
+                    | "capabilities"
+                    | "artwork"
+                    | "current_user"
+                    | "catalog_info"
+                    | "jellyfin_sources"
+                    | "jellyfin_profiles"
+                    | "jellyfin_link"
+                    | "playback_get"
+                    | "art"
+                    | "watch_plan"
+            ) {
+                return self.network(op, value).await;
+            }
+            let first = self.network(op, value.clone()).await;
+            let transient = match &first {
+                Err(ClientError::Unavailable { reason }) if op == "art" => {
+                    match reason.strip_prefix("artwork HTTP ") {
+                        Some(status) => matches!(
+                            status.split_whitespace().next(),
+                            Some("408" | "500" | "502" | "503" | "504")
+                        ),
+                        None => true,
+                    }
+                }
+                Err(ClientError::Unavailable { .. } | ClientError::DeadlineExceeded) => true,
+                _ => false,
+            };
+            if !transient || budget <= 200 {
+                return first;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            #[cfg(target_arch = "wasm32")]
+            gloo_timers::future::TimeoutFuture::new(180).await;
+            self.network(op, value).await
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let operation = telemetry::observe(op, operation, |error| match error {
             ClientError::DeadlineExceeded => "deadline_exceeded",
@@ -942,6 +1034,18 @@ impl Client {
             }};
         }
         match op {
+            "watch_plan" => rpc!(
+                user_service_client,
+                UserServiceClient,
+                watch_plan,
+                wire::WatchPlanRequest
+            ),
+            "set_watched" => rpc!(
+                user_service_client,
+                UserServiceClient,
+                set_watched,
+                wire::SetWatchedRequest
+            ),
             "jellyfin_sources" => rpc!(
                 user_service_client,
                 UserServiceClient,

@@ -412,7 +412,7 @@ fn control(name: &str, pixels: usize) -> Option<Canvas> {
                 dot(9 + sign * i, 2 - i);
                 dot(9 + sign * i, 2 + i);
             }
-            for (start, glyph) in [(4, GLYPHS[3]), (10, GLYPHS[0])] {
+            for (start, glyph) in [(4, GLYPHS[1]), (10, GLYPHS[0])] {
                 for (y, row) in glyph.iter().enumerate() {
                     for x in 0..5 {
                         if row & (16 >> x) != 0 {

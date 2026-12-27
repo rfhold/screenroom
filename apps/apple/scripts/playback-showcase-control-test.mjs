@@ -91,8 +91,13 @@ const autoplayJourney = journey
         'let progress = app.progressIndicators["Contacting playback gateway"]')
     .replace('Focused actual volume/mute reproduction', 'Focused actual volume/seek/mute reproduction');
 assert.equal(createHash('sha256').update(autoplayJourney).digest('hex'),
-    '48648b0644b91a7cdcef7016f64ec40535adbd9a0085f13bef77d04644a3ad2b',
+    'a377867cec64106fa62892c5be3e3f7eadd02a249e49c221a95e08c02f8c790e',
     'The normalized journey must match the single-press autoplay flow byte-for-byte');
+for (const label of ['Forward 10 seconds', 'Back 10 seconds']) {
+    assert.ok(nativeSource.includes(label) && source.includes(label));
+}
+assert.ok(source.includes('let position = app.buttons["playback.position"]'));
+assert.ok(nativeSource.includes('TelevisionScrubPan { delta in'));
 assert.ok(source.includes('attachClockFields("failure", in: app)'));
 assert.ok(source.includes('receipt["clock_fields"] = clockFieldsReceipt(in: app)'));
 for (const guard of [

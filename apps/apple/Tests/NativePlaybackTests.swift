@@ -102,7 +102,84 @@ private final class MediaProbe {
 @main
 struct NativePlaybackTests {
     @MainActor
+    static func episodeChecks() async {
+        var timer = EpisodeCountdown()
+        for _ in 1...9 { precondition(!timer.tick(active: true)) }
+        precondition(timer.remaining == 1 && timer.tick(active: true))
+        precondition(!timer.claim(active: true))
+        var background = EpisodeCountdown()
+        precondition(!background.tick(active: false))
+        precondition(!background.claim(active: true))
+        var dismissed = EpisodeCountdown()
+        dismissed.cancel()
+        precondition(!dismissed.tick(active: true))
+        precondition(DotMeter.center(fraction: 0, width: 120, pitch: 6) > 10)
+        precondition(DotMeter.center(fraction: 1, width: 120, pitch: 6) < 110)
+
+        let hint = NativePlayback(client: PlaybackClient(PlaybackProbe()), itemID: "episode",
+            scope: SourceLibraryScope(sourceId: "source", libraryId: "library"), progress: 50, runtime: 600,
+            prepareTransport: { _ in }, readPosition: { 30 }, seekTransport: { _ in })
+        precondition(hint.displayPosition == 300_000 && hint.displayFraction == 0.5)
+        await hint.prepareOnPresentation()
+        precondition(hint.displayPosition == 40_000 && hint.displayDuration == 120_000)
+        await hint.close()
+
+        for playing in [true, false] {
+            let probe = PlaybackProbe()
+            let owner = MediaProbe().owner(probe)
+            await owner.prepareOnPresentation()
+            if !playing { await owner.toggle() }
+            owner.preview(5_000)
+            await owner.seek(to: 5_000)
+            let updates = await probe.updates
+            precondition(updates.last?.positionMs == "5000" && owner.paused != playing)
+            await owner.close()
+        }
+        for natural in [true, false] {
+            let probe = PlaybackProbe()
+            let media = MediaProbe()
+            let owner = media.owner(probe)
+            precondition(owner.displayPosition == nil && owner.displayFraction == nil)
+            await owner.prepareOnPresentation()
+            if natural {
+                await owner.finish()
+            } else {
+                await owner.toggle()
+                await owner.seek(by: 10)
+                precondition(owner.position == 50_000)
+                await owner.seek(by: -10)
+                precondition(owner.position == 40_000)
+                let before = await probe.reports.count
+                await probe.fail("delayReport")
+                let heartbeat = Task { await owner.heartbeat() }
+                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                while await probe.reportGate == nil {
+                    precondition(ContinuousClock.now < deadline)
+                    await Task.yield()
+                }
+                owner.preview(62_000)
+                owner.preview(85_000)
+                precondition(owner.previewing && owner.busy && !owner.showsBusy)
+                await probe.releaseReport()
+                await heartbeat.value
+                await owner.cancelPreview()
+                let after = await probe.reports
+                precondition(after.count == before + 1 && after.last?.kind == .heartbeat)
+                precondition(after.last?.positionMs == "40000" && owner.paused && owner.position == 40_000)
+                owner.preview(120_000)
+                await owner.seek(to: 120_000)
+            }
+            await owner.finish()
+            await owner.close()
+            let stops = await probe.stops
+            precondition(owner.finished && stops.count == 1 && stops[0].stopReason == "ended")
+            precondition(stops[0].positionMs == "120000")
+        }
+    }
+
+    @MainActor
     static func main() async throws {
+        await episodeChecks()
         precondition(DotLevel.lit(0, fraction: 0.5) == 0)
         precondition(DotLevel.lit(20, fraction: 0) == 0)
         precondition(DotLevel.lit(20, fraction: 0.001) == 1)
@@ -915,7 +992,7 @@ struct NativePlaybackTests {
                 precondition(layout.controls.contains(where: { $0.rawValue == restored }))
                 precondition(layout.restoredFocus("back") == "back")
                 precondition(layout.restoredFocus("position", canSeek: false) != "position")
-                precondition(layout.restoredFocus("position") == (television ? (layout.controls.contains(.play) ? "play" : "session") : "position"))
+                precondition(layout.restoredFocus("position") == "position")
                 if television { precondition(!layout.controls.contains(.fullscreen)) }
                 precondition(layout.popup(for: .tracks, anchor: "session") == layout.popup(for: .session),
                              "Secondary menus retain the actual trigger anchor")

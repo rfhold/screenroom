@@ -32,6 +32,7 @@ pub struct Item {
     pub year: u16,
     pub meta: String,
     pub runtime: Option<String>,
+    pub runtime_ms: Option<u64>,
     pub overview: String,
     pub colors: (String, String),
     pub parent: Option<String>,
@@ -48,8 +49,8 @@ impl Item {
     }
     pub fn playback_accessibility(&self, progress: Option<u8>) -> String {
         let mut labels = Vec::new();
-        if self.is_watched() {
-            labels.push("Watched".to_owned());
+        if let Some(watched) = self.watched {
+            labels.push(if watched { "Watched" } else { "Unwatched" }.to_owned());
         }
         if let Some(progress) = progress {
             labels.push(format!("Playback progress {progress}%"));
@@ -132,6 +133,26 @@ pub fn catalog() -> Vec<Item> {
 }
 pub fn snapshot() -> Catalog {
     DATA.with(|d| d.borrow().clone())
+}
+
+impl Catalog {
+    pub fn update_personal(&mut self, fresh: &core::Item) -> Option<Item> {
+        let item = self.items.iter_mut().find(|i| i.id == fresh.id)?;
+        item.watched = fresh.watched;
+        item.progress = fresh.progress_percent.map(|p| p.min(100) as u8);
+        for row in self.homes.values_mut().flatten() {
+            for (id, progress) in &mut row.items {
+                if id == &fresh.id {
+                    *progress = item.progress;
+                }
+            }
+        }
+        Some(item.clone())
+    }
+}
+
+pub fn update_personal(fresh: &core::Item) -> Option<Item> {
+    DATA.with(|data| data.borrow_mut().update_personal(fresh))
 }
 pub fn home_rows(library: &str) -> Vec<Shelf> {
     DATA.with(|d| d.borrow().homes.get(library).cloned().unwrap_or_default())
@@ -256,6 +277,11 @@ pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
         },
         year: item.year as u16,
         meta: item.subtitle,
+        runtime_ms: item
+            .runtime
+            .as_ref()
+            .and_then(|r| r.seconds)
+            .map(|s| u64::from(s) * 1000),
         runtime: item.runtime.and_then(|runtime| {
             if !runtime.display.trim().is_empty() {
                 return Some(runtime.display);
@@ -285,6 +311,32 @@ pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmed_refresh_replaces_only_personal_fields_even_when_unknown() {
+        let mut episode = core::Item {
+            id: "episode".into(),
+            title: "Original title".into(),
+            watched: Some(false),
+            progress_percent: Some(50),
+            ..Default::default()
+        };
+        let mut data = Catalog {
+            items: vec![map_item(episode.clone(), vec![core::Credit::default()])],
+            ..Default::default()
+        };
+        episode.title.clear();
+        episode.watched = Some(true);
+        episode.progress_percent = None;
+        let refreshed = data.update_personal(&episode).unwrap();
+        assert_eq!(refreshed.title, "Original title");
+        assert_eq!(refreshed.credits.len(), 1);
+        assert_eq!(refreshed.watched, Some(true));
+        assert_eq!(refreshed.progress, None);
+        episode.watched = None;
+        assert_eq!(data.update_personal(&episode).unwrap().watched, None);
+        episode.id = "different episode".into();
+        assert!(data.update_personal(&episode).is_none());
+    }
     use super::*;
     #[test]
     fn watched_state_is_explicit_and_independent_of_progress() {
@@ -300,6 +352,10 @@ mod tests {
             );
             assert_eq!(mapped.watched, watched);
             assert_eq!(mapped.is_watched(), watched == Some(true));
+            assert_eq!(
+                mapped.playback_accessibility(None).contains("Unwatched"),
+                watched == Some(false)
+            );
             let label = mapped.card_accessibility(mapped.progress);
             assert_eq!(
                 label.matches("Watched").count(),

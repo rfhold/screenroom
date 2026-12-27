@@ -2,6 +2,14 @@ use super::*;
 use screenroom_proto::playback_gateway::v1 as pb;
 
 static REQUEST: AtomicU64 = AtomicU64::new(0);
+pub(super) fn request_budget(op: &str, value: &Value) -> Option<u32> {
+    if op == "playback_report"
+        && value["kind"].as_i64() == Some(pb::PlaybackEventKind::Heartbeat as i64)
+    {
+        return Some(17_000);
+    }
+    budget(op)
+}
 pub(super) fn budget(op: &str) -> Option<u32> {
     match op {
         "playback_create" => Some(30_000),
@@ -292,7 +300,7 @@ impl Client {
         let key = format!("playback:{}", REQUEST.fetch_add(1, Ordering::Relaxed));
         let dispatched = std::sync::atomic::AtomicBool::new(false);
         let result = timeout(
-            budget(op).ok_or_else(|| invalid("unknown playback operation"))?,
+            request_budget(op, &value).ok_or_else(|| invalid("unknown playback operation"))?,
             async {
                 let _serial = self.mutation.lock().await;
                 if self.generation.load(Ordering::SeqCst) != generation
@@ -416,6 +424,59 @@ impl Client {
             "playback_create" => rpc!(create_playback_session, pb::CreatePlaybackSessionRequest),
             "playback_get" => rpc!(get_playback_session, pb::GetPlaybackSessionRequest),
             "playback_update" => rpc!(update_playback_session, pb::UpdatePlaybackSessionRequest),
+            "playback_report"
+                if value["kind"].as_i64() == Some(pb::PlaybackEventKind::Heartbeat as i64) =>
+            {
+                let event: pb::ReportPlaybackEventRequest = bridge(value)?;
+                let report = self.request(event.clone())?;
+                match timeout(10_000, async {
+                    client
+                        .report_playback_event(report)
+                        .await
+                        .map_err(safe_status)
+                })
+                .await
+                {
+                    Ok(response) => bridge(response.into_inner()),
+                    Err(ClientError::DeadlineExceeded | ClientError::Unavailable { .. }) => {
+                        // A heartbeat renews the lease only. Never infer personal writes from a read.
+                        let check = pb::GetPlaybackSessionRequest {
+                            session_id: event.session_id.clone(),
+                            control_capability: event.control_capability.clone(),
+                        };
+                        let session = client
+                            .get_playback_session(self.request(check)?)
+                            .await
+                            .map_err(|_| ClientError::PlaybackUncertain)?
+                            .into_inner()
+                            .session
+                            .filter(|s| {
+                                s.session_id == event.session_id
+                                    && s.control_capability == event.control_capability
+                                    && s.transport_revision == event.transport_revision
+                                    && s.last_accepted_sequence == event.sequence
+                                    && s.report_outcome
+                                        == pb::PlaybackReportOutcome::Confirmed as i32
+                                    && s.pending_operation.is_none()
+                                    && s.failure_code.is_none()
+                                    && !s.cleanup_pending
+                                    && s.state
+                                        == if event.paused {
+                                            pb::PlaybackState::Paused
+                                        } else {
+                                            pb::PlaybackState::Playing
+                                        } as i32
+                            })
+                            .ok_or(ClientError::PlaybackUncertain)?;
+                        bridge(pb::ReportPlaybackEventResponse {
+                            accepted_sequence: event.sequence,
+                            report_outcome: session.report_outcome,
+                            session: Some(session),
+                        })
+                    }
+                    Err(error) => Err(error),
+                }
+            }
             "playback_report" => rpc!(report_playback_event, pb::ReportPlaybackEventRequest),
             "playback_stop" => rpc!(stop_playback_session, pb::StopPlaybackSessionRequest),
             _ => Err(invalid("unknown playback operation")),

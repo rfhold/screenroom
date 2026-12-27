@@ -80,7 +80,7 @@ struct CatalogItem: Identifiable, Hashable {
     var progress: Double? { value.progressPercent.map(Double.init) }
     var watched: Bool { value.watched == true }
     var playbackAccessibility: String {
-        ([watched ? "Watched" : nil, value.progressPercent.map { "Playback progress \($0)%" }].compactMap { $0 }).joined(separator: ", ")
+        ([value.watched.map { $0 ? "Watched" : "Unwatched" }, value.progressPercent.map { "Playback progress \($0)%" }].compactMap { $0 }).joined(separator: ", ")
     }
     var cardAccessibility: String { [title, kind, meta, playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", ") }
     func labels(seasonContext: Bool = false) -> CardLabels {
@@ -99,6 +99,17 @@ struct CatalogItem: Identifiable, Hashable {
     }
     func isSeasonChild(of parent: CatalogItem?) -> Bool {
         parent?.kind == "Season" && kind == "Episode" && self.parent == parent?.id
+    }
+    func detailSelection(_ selected: String?, children: [CatalogItem], hint: CatalogItem?) -> CatalogItem {
+        guard kind == "Season", let selected else { return self }
+        let matchingHint = hint.flatMap { $0.id == selected && $0.isSeasonChild(of: self) ? $0 : nil }
+        guard let child = children.first(where: { $0.id == selected && $0.isSeasonChild(of: self) }) else {
+            return matchingHint ?? self
+        }
+        guard child.progress == nil, let progress = matchingHint?.value.progressPercent else { return child }
+        var value = child.value
+        value.progressPercent = progress
+        return CatalogItem(value: value)
     }
     var duration: String {
         if let display = value.runtime?.display, !display.isEmpty { return display }
@@ -464,8 +475,12 @@ private struct StoredSettings: Codable {
     }
 }
 
-private struct OperationTimeout: LocalizedError {
+struct OperationTimeout: LocalizedError {
     var errorDescription: String? { "The operation timed out. Please retry." }
+    static func matches(_ error: Error) -> Bool {
+        if let error = error as? ClientError, case .DeadlineExceeded = error { return true }
+        return error is OperationTimeout
+    }
 }
 
 private struct OperationBudget: Sendable {
@@ -530,6 +545,16 @@ private struct SettingsFile {
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
+}
+
+struct WatchChange {
+    let item: CatalogItem
+    let watched: Bool
+    let plan: WatchPlan
+    let scope: SourceLibraryScope
+    let profile: Int
+    let epoch: Int
+    var needsConfirmation: Bool { item.kind == "Series" || item.kind == "Season" || plan.count > 1 }
 }
 
 @MainActor @Observable
@@ -614,6 +639,88 @@ final class CatalogStore {
     private var entryEpoch = 0
     private var entryProfileRevision = 0
     private var visitGeneration = 0
+
+    func watchChange(for item: CatalogItem, watched: Bool) async throws -> WatchChange {
+        guard let client else { throw CocoaError(.fileReadUnknown) }
+        let requested = scope, profile = jellyfinProfile.revision, epoch = entryEpoch
+        let plan = try await OperationBudget(operationTimeout).run {
+            try await client.watchPlan(id: item.id, scope: requested)
+        }
+        guard requested == scope, profile == jellyfinProfile.revision, epoch == entryEpoch else { throw CancellationError() }
+        return WatchChange(item: item, watched: watched, plan: plan, scope: requested, profile: profile, epoch: epoch)
+    }
+
+    func apply(_ change: WatchChange) async throws -> WatchResult {
+        guard let client, change.scope == scope, change.profile == jellyfinProfile.revision,
+              change.epoch == entryEpoch, change.plan.count > 0 else { throw CancellationError() }
+        let result = try await client.setWatched(id: change.item.id, scope: change.scope,
+            watched: change.watched, token: change.plan.token)
+        guard change.scope == scope, change.profile == jellyfinProfile.revision,
+              change.epoch == entryEpoch else { throw CancellationError() }
+        return result
+    }
+
+    func nextEpisode(after item: CatalogItem) async throws -> (episode: CatalogItem, path: [CatalogItem]?)? {
+        guard let client else { throw CocoaError(.fileReadUnknown) }
+        let requested = scope, profile = jellyfinProfile.revision, epoch = entryEpoch
+        let next = try await OperationBudget(operationTimeout).run {
+            try await client.nextEpisode(id: item.id, scope: requested)
+        }
+        guard requested == scope, profile == jellyfinProfile.revision, epoch == entryEpoch else { throw CancellationError() }
+        guard let next else { return nil }
+        guard next.kind == "Episode", next.id != item.id, let season = next.parentId else { throw CocoaError(.fileReadCorruptFile) }
+        let path: [CatalogItem]?
+        if season == item.parent { path = nil }
+        else {
+            let ancestors = try await ancestors(for: season)
+            guard CatalogItem(value: next).isSeasonChild(of: ancestors.last) else { throw CocoaError(.fileReadCorruptFile) }
+            path = ancestors
+        }
+        guard requested == scope, profile == jellyfinProfile.revision, epoch == entryEpoch else { throw CancellationError() }
+        return (CatalogItem(value: next), path)
+    }
+
+    struct EpisodeCreditRequest: Equatable {
+        let episode: String
+        let season: String
+        let scope: SourceLibraryScope
+        let profile: Int
+        let generation: Int
+        let attempt: Int
+    }
+
+    func episodeCreditRequest(for id: String, attempt: Int) -> EpisodeCreditRequest? {
+        guard !loading, let detail, children.contains(where: { $0.id == id && $0.isSeasonChild(of: detail) }) else { return nil }
+        return EpisodeCreditRequest(episode: id, season: detail.id, scope: scope,
+            profile: jellyfinProfile.revision, generation: generation, attempt: attempt)
+    }
+
+    private func checkEpisodeCredits(_ request: EpisodeCreditRequest) throws {
+        try Task.checkCancellation()
+        guard request == episodeCreditRequest(for: request.episode, attempt: request.attempt) else {
+            throw CancellationError()
+        }
+    }
+
+    func episodeCredits(_ request: EpisodeCreditRequest) async throws -> [Credit] {
+        guard let client else { throw CocoaError(.fileReadUnknown) }
+        let values: [Credit] = try await collect(OperationBudget(operationTimeout)) { page in
+            try self.checkEpisodeCredits(request)
+            let result = try await client.listCredits(itemId: request.episode, page: page, scope: request.scope)
+            return (result.credits, result.nextPageToken)
+        }
+        try checkEpisodeCredits(request)
+        return values
+    }
+
+    func revealEpisode(_ id: String?, season: String, minimumCount: Int = 0) async {
+        let current = visitGeneration
+        while !Task.isCancelled, current == visitGeneration, detail?.id == season,
+              children.count < minimumCount || (id != nil && !children.contains(where: { $0.id == id })),
+              !pageLoading, !itemPage.token.isEmpty, pageError.isEmpty {
+            await loadMore()
+        }
+    }
 
     private func discardNavigationEntries(clearPublished: Bool = false) {
         entryEpoch += 1
@@ -795,12 +902,12 @@ final class CatalogStore {
         let context = LoadContext(screen: screen, scope: requestedScope, itemID: itemID)
         if context != loadContext {
             rows = []; items = []; results = []
+            detail = nil; credits = []; children = []
             searchDegradation = ""; effectiveSearchMethods = nil
         }
         if let source = librarySourceID, source != requestedScope.sourceId { libraries = []; capabilities = nil }
         librarySourceID = requestedScope.sourceId
         loadContext = context
-        detail = nil; credits = []; children = []
         people = PeopleResults()
         loading = true; error = ""
         scope = requestedScope
@@ -865,7 +972,7 @@ final class CatalogStore {
                 else if screen == "Home" { subject = "Home" }
                 else if screen == "Library" { subject = libraryTitle(library) }
                 else { subject = "libraries" }
-                self.error = error is OperationTimeout ? "The request for \(subject) timed out." : "Couldn’t load \(subject)."
+                self.error = OperationTimeout.matches(error) ? "The request for \(subject) timed out." : "Couldn’t load \(subject)."
             }
         }
         if current == generation { loading = false }
@@ -982,12 +1089,16 @@ final class CatalogStore {
                 }
                 try budget.check()
                 guard current == pageGeneration, profileRevision == jellyfinProfile.revision else { return }
-                if context.itemID != nil { children = try itemPage.append(page.items, next: page.nextPageToken, to: children) }
+                if context.itemID != nil {
+                    children = try itemPage.append(page.items, next: page.nextPageToken, to: children)
+                    if page.nextPageToken.isEmpty, let detail { children = detail.orderedChildren(children) }
+                }
                 else { items = try itemPage.append(page.items, next: page.nextPageToken, to: items) }
             }
         } catch {
             if !Task.isCancelled && current == pageGeneration && profileRevision == jellyfinProfile.revision {
-                pageError = search ? "Couldn’t load more results." : "Couldn’t load the next page."
+                pageError = OperationTimeout.matches(error) ? "Loading the next page timed out." :
+                    (search ? "Couldn’t load more results." : "Couldn’t load the next page.")
             }
         }
         if current == pageGeneration { pageLoading = false }

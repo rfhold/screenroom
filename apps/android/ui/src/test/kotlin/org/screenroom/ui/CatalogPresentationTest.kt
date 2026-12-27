@@ -51,6 +51,7 @@ class CatalogPresentationTest {
             val presentation = item.copy(watched = watched, progressPercent = 100u).ui()
             assertEquals(watched == true, presentation.watched)
             assertEquals(watched == true, presentation.cardAccessibility.contains("Watched"))
+            assertEquals(watched == false, presentation.cardAccessibility.contains("Unwatched"))
             assertTrue(presentation.playbackAccessibility.contains("Playback progress 100%"))
             assertSame(poster, presentation.artwork)
             assertEquals(item.id, presentation.id)

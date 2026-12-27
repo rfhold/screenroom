@@ -89,7 +89,7 @@ internal fun DotIcon(symbol: PlayerSymbol, modifier: Modifier, tint: Color = Loc
                     dot(9 + direction * (8 * cos(angle)).roundToInt(), 10 + (8 * sin(angle)).roundToInt(), .46f)
                 }
                 for (i in 1..2) { dot(9 + direction * i, 2 - i); dot(9 + direction * i, 2 + i) }
-                digit(3, 4, 7); digit(0, 10, 7)
+                digit(1, 4, 7); digit(0, 10, 7)
             }
             else -> with(Matrix(this, tint, size.minDimension / 17)) {
                 when (symbol) {

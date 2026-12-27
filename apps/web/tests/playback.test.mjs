@@ -35,6 +35,25 @@ function setup(overrides = {}) {
   const player = new Playback(client, media, () => {}, () => { personal++; });
   return { player, client, media, calls, attachments, get detached() { return detached; }, get invalidations() { return invalidations; }, get personal() { return personal; }, session };
 }
+test('episode completion drains an in-flight report and stops once at the logical end', async () => {
+  const state = setup();
+  await state.player.create('episode', context, caps);
+  await state.player.event('started');
+  const { promise, resolve } = Promise.withResolvers();
+  state.client.report_playback_event = () => promise;
+  const pending = state.player.event('seeked');
+  await Promise.resolve();
+  state.player.exit('ended', 100);
+  state.player.exit();
+  assert.equal(state.calls.some(([kind]) => kind === 'stop' || kind === 'cancel'), false);
+  resolve({ session: state.session, report_outcome: 'confirmed' });
+  await pending;
+  await state.player.settled();
+  const stops = state.calls.filter(([kind]) => kind === 'stop');
+  assert.equal(stops.length, 1);
+  assert.equal(stops[0][1].position_ms, '100000');
+  assert.equal(stops[0][1].stop_reason, 'ended');
+});
 test('timeline precision, one offset conversion and safe media origin/control separation', () => {
   assert.equal(seconds('922337203685477'), 922337203685.477);
   assert.equal(position(4.125, '1000'), '5125');

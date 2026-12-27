@@ -56,6 +56,22 @@ private final class TimedClient: Client, @unchecked Sendable {
     let probe: ReadProbe
     init(_ probe: ReadProbe) { self.probe = probe; super.init(noHandle: NoHandle()) }
     required init(unsafeFromHandle handle: UInt64) { fatalError("Test-only transport") }
+    override func watchPlan(id: String, scope: SourceLibraryScope) async throws -> WatchPlan {
+        try await probe.pause("watch:\(id)")
+        return WatchPlan(count: id == "season" ? 3 : 1, token: "token:\(id)")
+    }
+    override func setWatched(id: String, scope: SourceLibraryScope, watched: Bool, token: String) async throws -> WatchResult {
+        precondition(id == "season" && watched && token == "token:season")
+        return WatchResult(updated: 2, failed: 1)
+    }
+    override func nextEpisode(id: String, scope: SourceLibraryScope) async throws -> Item? {
+        try await probe.pause("next:\(id)")
+        if id == "last" { return nil }
+        var item = testItem("next")
+        item.kind = "Episode"
+        item.parentId = "season"
+        return item
+    }
     override func listLibraries(sourceId: String, page: Page) async throws -> LibraryPage {
         try await probe.pause("libraries")
         return LibraryPage(libraries: [MediaLibrary(id: "movies", title: "Movies")], nextPageToken: "")
@@ -71,6 +87,7 @@ private final class TimedClient: Client, @unchecked Sendable {
     override func getItem(id: String, scope: SourceLibraryScope) async throws -> Item {
         try await probe.pause("item:\(id)")
         var item = testItem(id)
+        if id == "season" { item.kind = "Season" }
         if id == "child" { item.parentId = "parent" }
         return item
     }
@@ -80,6 +97,12 @@ private final class TimedClient: Client, @unchecked Sendable {
     }
     override func listChildren(parentId: String, page: Page, scope: SourceLibraryScope) async throws -> ItemPage {
         try await probe.pause("children")
+        if parentId == "season" {
+            var episode = testItem(page.token.isEmpty ? "first" : "second")
+            episode.kind = "Episode"
+            episode.parentId = parentId
+            return ItemPage(items: [episode], nextPageToken: page.token.isEmpty ? "more" : "")
+        }
         return ItemPage(items: [], nextPageToken: "")
     }
     override func getCatalogInfo() async throws -> CatalogInfo {
@@ -640,7 +663,68 @@ private struct CatalogStateTests {
     }
 
     @MainActor
+    static func episodeChecks() async throws {
+        precondition(OperationTimeout.matches(ClientError.DeadlineExceeded))
+        let probe = ReadProbe(["next:stale": .milliseconds(100)])
+        let store = CatalogStore(client: TimedClient(probe))
+        var season = testItem("season")
+        season.kind = "Season"
+        let change = try await store.watchChange(for: CatalogItem(value: season), watched: true)
+        precondition(change.needsConfirmation && change.plan.count == 3)
+        let partial = try await store.apply(change)
+        precondition(partial.updated == 2 && partial.failed == 1)
+        let single = try await store.watchChange(for: CatalogItem(value: testItem("movie")), watched: false)
+        precondition(!single.needsConfirmation)
+        var episode = testItem("first")
+        episode.kind = "Episode"
+        episode.parentId = "previous"
+        let parent = CatalogItem(value: season)
+        let unrelated = CatalogItem(value: episode)
+        var sibling = episode
+        sibling.parentId = season.id
+        var hint = sibling
+        hint.progressPercent = 61
+        let resume = CatalogItem(value: hint)
+        let first = CatalogItem(value: sibling)
+        sibling.id = "second"
+        let second = CatalogItem(value: sibling)
+        let children = [first, second]
+        precondition(parent.detailSelection(nil, children: children, hint: resume).id == season.id)
+        precondition(parent.detailSelection(first.id, children: [], hint: resume).progress == 61)
+        precondition(parent.detailSelection(first.id, children: children, hint: resume).progress == 61)
+        precondition(parent.detailSelection(second.id, children: children, hint: resume).id == second.id)
+        precondition(parent.detailSelection(second.id, children: children, hint: resume).progress == nil)
+        precondition(parent.detailSelection(first.id, children: [unrelated], hint: unrelated).id == season.id)
+        let paged = CatalogStore(client: TimedClient(ReadProbe([:])), pageSize: 1)
+        await paged.load(screen: "Library", library: "movies", itemID: season.id)
+        await paged.revealEpisode(second.id, season: season.id)
+        precondition(paged.children.map(\.id) == [first.id, second.id])
+        await paged.load(screen: "Library", library: "movies", itemID: season.id)
+        await paged.revealEpisode(first.id, season: season.id, minimumCount: 2)
+        precondition(paged.children.map(\.id) == [first.id, second.id] && paged.itemPage.pages == 2)
+        await paged.load(screen: "Library", library: "movies", itemID: season.id)
+        await paged.revealEpisode(nil, season: season.id, minimumCount: 2)
+        precondition(paged.children.map(\.id) == [first.id, second.id] && paged.itemPage.pages == 2)
+        precondition(paged.detail?.detailSelection(nil, children: paged.children, hint: nil).id == season.id)
+        let crossSeason = try await store.nextEpisode(after: CatalogItem(value: episode))
+        precondition(crossSeason?.episode.id == "next" && crossSeason?.path?.last?.id == "season")
+        episode.id = "last"
+        let final = try await store.nextEpisode(after: CatalogItem(value: episode))
+        precondition(final == nil)
+        episode.id = "stale"
+        let stale = CatalogItem(value: episode)
+        let task = Task { try await store.nextEpisode(after: stale) }
+        await wait(probe, "next:stale")
+        store.scope = SourceLibraryScope(sourceId: "other", libraryId: "")
+        do { _ = try await task.value; preconditionFailure("Stale episode accepted") }
+        catch is CancellationError {}
+        do { _ = try await store.apply(change); preconditionFailure("Stale watch plan submitted") }
+        catch is CancellationError {}
+    }
+
+    @MainActor
     static func main() async throws {
+        try await episodeChecks()
         try await navigationRegressions()
         var watchedItem = testItem("watched-state")
         watchedItem.progressPercent = 100
@@ -648,6 +732,7 @@ private struct CatalogStateTests {
             watchedItem.watched = state
             let presentation = CatalogItem(value: watchedItem)
             precondition(presentation.watched == (state == true))
+            precondition(presentation.playbackAccessibility.contains("Unwatched") == (state == false))
             precondition(presentation.cardAccessibility.components(separatedBy: "Watched").count == (state == true ? 2 : 1))
             precondition(presentation.playbackAccessibility.contains("Playback progress 100%"))
             precondition(presentation.id == "watched-state")

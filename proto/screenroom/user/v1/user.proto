@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package screenroom.user.v1;
 
+import "screenroom/common/v1/common.proto";
+
 // Public trusted-local API. Every method requires x-screenroom-user-id metadata
 // containing one UUID selecting an enabled local user. It is not authentication;
 // requests never select another local user. Operator mapping APIs remain private.
@@ -12,6 +14,29 @@ service UserService {
   rpc GetJellyfinLink(GetJellyfinLinkRequest) returns (GetJellyfinLinkResponse);
   rpc SetJellyfinLink(SetJellyfinLinkRequest) returns (SetJellyfinLinkResponse);
   rpc ClearJellyfinLink(ClearJellyfinLinkRequest) returns (ClearJellyfinLinkResponse);
+  rpc WatchPlan(WatchPlanRequest) returns (WatchPlanResponse);
+  rpc SetWatched(SetWatchedRequest) returns (SetWatchedResponse);
+}
+
+message WatchPlanRequest {
+  string id = 1;
+  screenroom.common.v1.SourceLibraryScope scope = 2;
+}
+message WatchPlanResponse {
+  uint32 count = 1;
+  // Opaque confirmation for this user, binding, scope and exact target set.
+  string token = 2;
+}
+message SetWatchedRequest {
+  string id = 1;
+  screenroom.common.v1.SourceLibraryScope scope = 2;
+  bool watched = 3;
+  string token = 4;
+}
+message SetWatchedResponse {
+  uint32 updated = 1;
+  // Includes unconfirmed writes. Refresh provider state before trying again.
+  uint32 failed = 2;
 }
 
 message User {

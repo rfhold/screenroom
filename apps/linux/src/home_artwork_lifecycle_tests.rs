@@ -1,5 +1,27 @@
 use super::*;
 
+#[tokio::test]
+async fn overlapping_stops_refresh_independent_cards_and_reject_stale_reads() {
+    let mut reads = PersonalReads::default();
+    let old = tokio::spawn(std::future::pending::<()>());
+    let first = tokio::spawn(std::future::pending::<()>());
+    let second = tokio::spawn(std::future::pending::<()>());
+    reads.track("e1".into(), old.abort_handle());
+    reads.track("e2".into(), second.abort_handle());
+    reads.track("e1".into(), first.abort_handle());
+    assert!(!reads.finish("e1", old.id()));
+    assert!(old.await.unwrap_err().is_cancelled());
+    assert!(reads.finish("e2", second.id()));
+    assert!(reads.finish("e1", first.id()));
+    assert!(!reads.finish("e1", first.id()));
+    reads.track("e1".into(), first.abort_handle());
+    reads.track("e2".into(), second.abort_handle());
+    reads.cancel();
+    assert!(!reads.finish("e1", first.id()));
+    assert!(first.await.unwrap_err().is_cancelled());
+    assert!(second.await.unwrap_err().is_cancelled());
+}
+
 #[test]
 fn search_origin_detail_does_not_restart_search_and_cancel_artwork() {
     let mut state = State {

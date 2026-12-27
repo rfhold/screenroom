@@ -17,8 +17,8 @@ Portrait cards and item details omit per-item rights, provenance, artwork licens
 Backend and core records retain those fields. Per-item source identifiers, external links, ratings, snapshot disclosures, provider status, and people labels remain available.
 Compose does not supply fixture-specific identity, legal, or provider notices.
 
-Posters show a top-right 26 dp dark-circle checkmark with a light stroke only when watched state explicitly equals `true`.
-Their accessible description includes `Watched`. False and unknown values show no checkmark; progress bars remain independent.
+Posters use filled dots for watched titles and hollow dots for unwatched titles, with matching accessible descriptions.
+Unknown status has no dot. Progress bars remain independent.
 Series and season completion never follows from episode progress.
 Episode cards show the series name, a small muted number such as `S05:E09`, and the episode title below.
 An explicit season grid uses `E09` only when the episode's parent matches that season.
@@ -83,7 +83,7 @@ Controls include a seek bar, touch input, keyboard focus, Android TV remote butt
 One press of Play or Resume starts playback. Dots indicate a wait, and screen readers announce “Loading video”.
 Controls hide after three seconds of uninterrupted playback without input. An open menu or an active scrub keeps them visible.
 When controls disappear, the first directional or Select press reveals them.
-Compact touch layouts center the 30-second skip and play/pause controls. Wider layouts and TV group them below the dotted seek bar, opposite volume, tracks, settings and fullscreen. Scrubbing shows the target time.
+Compact touch layouts center the ten-second skip and play/pause controls. Wider layouts and TV group them below the dotted seek bar, opposite volume, tracks, settings and fullscreen. Scrubbing shows the target time.
 Catalog history retains bounded entry-owned results, continuation tokens, query/options/scope, scroll positions, and the last focused TV control across detail and player visits.
 Refresh and profile/client changes invalidate those reads. Scroll restoration has a finite wait.
 Enter fullscreen hides system bars on mobile and TV without replacing the player or session. Back first exits fullscreen.

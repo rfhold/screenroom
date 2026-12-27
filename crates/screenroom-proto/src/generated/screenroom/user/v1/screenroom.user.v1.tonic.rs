@@ -245,6 +245,54 @@ pub mod user_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn watch_plan(
+            &mut self,
+            request: impl tonic::IntoRequest<super::WatchPlanRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::WatchPlanResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.user.v1.UserService/WatchPlan",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("screenroom.user.v1.UserService", "WatchPlan"));
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn set_watched(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetWatchedRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetWatchedResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/screenroom.user.v1.UserService/SetWatched",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("screenroom.user.v1.UserService", "SetWatched"));
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -301,6 +349,20 @@ pub mod user_service_server {
             request: tonic::Request<super::ClearJellyfinLinkRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ClearJellyfinLinkResponse>,
+            tonic::Status,
+        >;
+        async fn watch_plan(
+            &self,
+            request: tonic::Request<super::WatchPlanRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::WatchPlanResponse>,
+            tonic::Status,
+        >;
+        async fn set_watched(
+            &self,
+            request: tonic::Request<super::SetWatchedRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetWatchedResponse>,
             tonic::Status,
         >;
     }
@@ -638,6 +700,96 @@ pub mod user_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ClearJellyfinLinkSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.user.v1.UserService/WatchPlan" => {
+                    #[allow(non_camel_case_types)]
+                    struct WatchPlanSvc<T: UserService>(pub Arc<T>);
+                    impl<
+                        T: UserService,
+                    > tonic::server::UnaryService<super::WatchPlanRequest>
+                    for WatchPlanSvc<T> {
+                        type Response = super::WatchPlanResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::WatchPlanRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as UserService>::watch_plan(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = WatchPlanSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/screenroom.user.v1.UserService/SetWatched" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetWatchedSvc<T: UserService>(pub Arc<T>);
+                    impl<
+                        T: UserService,
+                    > tonic::server::UnaryService<super::SetWatchedRequest>
+                    for SetWatchedSvc<T> {
+                        type Response = super::SetWatchedResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetWatchedRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as UserService>::set_watched(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetWatchedSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

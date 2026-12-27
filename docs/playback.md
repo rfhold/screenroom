@@ -127,6 +127,9 @@ Events are `started`, `progress`, `paused`, `resumed`, `seeked`, and `heartbeat`
 Sequence order follows player events, not position order.
 A backward seek remains valid.
 Heartbeats renew the local lease without duplicate personal-state reports.
+If a heartbeat times out or loses its response, the client checks the session once.
+Playback can continue when the same session confirms that sequence, transport revision and playing or paused state.
+Pending work, failure and cleanup prevent recovery. This check never confirms a personal progress write.
 Transcode transports use the provider's narrow keepalive where necessary.
 
 The gateway reserves durable event/operation state before provider I/O.
@@ -355,6 +358,14 @@ Refresh and profile/client changes invalidate those reads.
 Scroll restoration waits at most 1.5 seconds before it clamps the saved position to available content.
 These hooks do not imply runtime acceptance across operating-system versions or devices.
 Apple, Android and Linux attempt playback after detail Play or Resume. Opening a detail page alone never starts playback.
+
+Selecting an episode replaces the season details. The episode list stays available for switching episodes. Exiting playback returns to the selected episode.
+At the natural end or after a committed seek to the end, the player stops the current session.
+When another numbered episode is available, a ten-second countdown offers Play now and Back to season.
+Dismissing the countdown cancels automatic playback. The final episode returns to the season.
+
+Skip controls move ten seconds in either direction. While the session loads, the timeline uses the catalog resume hint.
+The session position replaces that estimate when available. Scrubbing previews a position without reporting each intermediate movement.
 
 The platform guides own reproducible prerequisites and checks:
 [Apple](../apps/apple/README.md#native-playback), [Android](../apps/android/README.md#playback), and [Linux](../apps/linux/README.md#native-playback).

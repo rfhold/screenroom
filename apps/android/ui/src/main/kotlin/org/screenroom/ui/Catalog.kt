@@ -35,7 +35,7 @@ internal data class Title(val record: Item, val cast: List<Person> = emptyList()
     val parent get() = record.parentId
     val progress get() = record.progressPercent?.toInt()
     val watched get() = record.watched == true
-    val playbackAccessibility get() = listOfNotNull(if (watched) "Watched" else null, progress?.let { "Playback progress $it%" }).joinToString(", ")
+    val playbackAccessibility get() = listOfNotNull(record.watched?.let { if (it) "Watched" else "Unwatched" }, progress?.let { "Playback progress $it%" }).joinToString(", ")
     fun labels(seasonContext: Boolean = false) = cardLabels(kind, title, meta, year, seasonContext)
     fun accessibility(seasonContext: Boolean = false) = if (kind != "Episode") listOf(title, kind, meta, playbackAccessibility).filter(String::isNotEmpty).joinToString(", ")
         else labels(seasonContext).let { listOf(it.heading, it.subtitle, playbackAccessibility).filter(String::isNotEmpty).joinToString(", ") }
@@ -107,11 +107,11 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
     private val preferenceLock = Mutex()
     val readRefresh = ReadRefresh()
     private val bootstrapRequests = RequestGeneration()
-    private val detailRequests = RequestGeneration()
+    private val profileRequests = RequestGeneration()
     fun refreshReads() { client.invalidateReads(); readRefresh.advance() }
     fun clearProfileReads() {
         bootstrapRequests.next()
-        detailRequests.next()
+        profileRequests.next()
         homeScope = null
         homeRows = emptyList()
         refreshReads()
@@ -138,7 +138,7 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
         homeScope = scope
     }
     suspend fun detail(id: String, library: String): TitleDetail = readOperation {
-        val request = detailRequests.next()
+        val request = profileRequests.capture()
         val scope = requestScope(library)
         val item = coreRequest { client.getItem(id, scope) }.ui()
         val ancestors = loadParentChain(item, { it.id }, { it.parent }) { coreRequest { client.getItem(it, scope) }.ui() }
@@ -149,7 +149,7 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
         val (cast, crew) = credits.partition { it.department.equals("cast", true) }
         val full = item.copy(cast = cast, crew = crew)
         currentCoroutineContext().ensureActive()
-        if (!detailRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
+        if (!profileRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
         TitleDetail(full, ancestors)
     }
     suspend fun update(types: Set<String>? = null, methods: Methods? = null, source: String? = null, library: String? = null) = preferenceLock.withLock {

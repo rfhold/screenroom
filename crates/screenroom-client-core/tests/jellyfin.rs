@@ -15,6 +15,49 @@ struct Double {
 }
 #[tonic::async_trait]
 impl w::user_service_server::UserService for Double {
+    async fn watch_plan(
+        &self,
+        r: Request<w::WatchPlanRequest>,
+    ) -> Result<Response<w::WatchPlanResponse>, Status> {
+        assert!(r.metadata().contains_key("x-screenroom-user-id"));
+        let body = r.into_inner();
+        if body.id == "unsupported" {
+            return Err(Status::unimplemented("upgrade required"));
+        }
+        assert_eq!(body.id, "series");
+        let scope = body.scope.unwrap();
+        assert_eq!(
+            (scope.source_id.as_str(), scope.library_id.as_str()),
+            ("src", "lib")
+        );
+        let revision = self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(Response::new(w::WatchPlanResponse {
+            count: 3,
+            token: revision.to_string(),
+        }))
+    }
+    async fn set_watched(
+        &self,
+        r: Request<w::SetWatchedRequest>,
+    ) -> Result<Response<w::SetWatchedResponse>, Status> {
+        assert!(r.metadata().contains_key("x-screenroom-user-id"));
+        let body = r.into_inner();
+        assert_eq!(body.id, "series");
+        let scope = body.scope.unwrap();
+        assert_eq!(
+            (scope.source_id.as_str(), scope.library_id.as_str()),
+            ("src", "lib")
+        );
+        assert_eq!(body.token, "1");
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        if !body.watched {
+            return Err(Status::unavailable("ambiguous write"));
+        }
+        Ok(Response::new(w::SetWatchedResponse {
+            updated: 2,
+            failed: 1,
+        }))
+    }
     async fn get_current_user(
         &self,
         _: Request<w::GetCurrentUserRequest>,
@@ -109,6 +152,43 @@ async fn start(ms: u32) -> (Arc<Client>, Double, tokio::task::JoinHandle<()>) {
     .unwrap();
     (client, double, task)
 }
+#[tokio::test]
+async fn watch_plans_are_fresh_and_scoped_and_writes_are_never_retried() {
+    let (c, d, task) = start(3000).await;
+    let scope = SourceLibraryScope {
+        source_id: "src".into(),
+        library_id: "lib".into(),
+    };
+    assert!(matches!(
+        c.clone()
+            .watch_plan("unsupported".into(), scope.clone())
+            .await,
+        Err(ClientError::Rpc { code: 12, .. })
+    ));
+    for revision in ["0", "1"] {
+        let plan = c
+            .clone()
+            .watch_plan("series".into(), scope.clone())
+            .await
+            .unwrap();
+        assert_eq!(plan.count, 3);
+        assert_eq!(plan.token, revision);
+    }
+    let result = c
+        .clone()
+        .set_watched("series".into(), scope.clone(), true, "1".into())
+        .await
+        .unwrap();
+    assert_eq!((result.updated, result.failed), (2, 1));
+    assert!(matches!(
+        c.set_watched("series".into(), scope, false, "1".into())
+            .await,
+        Err(ClientError::Unavailable { .. })
+    ));
+    assert_eq!(d.writes.load(Ordering::SeqCst), 2);
+    task.abort();
+}
+
 #[tokio::test]
 async fn repeated_mutations_execute_and_cancel_old_reads() {
     let (c, d, task) = start(1000).await;

@@ -30,7 +30,7 @@ The black stage preserves the video aspect ratio, with compact title and playbac
 Dots appear until video starts and whenever it buffers. Screen readers announce each state. Playback errors show a message and recovery actions.
 An optional **Fullscreen** action uses the browser API and reports unsupported or failed requests.
 Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
-On narrow screens the 30-second jumps and Play or Pause sit at the center. The seek bar shows the target time on hover, drag or keyboard focus.
+On narrow screens the ten-second jumps and Play or Pause sit at the center. The seek bar shows the target time on hover, drag or keyboard focus.
 **Subtitle tracks** offers direct selection when the session includes subtitles. **Playback settings** retains the native audio and subtitle selectors and session information.
 Reduced motion disables the dot animation on placeholders and the player fade.
 **Playback settings** contains track choices and expandable session information with explicit check/retry actions.
@@ -245,10 +245,10 @@ Each test declares its category through a Playwright tag. To add a category, ext
 
 ## Backend and local settings behavior
 
-The shared poster shows a top-right checkmark only when the server's provider-neutral `Item.watched` value is `true`.
-Its accessible label is `Watched`; explicit `false` and unknown show no checkmark.
+The shared poster shows a filled dot for watched and a hollow dot for unwatched. Unknown status has no dot.
+Accessible labels distinguish both known states.
 Progress bars remain independent, even at 100 percent. Series and seasons gain no inferred completion.
-The watched overlay adds no manual watched controls or provider-specific display branches.
+Detail actions can update the linked profile. Season and show changes require confirmation of the episode count.
 Playback reports write personal provider state through the gateway and invalidate local reads after confirmed effects.
 Watched state comes through the core from persisted backend snapshots, not browser provider requests.
 Rendered screens receive no push updates; refresh or another read obtains current state.

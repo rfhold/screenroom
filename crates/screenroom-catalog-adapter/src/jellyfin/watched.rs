@@ -29,7 +29,76 @@ struct State {
     played: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchOutcome {
+    Confirmed,
+    Rejected,
+    Unknown,
+}
+
 impl LiveJellyfin {
+    /// A fresh device per batch avoids reusing a playback session with additional users.
+    pub async fn set_watched(
+        &self,
+        profile: &str,
+        item: &str,
+        watched: bool,
+        batch: u128,
+    ) -> WatchOutcome {
+        use WatchOutcome::*;
+        use reqwest::{Method, header};
+        let Ok(url) = self.url(&["UserPlayedItems", item]) else {
+            return Rejected;
+        };
+        if valid_id(profile).is_err() {
+            return Rejected;
+        }
+        let Ok(auth) = self.authorization.to_str() else {
+            return Rejected;
+        };
+        let Ok(mut auth) = header::HeaderValue::from_str(&format!(
+            "{auth}, Device=\"Screenroom\", DeviceId=\"screenroom-watch-{batch:032x}\", Version=\"1\""
+        )) else {
+            return Rejected;
+        };
+        auth.set_sensitive(true);
+        let method = if watched {
+            Method::POST
+        } else {
+            Method::DELETE
+        };
+        let Ok(mut response) = self
+            .client
+            .request(method, url)
+            .query(&[("userId", profile)])
+            .header(header::AUTHORIZATION, auth)
+            .send()
+            .await
+        else {
+            return Unknown;
+        };
+        match response.status().as_u16() {
+            200 => {}
+            400 | 401 | 403 | 404 | 405 | 429 => return Rejected,
+            _ => return Unknown,
+        }
+        let mut bytes = Vec::new();
+        let limit = self.config.max_response_bytes.min(64 * 1024);
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= limit - bytes.len() => {
+                    bytes.extend_from_slice(&chunk)
+                }
+                Ok(None) => break,
+                _ => return Unknown,
+            }
+        }
+        match serde_json::from_slice::<State>(&bytes) {
+            Ok(state) if state.played == Some(watched) => Confirmed,
+            _ => Unknown,
+        }
+    }
+
     async fn watched_pass(
         &self,
         scope: &UserStateScope,
@@ -196,6 +265,42 @@ mod tests {
         UserStateScope {
             profile_id: "profile".into(),
             library_ids: vec!["selected".into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn single_watched_actions_use_exact_profile_and_require_confirmation() {
+        use WatchOutcome::*;
+        let (provider, requests) = scripted(vec![
+            (200, json!({"Played": true})),
+            (200, json!({"Played": false})),
+            (404, json!({})),
+            (200, json!({"Played": false})),
+            (503, json!({})),
+        ])
+        .await;
+        for (watched, expected) in [
+            (true, Confirmed),
+            (false, Confirmed),
+            (true, Rejected),
+            (true, Unknown),
+            (true, Unknown),
+        ] {
+            assert_eq!(
+                provider
+                    .set_watched("personal", "episode", watched, 1)
+                    .await,
+                expected
+            );
+        }
+        let requests = requests.await.unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].starts_with("POST /UserPlayedItems/episode?userId=personal HTTP"));
+        assert!(requests[1].starts_with("DELETE /UserPlayedItems/episode?userId=personal HTTP"));
+        for request in requests {
+            assert!(request.contains("DeviceId=\"screenroom-watch-"));
+            assert!(request.contains("Token=\"test-only-token\""));
+            assert!(!request.lines().next().unwrap().contains("test-only-token"));
         }
     }
 

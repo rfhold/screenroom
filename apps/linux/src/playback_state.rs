@@ -83,6 +83,34 @@ pub enum SeekAction {
     Gateway(u64),
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Scrub {
+    pub target: Option<u64>,
+    previewed: Option<u64>,
+}
+
+impl Scrub {
+    pub fn preview(&mut self, timeline: &Timeline) -> Option<u64> {
+        let target = self.target?;
+        if timeline.at_end(target) || self.previewed == Some(target) {
+            return None;
+        }
+        let SeekAction::Native(position) = timeline.seek(target)? else {
+            return None;
+        };
+        self.previewed = Some(target);
+        Some(position)
+    }
+
+    pub fn finish(self, timeline: &Timeline, commit: bool) -> Option<u64> {
+        if commit && self.target.is_some() {
+            self.target
+        } else {
+            self.previewed.map(|_| timeline.position)
+        }
+    }
+}
+
 pub fn transport_update(
     session: &screenroom_client_core::PlaybackSession,
     request_id: String,
@@ -103,7 +131,34 @@ pub fn transport_update(
     }
 }
 
+pub fn resume_hint(
+    beginning: bool,
+    progress: Option<u8>,
+    runtime_ms: Option<u64>,
+) -> Option<(u64, u64)> {
+    let percent = progress.filter(|p| !beginning && (1..100).contains(p))?;
+    let total = runtime_ms.filter(|ms| *ms > 0).unwrap_or(100);
+    Some((total.saturating_mul(u64::from(percent)) / 100, total))
+}
+
+pub fn skip(from: u64, forward: bool, duration: Option<u64>) -> u64 {
+    if forward {
+        from.saturating_add(10_000)
+            .min(duration.unwrap_or(u64::MAX))
+    } else {
+        from.saturating_sub(10_000)
+    }
+}
+
 impl Timeline {
+    pub fn at_end(&self, logical: u64) -> bool {
+        self.exit.is_none() && logical > 0 && self.duration == Some(logical)
+    }
+    pub fn finish(&mut self) {
+        if let Some(duration) = self.duration {
+            self.position = duration;
+        }
+    }
     pub fn from_transport(
         transport: &screenroom_client_core::PlaybackTransport,
         saved_position: Option<u64>,
@@ -180,6 +235,48 @@ impl Reports {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skips_are_ten_seconds_and_clamp_to_both_endpoints() {
+        assert_eq!(skip(20_000, true, None), 30_000);
+        assert_eq!(skip(20_000, false, None), 10_000);
+        assert_eq!(skip(1_000, false, Some(60_000)), 0);
+        assert_eq!(skip(51_000, true, Some(60_000)), 60_000);
+    }
+    #[test]
+    fn scrub_coalesces_and_cancel_returns_to_saved_position_without_gateway_updates() {
+        let timeline = Timeline::new(20_000, 42_000, Some(90_000));
+        let mut scrub = Scrub::default();
+        for t in [25_000, 30_000, 36_000] {
+            scrub.target = Some(t);
+        }
+        assert_eq!(scrub.preview(&timeline), Some(16_000));
+        assert_eq!(scrub.preview(&timeline), None);
+        scrub.target = Some(1_000);
+        assert_eq!(scrub.preview(&timeline), None);
+        assert_eq!(scrub.finish(&timeline, true), Some(1_000));
+        assert_eq!(scrub.finish(&timeline, false), Some(42_000));
+        assert_eq!(timeline.position, 42_000);
+    }
+    #[test]
+    fn exact_end_freezes_the_final_observation() {
+        let mut timeline = Timeline::new(3_000, 42_000, Some(90_000));
+        assert!(!timeline.at_end(89_999));
+        assert!(timeline.at_end(90_000));
+        timeline.finish();
+        assert_eq!(timeline.freeze(), 90_000);
+        assert_eq!(timeline.observe(0), Some(90_000));
+        assert!(!timeline.at_end(90_000));
+    }
+    #[test]
+    fn resume_preview_uses_percentage_without_guessing_a_duration() {
+        assert_eq!(
+            resume_hint(false, Some(40), Some(120_000)),
+            Some((48_000, 120_000))
+        );
+        assert_eq!(resume_hint(false, Some(40), None), Some((40, 100)));
+        assert_eq!(resume_hint(true, Some(40), None), None);
+        assert_eq!(resume_hint(false, None, None), None);
+    }
     #[test]
     fn only_a_stream_that_stops_far_from_the_end_is_early() {
         assert!(ends_early(3_600_000, Some(9_000_000)));

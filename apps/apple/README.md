@@ -64,7 +64,8 @@ Select a person to see their titles in the same library. Type a title to narrow 
 Remove the person chip to clear the filter. Back returns to the previous search or detail page.
 Episode cards show the series name and muted `S05:E09`, with the episode title below.
 Explicit season children show `E09` instead. Missing numbering context uses Episode without invented numbers.
-An explicit true watched state adds a poster check; playback progress remains separate.
+Filled and hollow dots indicate watched and unwatched titles. Unknown status leaves the corner empty.
+Selecting an episode replaces the season details and keeps the other episodes available. Playback progress remains separate from watched status.
 Back and breadcrumb buttons return to the originating library, home, or search context.
 Bounded in-memory restoration retains scroll targets and focus for 64 library/query/filter/hierarchy contexts.
 Entry-owned snapshots retain result prefixes, pagination tokens, continuation errors, and search context for up to 16 entries and 10,000 records.
@@ -117,7 +118,8 @@ Gateway track changes support audio, subtitles, burn-in choices, and explicit Of
 Unavailable tracks remain disabled. A compatible transport request remains explicit.
 
 Controls expose Play/Pause, backward and forward seek, mute, volume, track choices, session checks, and Stop.
-iOS and macOS also expose an absolute-position scrubber and fullscreen controls.
+Skip controls move ten seconds. On tvOS, select the timeline and swipe to preview, then press Select to seek or Back to cancel.
+iOS and macOS expose an absolute-position scrubber and fullscreen controls.
 iOS expands the same video view to the screen edges and hides system overlays. macOS uses native window fullscreen. tvOS occupies the screen.
 Compact touch screens put playback and seek controls in the center. Larger screens put them below the timeline.
 The dotted timeline shows elapsed time and a coral playhead. The native slider supports touch, keyboard, and VoiceOver input.

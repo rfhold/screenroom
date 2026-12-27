@@ -77,6 +77,7 @@ class PageReadState<T> {
 
 internal class RequestGeneration {
     private var value = 0
+    fun capture() = value
     fun next() = ++value
     fun current(request: Int) = request == value
 }

@@ -289,7 +289,14 @@ Migrations `202611100001` through `202611100008` remain immutable.
 Service startup applies migrations through the shared startup path described above.
 Code and documentation changes do not authorize migration application, service restart, provider acquisition, or live activation.
 Those operations require separate explicit approval for the target instance and provider.
-The watched overlay adds no manual watched controls.
+Manual actions use the [watch action migration](../migrations/202612290001_watch_actions.sql).
+`WatchPlan` resolves the selected movie or episode, or the enabled episodes under a season or series.
+`SetWatched` checks the confirmed targets and profile again before sending individual Jellyfin changes.
+The response counts confirmed changes and failures, including requests that could not start within the time limit.
+An uncertain provider response can leave changes unconfirmed. Clients must refresh and avoid automatically resending the batch.
+The [reconciliation migration](../migrations/202612290002_watch_reconciliation.sql) retains the affected targets in `personal.watch_effects`.
+The database owner can resolve a batch with `personal.resolve_watch_effect(batch_uuid, proof, evidence_reference)` after verifying completion of every uncertain request (`remote_completion`) or establishing that no request can still take effect (`controlled_quiescence`).
+Interrupted batches require controlled quiescence. Active dispatches reject resolution. Resolution records the evidence in `personal.watch_reconciliations` and advances freshness for linked profiles without repeating any provider writes.
 Playback reports do write personal provider state under the [playback freshness contract](playback.md#jellyfin-identity-and-personal-state).
 Acquisition and publication share a separate playback epoch; pending or unknown effects suppress stale watched observations.
 The [client watched contract](client-api.md#watched-state) owns public values, web presentation, and read freshness.

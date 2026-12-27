@@ -149,22 +149,28 @@ struct DotLevel: View {
 struct DotMeter: View {
     let fraction: Double
     var seek = false
+    var showThumb = true
+    static func center(fraction: Double, width: CGFloat, pitch: CGFloat) -> CGFloat {
+        let inset = min(width / 2, pitch * 1.82)
+        return inset + (width - inset * 2) * min(1, max(0, CGFloat(fraction)))
+    }
     var body: some View {
         Canvas { context, size in
             let pitch = 6 * ScreenroomTheme.scale
-            let position = size.width * min(1, max(0, CGFloat(fraction)))
+            let position = seek && showThumb ? Self.center(fraction: fraction, width: size.width, pitch: pitch)
+                : size.width * min(1, max(0, CGFloat(fraction)))
             var on = Path(), off = Path()
             for x in stride(from: pitch / 2, to: size.width, by: pitch) {
                 for y: CGFloat in [-0.5, 0.5] {
                     let r = pitch * 0.355
                     let dot = CGRect(x: x - r, y: size.height / 2 + pitch * y - r, width: 2 * r, height: 2 * r)
-                    if x <= position { on.addEllipse(in: dot) } else { off.addEllipse(in: dot) }
+                    if fraction >= 1 || (fraction > 0 && x <= position) { on.addEllipse(in: dot) } else { off.addEllipse(in: dot) }
                 }
             }
             context.fill(on, with: .color(seek ? ScreenroomTheme.cream : ScreenroomTheme.status))
             context.fill(off, with: .color(.white.opacity(0.32)))
-            if seek {
-                let r = pitch * 1.32
+            if seek && showThumb && size.width > pitch {
+                let r = min(pitch * 1.32, (size.width - pitch) / 2)
                 let tip = Path(ellipseIn: CGRect(x: position - r, y: size.height / 2 - r, width: 2 * r, height: 2 * r))
                 context.stroke(tip, with: .color(.black), lineWidth: pitch)
                 context.fill(tip, with: .color(ScreenroomTheme.error))
@@ -227,7 +233,7 @@ struct DotGlyph: View {
                 }
                 return
             }
-            let skip = symbol.hasSuffix(".30")
+            let skip = symbol.hasSuffix(".10")
             let pitch = bounds.height / (clock ? 7 : skip ? 19 : 17)
             var path = Path()
             func dot(_ x: Int, _ y: Int) {
@@ -254,14 +260,14 @@ struct DotGlyph: View {
                 }
             }
             switch symbol {
-            case "gobackward.30", "goforward.30":
-                let f = symbol == "goforward.30" ? -1 : 1
+            case "gobackward.10", "goforward.10":
+                let f = symbol == "goforward.10" ? -1 : 1
                 for i in 0...34 {
                     let a = -1.57 + Double(i) * 0.135
                     dot(9 + f * Int((8 * cos(a)).rounded()), 10 + Int((8 * sin(a)).rounded()))
                 }
                 for i in 1...2 { dot(9 + f * i, 2 - i); dot(9 + f * i, 2 + i) }
-                digits("30", at: 4, y: 7)
+                digits("10", at: 4, y: 7)
             case "pause.fill":
                 for x in [3,4,5,11,12,13] { line(x,2,x,14) }
             case "chevron.left": line(1,8,15,8); line(1,8,7,2); line(1,8,7,14)

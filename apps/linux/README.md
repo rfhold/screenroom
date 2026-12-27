@@ -140,7 +140,7 @@ Metadata choices and credits still consume their continuations before display.
 The default `native-ui` feature requires the real GTK/GStreamer libraries.
 The headless library target tests presentation, navigation, pagination, timeline offsets, final positions, and report order without those libraries.
 
-The player places 30-second skips around Play/Pause below the dotted timeline. Hover or focus the timeline to see a timestamp. Wider windows show volume beside mute and a shortcut to subtitles. Playback settings always offer volume, audio and subtitle choices, including Off. Fullscreen sits at the right end of the transport row.
+The player places ten-second skips around Play/Pause below the dotted timeline. Hover or focus the timeline to see a timestamp. Wider windows show volume beside mute and a shortcut to subtitles. Playback settings always offer volume, audio and subtitle choices, including Off. Fullscreen sits at the right end of the transport row.
 One press of **Play** or **Resume** starts fullscreen playback in the main window.
 Dots indicate a wait for video. Screen readers receive the status “Loading video”.
 Controls fade after three idle seconds of playback, even after keyboard or remote navigation.

@@ -2,16 +2,25 @@
   import Poster from './Poster.svelte';
   import type { Item } from '../core/models';
   import { cardLabels } from '../core/card-labels';
-  let { item, href, seasonContext = false, wide = false }: { item: Item; href: string; seasonContext?: boolean; wide?: boolean } = $props();
+  let { item, href, selected = false, seasonContext = false, wide = false, onSelect }: {
+    item: Item; href: string; selected?: boolean; seasonContext?: boolean; wide?: boolean; onSelect?: () => void;
+  } = $props();
+  function select(event: MouseEvent) {
+    if (!onSelect || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onSelect();
+  }
   const labels = $derived(cardLabels(item, seasonContext));
   const subtitle = $derived(item.kind === 'Movie' && !item.year ? '' : labels.subtitle);
   const description = $derived([
     labels.heading, item.kind, item.kind === 'Episode' ? subtitle : item.meta || item.year,
-    item.watched === true && 'Watched', item.progress && `Playback progress ${item.progress}%`
+    item.watched == null ? '' : item.watched ? 'Watched' : 'Unwatched', item.progress && `Playback progress ${item.progress}%`,
+    selected && onSelect && 'Select again to show season details'
   ].filter(Boolean).join(' · '));
 </script>
 
-<a class="card" class:wide class:episode={seasonContext} {href} aria-label={description} title={description}>
+<a class="card" class:wide class:episode={seasonContext} {href} onclick={select} aria-current={selected ? 'page' : undefined}
+  aria-label={description} title={description}>
   <Poster {item} heading={labels.heading} {wide} landscape={seasonContext} lazy />
   <span class="caption">
     <span class="title">{#if labels.number}{#if labels.primary}<span class="series-name">{labels.primary}</span>{/if}<span class="episode-number">{labels.number}</span>{:else}{labels.primary}{/if}</span>
@@ -26,6 +35,7 @@
 <style>
   .card { display: block; text-decoration: none; min-width: 0; border-radius: .625rem; color: inherit; scroll-margin-block: 4.5rem .5rem; }
   .card:hover :global(.art) { filter: brightness(1.12); }
+  .card[aria-current] :global(.art) { outline: 2px solid var(--system); outline-offset: 3px; }
   .card:focus-visible { outline: none; }
   .card:focus-visible :global(.art), .wide:focus-visible { outline: 2px solid var(--you); outline-offset: 3px; }
   .wide:focus-visible :global(.art) { outline: none; }

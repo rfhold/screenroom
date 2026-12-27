@@ -41,6 +41,8 @@ domain_types = {
     or qualified.startswith("screenroom.playback_gateway.v1.")
 }
 domain_types["screenroom.user.v1.Page"] = "Page"
+domain_types["screenroom.user.v1.WatchPlanResponse"] = "WatchPlan"
+domain_types["screenroom.user.v1.SetWatchedResponse"] = "WatchResult"
 enum_types = {f"{namespace}.{name}" for namespace, name, _ in enums}
 # Fields added after native and Web clients shipped; records built without them stay valid.
 additive_fields = {
@@ -61,7 +63,7 @@ for namespace, name, variants in enums:
         out += [f'    #[serde(rename = "{value}")]', f"    {variant},"]
     out += ["}", ""]
 for namespace, name, body in messages:
-    if name.endswith(("Request", "Response")) and name != "SearchRequest" and namespace != "screenroom.playback_gateway.v1":
+    if f"{namespace}.{name}" not in domain_types:
         continue
     out += ["#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]", '#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]', f"pub struct {domain_types[f'{namespace}.{name}']} {{"]
     for mode, kind, field in re.findall(r"\b(?:(optional|repeated)\s+)?([\w.]+)\s+(\w+)\s*=\s*\d+;", body):
