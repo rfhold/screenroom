@@ -11,6 +11,7 @@ swiftc "$apple/Sources/Home/PairingLink.swift" "$apple/Tests/PairingLinkTests.sw
     -o "$apple/build/catalog-state/pairing-tests"
 "$apple/build/catalog-state/pairing-tests"
 swiftc -D DEBUG "$apple/Sources/Home/Catalog.swift" "$apple/Sources/Home/Servers.swift" "$apple/Tests/CatalogStateTests.swift" \
+    "$apple/Sources/Home/LoginMemory.swift" \
     "$root/target/client-core/bindings/ScreenroomClientCore.swift" \
     -Xcc "-fmodule-map-file=$root/target/client-core/bindings/ScreenroomClientCoreFFI.modulemap" \
     -L "$root/target/client-core/apple/macos" -lscreenroom_client_core \

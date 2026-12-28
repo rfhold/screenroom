@@ -40,6 +40,10 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     private var renderedFirstFrame = false
     private var applying = false
     private var fallbackUsed = false
+    private var retriedMedia = false
+    private var installed = false
+    private var resumeAfterRecovery = false
+    private var recovering by mutableStateOf(false)
     private var reportBlocked = false
     private var personalUncertain = false
     private var createPending = true
@@ -84,7 +88,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     val canControl get() = active && !busy && !reportBlocked && updateRequest == null && session?.transport != null && !failedMedia
     val canRetryCreate get() = createPending && !busy && active
     val canRetryTransport get() = updateRequest != null && !personalUncertain && !busy && active
-    val canFallback get() = active && failedMedia && !fallbackUsed && !reportBlocked && !busy && updateRequest == null && session?.transport != null
+    val canFallback get() = active && failedMedia && !recovering && !fallbackUsed && !reportBlocked && !busy && updateRequest == null && session?.transport != null
 
     private inner class PlaybackListener(private val revisionGeneration: Int) : Player.Listener {
         private val current get() = active && generation == revisionGeneration
@@ -97,7 +101,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             if (!current) return
             playing = isPlaying
             paused = !player.playWhenReady
-            if (applying || busy || reportBlocked) return
+            if (applying || busy || reportBlocked || failedMedia) return
             if (isPlaying && !started) {
                 started = true
                 event(PlaybackEventKind.STARTED)
@@ -106,27 +110,63 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!current) return
             paused = !playWhenReady
-            if (preview == null && !applying && !busy && !reportBlocked && started && player.playbackState != Player.STATE_ENDED)
+            if (preview == null && !applying && !busy && !reportBlocked && !failedMedia && started && player.playbackState != Player.STATE_ENDED)
                 event(if (playWhenReady) PlaybackEventKind.RESUMED else PlaybackEventKind.PAUSED)
         }
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             if (current && preview == null && reason == Player.DISCONTINUITY_REASON_SEEK && !applying && canControl && started) event(PlaybackEventKind.SEEKED)
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (!current) return
+            if (!current || failedMedia) return
             buffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_ENDED && preview == null) stop("ended")
         }
         override fun onPlayerError(error: PlaybackException) {
-            if (!current) return
+            if (!current || failedMedia) return
+            resumeAfterRecovery = if (preview != null) resumeAfterPreview else player.playWhenReady
+            val target = currentPosition()
+            detachedPosition = target
             failedMedia = true
-            if (preview != null) detachedPosition = origin
             discardPreview()
-            buffering = false
             player.pause()
-            message = if (canFallback) "Could not play this video. Try compatible playback in Settings."
-                else "Could not play this video. Check playback status in Settings."
+            if (!retriedMedia && !busy && !reportBlocked && updateRequest == null && session?.transport != null &&
+                error.errorCode in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+                retriedMedia = true
+                recovering = true
+                buffering = true
+                work.launch {
+                    delay(1000)
+                    if (!current || !recovering) return@launch
+                    recovering = false
+                    buffering = false
+                    if (busy || reportBlocked || updateRequest != null) {
+                        mediaFailure()
+                        return@launch
+                    }
+                    applying = true
+                    try {
+                        player.seekTo(mediaPosition(target, offset))
+                        detachedPosition = null
+                        failedMedia = false
+                        message = ""
+                        player.playWhenReady = resumeAfterRecovery
+                        player.prepare()
+                    } catch (_: IllegalStateException) {
+                        detachedPosition = target
+                        failedMedia = true
+                        player.pause()
+                        mediaFailure()
+                    } finally { applying = false }
+                }
+            } else mediaFailure()
         }
+    }
+
+    private fun mediaFailure() {
+        buffering = false
+        message = if (canFallback) "Could not play this video. Try compatible playback in Settings."
+            else "Could not play this video. Check playback status in Settings."
     }
 
     init {
@@ -193,6 +233,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             return
         }
         reportBlocked = false
+        recovering = false
         generation++
         applying = true
         try {
@@ -203,16 +244,18 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             val sidecarSelected = value.tracks.any { it.selected && it.available && it.subtitleMode == PlaybackSubtitleMode.WEBVTT && it.mediaUrl != null }
             player.trackSelectionParameters = TrackSelectionParameters.Builder().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !sidecarSelected).build()
             player.setMediaItem(mediaItem(value), mediaPosition(position, offset))
-            player.prepare()
-            player.playWhenReady = play
+            installed = true
             failedMedia = false
             message = ""
+            player.playWhenReady = play
+            player.prepare()
         } finally { applying = false }
     }
 
     private fun block(text: String, personal: Boolean = false) {
         if (personal) personalUncertain = true
         reportBlocked = true
+        recovering = false
         applying = true
         detachedPosition = currentPosition()
         discardPreview()
@@ -255,8 +298,16 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     }
 
     fun retryCreate() { if (canRetryCreate) { busy = true; enqueue { create() } } }
-    fun togglePlay() { if (preview != null) finishPreview(true) else if (canControl) changePlaying(!player.playWhenReady) }
+    fun togglePlay() {
+        if (recovering) changePlaying(!resumeAfterRecovery)
+        else if (preview != null) finishPreview(true)
+        else if (canControl) changePlaying(!player.playWhenReady)
+    }
     fun changePlaying(value: Boolean) {
+        if (recovering && active) {
+            resumeAfterRecovery = value
+            return
+        }
         if (!canControl) return
         if (preview != null) finishPreview(true, value)
         else if (value) player.play() else player.pause()
@@ -326,7 +377,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     fun fallback() { if (canFallback) { fallbackUsed = true; update(null, true, currentPosition()) } }
     private fun update(choices: PlaybackTrackChoices?, fallback: Boolean, target: Long, resume: Boolean = player.playWhenReady) {
         val value = session ?: return
-        if (!active || busy || reportBlocked || updateRequest != null) return
+        if (!active || busy || recovering || reportBlocked || updateRequest != null) return
         updateRequest = UpdatePlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
             value.transportRevision, target.toString(), choices, fallback.takeIf { it })
         busy = true
@@ -379,13 +430,14 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     fun stop(reason: String) {
         if (!active) return
         completed = reason == "ended"
-        val finalPosition = lifetime.stop(if (completed) duration ?: currentPosition() else currentPosition())
+        if (installed) position = lifetime.stop(if (completed) duration ?: currentPosition() else currentPosition())
+        else lifetime.stopBeforeInstall()
         discardPreview()
         generation++
+        recovering = false
         playing = false
         paused = true
         buffering = false
-        position = finalPosition
         listener?.let(player::removeListener)
         listener = null
         player.stop()
@@ -403,16 +455,20 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             }
         }
         enqueue {
-                val value = session
-                if (value != null) {
-                    val finalSequence = if (sequence < UInt.MAX_VALUE) sequence + 1u else sequence
-                    stopRequest = StopPlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
-                        finalSequence, value.transportRevision, finalPosition.toString(), reason)
-                    sendStop()
-                } else {
-                    message = "Playback stopped on this device. Could not confirm whether the session closed on the server."
-                    closeGateway()
-                }
+            val value = session
+            val finalPosition = lifetime.finalPosition ?: value?.transport?.startPositionMs?.let {
+                runCatching { playbackMilliseconds(it) }.getOrNull()
+            }
+            if (value != null && finalPosition != null) {
+                position = lifetime.stop(finalPosition)
+                val finalSequence = if (sequence < UInt.MAX_VALUE) sequence + 1u else sequence
+                stopRequest = StopPlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
+                    finalSequence, value.transportRevision, finalPosition.toString(), reason)
+                sendStop()
+            } else {
+                message = "Playback stopped on this device. Could not confirm whether the session closed on the server."
+                closeGateway()
+            }
         }
     }
 

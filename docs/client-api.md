@@ -47,7 +47,9 @@ Shells use server records for libraries, provider presence and status, search ca
 They render generic records rather than fixture identifiers, title-specific branches, or client-authored provider and legal notices.
 Application icons, system glyphs, themes, protocol-control labels, and generic image placeholders remain UI concerns.
 
-Call `AccountService.SignIn` with `status` before personal reads. A device can request `pair`, show the returned code and URL, then `poll` with its private transaction while the user approves the code in a signed-in browser. Never put the polling secret or session token in a URL. Use `with_session` to construct a fresh client. Send its bearer token only to the configured origin, including artwork requests. Clear personal views, pending commands and caches on account changes. Revoke the session with `logout`.
+For a new sign-in, call `AccountService.SignIn` with `status` before personal reads. A device can request `pair`, show the returned code and URL, then `poll` with its private transaction while the user approves the code in a signed-in browser. Never put the polling secret or session token in a URL. Use `with_session` to construct a fresh client. Send its bearer token only to the configured origin, including artwork requests. Clear personal views, pending commands and caches on account changes. Revoke the session with `logout`.
+
+Native apps remember the active account and its server-issued session in device-protected storage. On launch, check the selected origin, rebuild the authenticated client, and confirm the enabled account with `Manage` before opening the catalog. Preserve the login through temporary connection failures. Clear it on sign-out, revocation or expiry. An explicit endpoint override bypasses saved logins. Remembering a login never extends its server-side lifetime.
 
 Pairing screens also render a QR code locally. It points to the sign-in page with the short approval code in the URL fragment (`/signin#pair=XXXX-XXXX`). The browser removes the fragment and asks the signed-in user to confirm the code. Scanning alone grants no access. The original five-minute expiry applies even if someone scans the code again.
 
@@ -164,7 +166,8 @@ The core allows 30 seconds for preparation and 10 seconds for other playback cal
 A lost heartbeat response allows up to seven additional seconds for a read-only session check.
 These deadlines apply independently of the catalog client's timeout.
 Playback calls serialize through the mutation gate and retain no completed-read cache.
-The core never retries mutations automatically.
+If CreatePlaybackSession returns an unclassified gRPC Unavailable or DeadlineExceeded, the core retries once after 350 ms with the same UUID and body inside the original 30 seconds.
+This lets the gateway return an existing receipt. Authorization errors, conflicts, cancellation and personal playback reports never trigger this retry.
 Explicit same-session retries retain the exact mutation UUID and body in memory; reload supplies no journal recovery.
 Ambiguous reports require a session-state check, not automatic replay.
 Cancellation ends local waits; it does not prove that a provider mutation stopped.

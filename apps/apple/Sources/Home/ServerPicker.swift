@@ -38,6 +38,7 @@ struct ServerPicker: View {
                     Text(session.message).foregroundStyle(ScreenroomTheme.error)
                         .accessibilityIdentifier("server.error")
                 }
+                if !session.storageWarning.isEmpty { Text(session.storageWarning) }
                 Button("Connect", action: connect)
                     .accessibilityIdentifier("server.connect")
                     .buttonStyle(DotButtonStyle(kind: .primary))

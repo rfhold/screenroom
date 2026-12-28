@@ -70,6 +70,28 @@ impl w::playback_service_server::PlaybackService for Double {
         assert!(r.metadata().contains_key("x-screenroom-user-id"));
         let request = r.into_inner();
         self.creates.lock().unwrap().push(request.clone());
+        if request.item_id == "lost-reply"
+            && self
+                .creates
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.item_id == request.item_id)
+                .count()
+                == 1
+        {
+            return Err(Status::deadline_exceeded("lost reply"));
+        }
+        if request.item_id == "conflict" {
+            return Err(Status::already_exists("playback_conflict"));
+        }
+        if request.item_id == "provider-deadline" {
+            return Err(Status::deadline_exceeded("upstream_unavailable"));
+        }
+        if request.item_id == "cancel" {
+            self.consumed.notify_one();
+            return Err(Status::unavailable("lost reply"));
+        }
         if request.item_id == "ambiguous" {
             return Err(Status::unavailable("private-secret"));
         }
@@ -211,7 +233,7 @@ async fn confirmed_report_preserves_consumed_command_but_identity_change_and_can
     task.abort();
 }
 #[tokio::test]
-async fn dedicated_deadline_no_mutation_replay_exact_explicit_retry_and_cancellation() {
+async fn dedicated_deadline_exact_create_recovery_no_report_replay_and_cancellation() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let double = Double::default();
@@ -262,18 +284,49 @@ async fn dedicated_deadline_no_mutation_replay_exact_explicit_retry_and_cancella
     );
     assert_eq!(double.creates.lock().unwrap()[0].start_policy, 3);
     request.item_id = "ambiguous".into();
-    for _ in 0..2 {
-        assert!(matches!(
-            client
-                .clone()
-                .create_playback_session(request.clone())
-                .await,
-            Err(ClientError::PlaybackUncertain)
-        ));
-    }
+    assert!(matches!(
+        client
+            .clone()
+            .create_playback_session(request.clone())
+            .await,
+        Err(ClientError::PlaybackUncertain)
+    ));
     let requests = double.creates.lock().unwrap().clone();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[1], requests[2]);
+    request.item_id = "lost-reply".into();
+    assert!(
+        client
+            .clone()
+            .create_playback_session(request.clone())
+            .await
+            .unwrap()
+            .session
+            .is_some()
+    );
+    let requests = double.creates.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[3], requests[4]);
+    request.item_id = "conflict".into();
+    assert!(matches!(
+        client
+            .clone()
+            .create_playback_session(request.clone())
+            .await,
+        Err(ClientError::Playback {
+            code: PlaybackErrorCode::PlaybackConflict
+        })
+    ));
+    assert_eq!(double.creates.lock().unwrap().len(), 6);
+    request.item_id = "provider-deadline".into();
+    assert!(matches!(
+        client
+            .clone()
+            .create_playback_session(request.clone())
+            .await,
+        Err(ClientError::PlaybackUncertain)
+    ));
+    assert_eq!(double.creates.lock().unwrap().len(), 7);
     assert!(matches!(
         client
             .clone()
@@ -331,19 +384,20 @@ async fn dedicated_deadline_no_mutation_replay_exact_explicit_retry_and_cancella
     assert_eq!(*double.reports.lock().unwrap(), [8, 9, 10]);
     assert_eq!(*double.checks.lock().unwrap(), 3);
     let pending = tokio::spawn(client.clone().create_playback_session(request.clone()));
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    double.consumed.notified().await;
     client.cancel_all();
     assert!(matches!(
         pending.await.unwrap(),
         Err(ClientError::PlaybackUncertain)
     ));
     let pending = tokio::spawn(client.clone().create_playback_session(request));
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    double.consumed.notified().await;
     let _ = client.clone().set_jellyfin_link(ID.into(), ID.into()).await;
     assert!(matches!(
         pending.await.unwrap(),
         Err(ClientError::PlaybackUncertain)
     ));
+    assert_eq!(double.creates.lock().unwrap().len(), 9);
     task.abort();
 }
 

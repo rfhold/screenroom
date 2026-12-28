@@ -258,6 +258,8 @@ final class NativePlayback {
     private var pendingPreview: Int64?
     private var previewMoved = false
     private var endObserver: NSObjectProtocol?
+    private var failureObserver: NSObjectProtocol?
+    private var failedItemError: NSError?
     private let resumeFraction: Double?
     private let runtimeHint: Int64
     var displayDuration: Int64 { installedRevision == 0 ? runtimeHint : duration }
@@ -298,14 +300,16 @@ final class NativePlayback {
     private var started = false
     private var personalUncertain = false
     private var fallbackUsed = false
+    private var recoveryUsed = false
     private var loop: Task<Void, Never>?
     private var generation = 0
     private var finalPosition: Int64?
+    private var hasPosition = false
     private var exitReason = "player_exit"
     private var ticks = 0
     private let prepareTransport: ((PlaybackTransport) async throws -> Void)?
     private let readPosition: (() -> Double)?
-    private let seekTransport: ((Double) async -> Void)?
+    private let seekTransport: ((Double) async -> Bool)?
 
     var diagnosticValue: String? {
         guard ProcessInfo.processInfo.environment["SCREENROOM_PLAYBACK_DIAGNOSTICS"] == "1" else { return nil }
@@ -360,7 +364,7 @@ final class NativePlayback {
     init(client: Client, itemID: String, scope: SourceLibraryScope, startPolicy: PlaybackStartPolicy = .resume,
          progress: Double? = nil, runtime: UInt32? = nil,
          prepareTransport: ((PlaybackTransport) async throws -> Void)? = nil,
-         readPosition: (() -> Double)? = nil, seekTransport: ((Double) async -> Void)? = nil) {
+         readPosition: (() -> Double)? = nil, seekTransport: ((Double) async -> Bool)? = nil) {
         self.client = client
         resumeFraction = startPolicy == .resume ? progress.flatMap { $0 > 0 && $0 < 100 ? $0 / 100 : nil } : nil
         runtimeHint = Int64(runtime ?? 0) * 1000
@@ -391,8 +395,14 @@ final class NativePlayback {
     }
 
     func start() async {
-        guard session == nil, !busy, !closed else { return }
+        guard session == nil, !busy, !closed, !Task.isCancelled else { return }
         busy = true
+        // A disappearing SwiftUI task must not cancel an accepted create before we can Stop it.
+        await Task { await self.prepareSession() }.value
+    }
+
+    private func prepareSession() async {
+        guard !closed else { busy = false; return }
         blocked = false
         message = ""
         var stage = NativePlaybackPreparationPhase.audioSession
@@ -409,16 +419,20 @@ final class NativePlayback {
             recordPreparation(stage, stage: stage)
             guard let value = result.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(value)
+            if let transport = value.transport {
+                position = try PlaybackTimeline.milliseconds(transport.startPositionMs)
+                hasPosition = true
+            }
             if closed {
+                finalPosition = position
                 busy = false
-                await sendStop()
                 return
             }
             stage = .install
             recordPreparation(stage, stage: stage)
             try await install(value)
             busy = false
-            if mediaPositionReady && !closed && !blocked { await toggle() }
+            if installedRevision != 0 && !closed && !blocked { await toggle() }
             recordPreparation(.done, stage: .done)
         } catch {
             blocked = true
@@ -472,26 +486,36 @@ final class NativePlayback {
         sequence = max(sequence, value.lastAcceptedSequence)
     }
 
-    private func install(_ value: PlaybackSession) async throws {
+    private func install(_ value: PlaybackSession, recoveryPosition: Int64? = nil) async throws {
         guard !closed else { return }
         try accept(value)
         guard usable(value), let transport = value.transport else {
             suspend("Playback is unavailable, or Screenroom couldn’t confirm your watch progress. Check playback status or stop playback.")
             return
         }
-        guard installedRevision != transport.revision else { return }
+        guard recoveryPosition != nil || installedRevision != transport.revision else { return }
         let nextOffset = try PlaybackTimeline.milliseconds(transport.timelineOffsetMs)
-        let start = try PlaybackTimeline.milliseconds(transport.startPositionMs)
+        let start = try recoveryPosition ?? PlaybackTimeline.milliseconds(transport.startPositionMs)
         let length = try transport.durationMs.map(PlaybackTimeline.milliseconds) ?? 0
         guard let url = URL(string: transport.mediaUrl) else { throw CocoaError(.coderReadCorrupt) }
         player.pause()
         mediaPositionReady = false
+        failedItemError = nil
         if let prepareTransport { try await prepareTransport(transport) }
         else {
             if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+            if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
             let media = AVPlayerItem(url: url)
             player.replaceCurrentItem(with: media)
             let identity = ObjectIdentifier(media)
+            failureObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+                object: media, queue: .main) { [weak self] notification in
+                let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+                Task { @MainActor in
+                    guard let self, let current = self.player.currentItem, ObjectIdentifier(current) == identity else { return }
+                    self.failedItemError = error ?? (current.error as NSError?) ?? (CocoaError(.fileReadUnknown) as NSError)
+                }
+            }
             endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                 object: media, queue: .main) { [weak self] _ in
                 Task { @MainActor in
@@ -503,13 +527,19 @@ final class NativePlayback {
         }
         guard !closed else { return }
         offset = nextOffset
-        position = start
         duration = length
         installedRevision = transport.revision
         let current = generation
-        await seekMedia(PlaybackTimeline.transport(position: start, offset: offset))
+        let sought = await seekMedia(PlaybackTimeline.transport(position: start, offset: offset))
         guard !closed, generation == current else { return }
-        mediaPositionReady = true
+        if sought, failedItemError == nil, player.currentItem?.status != .failed {
+            position = start
+            hasPosition = true
+            mediaPositionReady = true
+        } else {
+            failedItemError = failedItemError ?? (player.currentItem?.error as NSError?) ?? (CocoaError(.fileReadUnknown) as NSError)
+            if recoveryPosition != nil { throw CocoaError(.fileReadUnknown) }
+        }
         if prepareTransport == nil, let item = player.currentItem,
            let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) {
             guard !closed, player.currentItem === item else { return }
@@ -559,16 +589,58 @@ final class NativePlayback {
         message = text
     }
 
-    private func checkMediaFailure() {
-        guard !blocked, !closed, player.currentItem?.status == .failed else { return }
+    private func checkMediaFailure() async {
+        guard failedItemError != nil || player.currentItem?.status == .failed else { return }
+        await mediaFailed(failedItemError ?? (player.currentItem?.error as NSError?))
+    }
+
+    private static func transient(_ error: Error?) -> Bool {
+        var cause = error as NSError?
+        for _ in 0..<4 {
+            guard let current = cause else { break }
+            if current.domain == NSURLErrorDomain {
+                return [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+                        NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed].contains(current.code)
+            }
+            cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    func mediaFailed(_ error: Error?) async {
+        guard !busy, !blocked, !closed, !previewing else { return }
+        if !recoveryUsed, Self.transient(error), let value = session, usable(value),
+           updateRequest == nil, value.transport?.revision == installedRevision, position >= offset {
+            recoveryUsed = true
+            busy = true
+            let resume = !paused
+            player.pause()
+            message = "Connection interrupted. Retrying video…"
+            defer { busy = false }
+            do {
+                try await Task.sleep(for: .milliseconds(750))
+                guard !closed else { return }
+                try await install(value, recoveryPosition: position)
+                guard !closed, !blocked, mediaPositionReady else { return }
+                if failedItemError == nil && player.currentItem?.status != .failed {
+                    if resume {
+                        paused = false
+                        player.play()
+                    }
+                    return
+                }
+            } catch {
+                guard !closed else { return }
+            }
+        }
         suspend(canFallback
             ? "This video won’t play. Try compatible playback or check playback status."
             : "This video won’t play. Check playback status or stop playback.")
     }
 
     private func capturePosition() {
-        guard !previewing, finalPosition == nil, installedRevision != 0,
-              readPosition != nil || (mediaPositionReady && player.currentItem?.status == .readyToPlay) else { return }
+        guard !previewing, mediaPositionReady, failedItemError == nil, finalPosition == nil, installedRevision != 0,
+              readPosition != nil || player.currentItem?.status == .readyToPlay else { return }
         let seconds = readPosition?() ?? player.currentTime().seconds
         if seconds.isFinite {
             position = PlaybackTimeline.logical(seconds: seconds, offset: offset)
@@ -576,12 +648,26 @@ final class NativePlayback {
         }
     }
 
-    private func seekMedia(_ seconds: Double) async {
-        if let seekTransport { await seekTransport(seconds) }
-        else {
-            await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
-        }
+    private func seekMedia(_ seconds: Double) async -> Bool {
+        if let seekTransport { return await seekTransport(seconds) }
+        return await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
+
+    private func confirmSeek(_ seconds: Double) async -> Bool {
+        let current = generation
+        busy = true
+        mediaPositionReady = false
+        let sought = await seekMedia(seconds)
+        busy = false
+        guard !closed, current == generation else { return false }
+        guard sought, failedItemError == nil, player.currentItem?.status != .failed else {
+            await mediaFailed(failedItemError ?? (player.currentItem?.error as NSError?))
+            return false
+        }
+        mediaPositionReady = true
+        return true
+    }
+
     private func beginLoop() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
@@ -590,7 +676,7 @@ final class NativePlayback {
                 guard let self, !self.closed else { return }
                 self.waitingForMedia = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.capturePosition()
-                self.checkMediaFailure()
+                await self.checkMediaFailure()
                 if self.mediaPositionReady, !self.paused, !self.previewing, self.player.currentItem?.status == .readyToPlay,
                    let length = self.player.currentItem?.duration.seconds, length.isFinite, length > 0,
                    self.player.currentTime().seconds >= length {
@@ -614,12 +700,12 @@ final class NativePlayback {
         guard !previewing, !busy, !blocked, !closed, session != nil else { return }
         guard sequence < UInt32.max else { await close(reason: "sequence_exhausted"); return }
         if paused {
-            checkMediaFailure()
-            guard !blocked else { return }
+            await checkMediaFailure()
+            guard !blocked, !closed else { return }
             let kind: PlaybackEventKind = started ? .resumed : .started
             started = true
             await report(kind, intendedPaused: false)
-            checkMediaFailure()
+            await checkMediaFailure()
             guard !blocked, !closed else { return }
             paused = false
             player.play()
@@ -684,13 +770,8 @@ final class NativePlayback {
         let restore = previewMoved
         clearPreview()
         if restore {
-            busy = true
-            mediaPositionReady = false
             let seconds = PlaybackTimeline.transport(position: position, offset: offset)
-            await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000),
-                              toleranceBefore: .zero, toleranceAfter: .zero)
-            mediaPositionReady = !closed
-            busy = false
+            guard await confirmSeek(seconds) else { return }
         }
         if !closed && !blocked && !paused { player.play() }
     }
@@ -709,6 +790,7 @@ final class NativePlayback {
         guard !busy, !blocked, !closed, installedRevision != 0 else { return }
         let wasPlaying = !paused
         let resume = previewing && wasPlaying
+        capturePosition()
         clearPreview()
         pendingSeekDiagnostic = nil
         let target = max(0, min(duration > 0 ? duration : 922_337_203_685_477, milliseconds))
@@ -723,18 +805,12 @@ final class NativePlayback {
             if wasPlaying && paused && !closed && !blocked && updateRequest == nil { await toggle() }
             return
         }
-        busy = true
-        let current = generation
         let mediaTarget = PlaybackTimeline.transport(position: target, offset: offset)
         recordSeekDispatch(diagnostic, target: target, media: mediaTarget * 1000)
-        mediaPositionReady = false
-        await seekMedia(mediaTarget)
-        mediaPositionReady = !closed && generation == current
-        busy = false
-        guard !closed, generation == current else { return }
+        guard await confirmSeek(mediaTarget) else { return }
         position = target
         if ProcessInfo.processInfo.environment["SCREENROOM_PLAYBACK_DIAGNOSTICS"] == "1", let diagnostic {
-            pendingSeekDiagnostic = (diagnostic, current)
+            pendingSeekDiagnostic = (diagnostic, generation)
         }
         if started { await report(.seeked) }
         if resume && !closed && !blocked && !paused { player.play() }
@@ -784,6 +860,11 @@ final class NativePlayback {
             }
             if usable(next), next.transport != nil {
                 try await install(next)
+                guard !closed, mediaPositionReady, failedItemError == nil, player.currentItem?.status != .failed else {
+                    if !closed { suspend("The video is unavailable. Try compatible playback or stop playback.") }
+                    busy = false
+                    return
+                }
                 blocked = false
                 message = paused ? "Playback is available. Choose Play to continue." : ""
             } else { suspend("Playback is still unavailable. Stop playback. The check didn’t confirm your watch progress.") }
@@ -824,8 +905,9 @@ final class NativePlayback {
     }
 
     private func update(choices: PlaybackTrackChoices?, fallback: Bool?, target: Int64? = nil) async {
-        guard let value = session, !previewing, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
+        guard let value = session, hasPosition, !previewing, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
         if target == nil { capturePosition() }
+        else { mediaPositionReady = false }
         player.pause()
         paused = true
         let request = UpdatePlaybackSessionRequest(sessionId: value.sessionId, controlCapability: value.controlCapability,
@@ -850,10 +932,12 @@ final class NativePlayback {
             await reconcileAfterFailure()
         }
         busy = false
+        await checkMediaFailure()
     }
 
     var canRetryTransport: Bool { updateRequest != nil }
-    var canFallback: Bool { !fallbackUsed && session != nil && !closed && !personalUncertain && updateRequest == nil }
+    var canRetryStop: Bool { closed && stopRequest != nil && !stopConfirmed }
+    var canFallback: Bool { hasPosition && !fallbackUsed && session != nil && !closed && !personalUncertain && updateRequest == nil }
 
     func close(reason: String = "player_exit") async {
         guard !closed else { return }
@@ -863,6 +947,8 @@ final class NativePlayback {
         closed = true
         clearPreview()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        if let failureObserver { NotificationCenter.default.removeObserver(failureObserver); self.failureObserver = nil }
+        failedItemError = nil
         generation += 1
         player.pause()
         player.currentItem?.cancelPendingSeeks()
@@ -886,6 +972,10 @@ final class NativePlayback {
 
     private func sendStop(retry: Bool = false) async {
         guard let value = session, !busy, !stopAttempted || retry else { return }
+        guard hasPosition else {
+            message = "No playback position was available. The server will release the session when its lease expires."
+            return
+        }
         if stopRequest == nil {
             stopRequest = StopPlaybackSessionRequest(sessionId: value.sessionId, controlCapability: value.controlCapability,
                 requestId: UUID().uuidString.lowercased(), finalSequence: sequence,
@@ -2351,7 +2441,7 @@ private struct NativePlaybackContent: View {
                     if playback.closed { await playback.retryStop() }
                     else { await playback.close() }
                 }
-            }.disabled(playback.busy)
+            }.disabled(playback.busy || (playback.closed && !playback.canRetryStop))
         }
     }
 

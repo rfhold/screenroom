@@ -3,13 +3,13 @@
 A native GTK4/libadwaita catalog interface, independent of the root Rust workspace.
 The Rust client core retrieves configured real catalog data, search results, and artwork through the persistent backend.
 The shell embeds a GStreamer player and uses gateway media URLs only.
-The shared core handles account RPCs. The app keeps session credentials in memory and never contacts providers directly.
+The shared core handles account RPCs. The app never contacts providers directly.
 The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
 The app waits for your first server choice before it makes requests. The shared core binds each session to that server. Scoped requests preserve source/library context through details and continuation pages.
 
 ## Servers
 
-Enter a Screenroom hostname, IP address or HTTPS origin. Include the port if necessary, for example `media.example.org:8443`. Choose **Connect**. The app remembers this choice and opens sign-in directly next time. It never tries another address automatically.
+Enter a Screenroom hostname, IP address or HTTPS origin. Include the port if necessary, for example `media.example.org:8443`. Choose **Connect**. The app remembers this choice and checks your saved login next time. It never tries another address automatically.
 
 At sign-in, **Servers** lets you add, select or remove addresses. To replace an address, add the new one and remove the old one. If you remove the active server, choose another address to continue. From **Settings** → **Account** → **Servers**, confirm sign-out first. The app ends playback and signs out on the old server before you switch.
 
@@ -47,7 +47,11 @@ At sign-in, **Servers** lets you add, select or remove addresses. To replace an 
 
 ## Accounts and devices
 
-On trusted local servers, pick an account or enter a display name and an invitation. The first administrator needs the server claim code. Sign out before you hand the app to another person. The app discards the local session on exit.
+On trusted local servers, pick an account or enter a display name and an invitation. The first administrator needs the server claim code. **Sign out before handing the app to another person.** Closing the window keeps your login.
+
+Screenroom remembers one verified user ID and session token for the selected server. On launch it checks that the server still recognizes the same active account before showing personal information. If the check fails temporarily, choose **Retry** or **Sign out and choose server**. Signing out removes the local login even offline. If the server cannot confirm sign-out, revoke the device from another session.
+
+Screenroom first tries `systemd-creds --user` with a server-specific credential name. It selects the host key (`--with-key=host`) when encrypting. If encryption is unavailable, it tries `/usr/bin/secret-tool` (Arch: `libsecret`; Debian: `libsecret-tools`) with an unlocked Secret Service keyring. The private file `$XDG_STATE_HOME/screenroom/login.json` (default `~/.local/state/screenroom/login.json`) contains the server address, a random identifier and either the encrypted credential or a keyring reference. If neither works, a notice explains that the login lasts only for this session. Screenroom never saves a plaintext token, password or device code. Endpoint overrides, custom settings paths, test namespaces and measurements bypass remembered logins.
 
 For browser sign-in, choose **Get device code**. Scan the QR code or visit the address and enter the code manually. Sign in and confirm the code. Screenroom draws the QR code locally. It contains the server’s HTTPS `/signin` address and the short code in the URL fragment. HTTP works only for loopback addresses. The address and code remain available for manual entry.
 
@@ -182,7 +186,7 @@ Decoded frames stay in GPU buffers up to the screen. The diagnostics line and th
 
 **Quality** in Settings and the player offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts for this session.
 A server without this feature shows a short note instead.
-If the original fails or shows no picture within 20 seconds, the player requests one conversion and preserves the position.
+On a read interruption, early end or converted video startup timeout, the player can reconnect once to the same stream, keeping the logical position and pause state. If the original still fails or shows no picture within 20 seconds, the player requests one conversion and preserves the position.
 Screen readers announce this attempt.
 The player buffers up to 20 seconds or 128 MiB. It pauses when little is left and resumes by itself.
 
@@ -204,7 +208,7 @@ Hardware decoding without copies shows a decoder marked `hardware` and memory `D
 
 Close, Escape, background, profile change, app disposal, or player replacement stops local media immediately.
 No picture-in-picture or background playback exists.
-The control actor submits the fixed final logical position after any prior control operation.
+The control actor submits the fixed final logical position after any prior control operation. If you exit during startup, it uses the gateway’s start position when available. Without a known position it leaves cleanup to lease expiry.
 An application hold permits bounded control cleanup after the last window closes.
 An ambiguous final report triggers a state read, not a repeated personal write.
 Lease expiry handles abandoned sessions and remote cleanup that fails.
@@ -219,7 +223,7 @@ Heartbeats run every 15 seconds. Progress reports run every 10 seconds while pla
 Transport offsets apply once; backward seeks preserve event sequence order.
 The seek slider spans zero through the logical duration.
 A target before the current transport offset requests a new gateway timeline at that exact logical position.
-The player preserves that target for exact retries and final stop reports.
+The player preserves that target for exact retries. Until the seek succeeds, recovery and final stop reports use the last confirmed position.
 
 Native playback requires a gateway media endpoint and a Jellyfin profile link for the active personal or household history. When the server reports a changed profile revision, the app stops playback and discards personal views, artwork and navigation history.
 Source support does not prove Linux runtime, codec, subtitle synchronization, or live-provider acceptance.

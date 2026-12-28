@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct ScreenroomApp: App {
+    @State private var session: AppleSession
+
     init() {
         #if !DEBUG
         #if os(iOS)
@@ -14,17 +16,20 @@ struct ScreenroomApp: App {
         let environment = Bundle.main.object(forInfoDictionaryKey: "ScreenroomTelemetryEnvironment") as? String ?? "production"
         _ = initializeClientTelemetry(platform: platform, environment: environment)
         #endif
+        _session = State(initialValue: AppleSession())
     }
 
     var body: some Scene {
-        WindowGroup {
-            AccountRoot()
-                #if os(macOS)
-                .frame(minWidth: 320, minHeight: 480)
-                #endif
-        }
         #if os(macOS)
+        Window("Screenroom", id: "screenroom") {
+            AccountRoot(session: session)
+                .frame(minWidth: 320, minHeight: 480)
+        }
         .defaultSize(width: 1200, height: 850)
+        #else
+        WindowGroup {
+            AccountRoot(session: session)
+        }
         #endif
     }
 }

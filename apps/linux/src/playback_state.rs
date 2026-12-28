@@ -74,6 +74,7 @@ pub struct Timeline {
     pub offset: u64,
     pub position: u64,
     pub duration: Option<u64>,
+    pending: Option<u64>,
     exit: Option<u64>,
 }
 
@@ -151,6 +152,23 @@ pub fn skip(from: u64, forward: bool, duration: Option<u64>) -> u64 {
 }
 
 impl Timeline {
+    pub fn stage_seek(&mut self, target: u64) {
+        self.pending = Some(target);
+    }
+    pub fn requested(&self) -> u64 {
+        self.pending.unwrap_or(self.position)
+    }
+    pub fn confirm_seek(&mut self) {
+        if let Some(target) = self.pending.take()
+            && self.exit.is_none()
+        {
+            self.position = target;
+        }
+    }
+    pub fn stage_transport(&mut self, confirmed: u64) {
+        self.stage_seek(self.position);
+        self.position = confirmed;
+    }
     pub fn at_end(&self, logical: u64) -> bool {
         self.exit.is_none() && logical > 0 && self.duration == Some(logical)
     }
@@ -186,6 +204,7 @@ impl Timeline {
             offset,
             position,
             duration,
+            pending: None,
             exit: None,
         }
     }
@@ -309,8 +328,9 @@ mod tests {
         assert_eq!(request.compatible_transcode_fallback, None);
         let exact_retry = request.clone();
         assert_eq!(exact_retry, request);
-        timeline.position = target;
-        assert_eq!(timeline.freeze(), 30_000);
+        timeline.stage_seek(target);
+        assert_eq!(timeline.requested(), 30_000);
+        assert_eq!(timeline.freeze(), 160_000);
         let transport = PlaybackTransport {
             revision: 4,
             timeline_offset_ms: "20000".into(),
@@ -319,11 +339,30 @@ mod tests {
             ..Default::default()
         };
         let mut next = Timeline::from_transport(&transport, None).unwrap();
+        next.stage_transport(timeline.position);
+        assert_eq!(next.position, 160_000);
+        assert_eq!(next.requested(), 30_000);
+        next.confirm_seek();
+        assert_eq!(next.position, 30_000);
         assert_eq!(next.seek(30_000), Some(SeekAction::Native(10_000)));
         assert_eq!(next.observe(10_000), Some(30_000));
         assert_eq!(next.observe(15_000), Some(35_000));
         assert_eq!(next.freeze(), 35_000);
         assert_eq!(next.observe(0), Some(35_000));
+    }
+
+    #[test]
+    fn pending_native_seek_never_changes_recovery_or_frozen_exit_position() {
+        let mut timeline = Timeline::new(10_000, 80_000, Some(120_000));
+        timeline.stage_seek(30_000);
+        assert_eq!(timeline.requested(), 30_000);
+        assert_eq!(timeline.position, 80_000);
+        timeline.confirm_seek();
+        assert_eq!(timeline.position, 30_000);
+        timeline.stage_seek(90_000);
+        assert_eq!(timeline.freeze(), 30_000);
+        timeline.confirm_seek();
+        assert_eq!(timeline.position, 30_000);
     }
 
     #[test]

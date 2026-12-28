@@ -3,7 +3,7 @@ use super::*;
 impl Login {
     pub(super) fn start(&self) {
         match servers::launch() {
-            Ok(Some(server)) => self.connect(server),
+            Ok(Some(server)) => self.connect(server, true),
             Ok(None) => self.server_page(None),
             Err(message) => {
                 let body = screen(self, "Server unavailable");
@@ -20,7 +20,7 @@ impl Login {
         }
     }
 
-    fn connect(&self, server: Server) {
+    fn connect(&self, server: Server, launch: bool) {
         if !cfg!(debug_assertions) && self.measurement.borrow().is_none() {
             screenroom_client_core::initialize_client_telemetry(
                 "linux".into(),
@@ -31,7 +31,7 @@ impl Login {
         }
         let mut host = self.clone();
         host.server = Some(server);
-        sign_in(&host, signin("status"));
+        remember::restore(&host, launch);
     }
 
     pub(super) fn server_action(&self, body: &gtk::Box) {
@@ -125,7 +125,7 @@ impl Login {
                             dialog.close();
                         }
                         if let Some(server) = choice {
-                            host.connect(server);
+                            host.connect(server, false);
                         } else {
                             host.server_page(None);
                         }

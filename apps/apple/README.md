@@ -19,7 +19,12 @@ The apps check the server’s sign-in mode before loading personal data. In loca
 For passkey or OIDC sign-in, choose **Get a device code**. Scan the QR code or enter the code at the address on screen.
 Confirm the code in your browser within five minutes. You can also enter it in **Settings → Profile → Approve device** on another device.
 The app creates the QR code locally. It contains the server’s sign-in address and the device code in a URL fragment.
-Session tokens stay in memory. Sign out or switch accounts from **Profile**. Closing the app requires a fresh sign-in.
+After the server confirms your account, Screenroom saves one login in this device’s Keychain.
+It contains your user ID and session token for the selected server. The app supports one window per device.
+At launch, Screenroom checks that account with the server before it opens the catalog.
+If the check fails, select **Retry** or **Sign out**. An expired or revoked session requires a fresh sign-in.
+Sign out from **Profile** to switch accounts or servers. This disables automatic sign-in even if the server is offline.
+If Keychain cannot save the login, the app shows a warning and keeps the current session in memory.
 The app talks to Screenroom through the shared client. Server administrators can assign Jellyfin profiles under **Administration**. With household history selected, the **Profile** link applies to the household.
 
 ## Core and development endpoint
@@ -44,6 +49,7 @@ The launch arguments `--SCREENROOM_API_ENDPOINT <origin>` take precedence over t
 Local sign-in requires choosing a listed account or registering. The app accepts no user ID from launch arguments or environment variables. A sign-in failure keeps the catalog closed.
 Web setup owns provider credentials and initial connection configuration. Native clients consume the public core only.
 `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates local settings files, not backend users.
+Either a launch endpoint override or a test namespace disables all login Keychain access.
 The catalog client allows 15 seconds per request. The profile client allows five seconds. Before core construction, Swift validates the endpoint:
 Debug permits HTTP only for localhost, 127.0.0.1, and ::1; Release requires HTTPS.
 Credentials, query strings, fragments, and non-root paths are rejected. Invalid configuration
@@ -148,6 +154,11 @@ Events preserve sequence order even for backward seeks.
 Active sessions send heartbeats every 15 seconds after the first Play.
 An ambiguous personal report blocks later personal reports; a read-only session check never repeats a start.
 Preparation, transport, and Stop retries retain the exact request body and mutation UUID in memory.
+After a temporary network failure, the player tries to reload the same video once at the last known position.
+It preserves pause state. The reload sends no new playback request or watch progress report.
+If the problem persists, open **Playback settings** to check status or try compatible playback when available.
+If you exit during preparation, the app waits for the server response and stops a late session at its start position.
+Without a known position, the app leaves cleanup to lease expiry to protect watch progress.
 Exit, unmount, profile change, or an inactive/background scene transition detaches media and freezes the final Stop position.
 Foreground activation does not resume the stopped owner; return to details and press Play for a new session.
 Fullscreen presentation alone preserves the session; real scene deactivation still stops playback.
@@ -158,6 +169,7 @@ After core preparation, run isolated playback lifecycle tests without a backend 
 
 ```sh
 bash apps/apple/scripts/test-native-playback.sh
+python3 apps/apple/Tests/single_scene_check.py
 SCREENROOM_CORE_PREPARED=1 SCREENROOM_STATE_LOCAL_TESTS_ONLY=1 bash apps/apple/scripts/test-catalog-state.sh
 ```
 

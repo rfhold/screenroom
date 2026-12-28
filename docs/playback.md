@@ -23,7 +23,7 @@ Native players use the same gateway contract; platform engines and lifecycle dif
 
 The gateway resolves the effective history identity from the [device session](backend.md#accounts-and-households). It checks device ownership and account generation on control requests.
 Device defaults override personal defaults, which override household defaults, independently for each setting. Empty fields and zero bitrate inherit. Explicit track selections take precedence. The client uses autoplay for the next-episode countdown.
-Device settings and remote control grants belong to the signed-in device session. Clients keep bearer tokens in memory. Signing in again creates a fresh device session and restores account and household defaults.
+Device settings and remote control grants belong to the signed-in device session. Native apps can remember a login in device-protected storage for the selected server. They validate it with the server before showing personal data. Signing out clears the local login. Server expiry and revocation still apply. Web keeps the bearer token in memory.
 Every session operation except creation also requires the session UUID and its control capability.
 Clients retain capabilities only in memory.
 Clients never log capabilities or store them in platform settings, browser storage, navigation history, or durable replay journals.
@@ -283,6 +283,7 @@ Route departure unmounts the player before destination metadata reads finish.
 The exit position remains fixed even if video detachment or a late response changes element state.
 **Check session state** performs a read; an unchanged transport preserves position and pause state.
 Create and transport retries retain their exact UUID and body in memory.
+The shared client can recover a lost Create reply with one [exact retry](client-api.md) inside the original deadline. A conflicting session keeps its lease.
 Reports never replay automatically after ambiguous failures.
 Unknown personal outcomes stop media; explicit session checks do not invent provider success.
 Page reload discards playback authority; lease expiry and durable cleanup handle abandoned sessions.

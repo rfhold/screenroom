@@ -42,6 +42,7 @@ class EndpointPolicyTest {
     @Test fun noLaunchOverrideStartsWithoutAnEndpoint() {
         assertNull(launchOptions(true) { null }.endpoint)
         assertNull(launchOptions(false) { error("Release must not read extras") }.endpoint)
+        assertEquals("e2e-default", launchOptions(true) { if (it == "SCREENROOM_E2E_SETTINGS_NAMESPACE") "default" else null }.namespace)
     }
 
     @Test fun debugAllowsOnlyExactLoopbackHttp() {

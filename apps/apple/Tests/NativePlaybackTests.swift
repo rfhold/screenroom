@@ -42,6 +42,7 @@ private actor PlaybackProbe {
         case "cleanup": pendingCleanup = true
         case "uncertainStop": uncertainStop = true
         case "delay": delayCreate = true
+        case "noTransport": session.transport = nil
         case "delayReport": delayReport = true
         default: preconditionFailure()
         }
@@ -49,6 +50,7 @@ private actor PlaybackProbe {
     func create(_ request: CreatePlaybackSessionRequest) async throws -> CreatePlaybackSessionResponse {
         creates.append(request)
         if delayCreate { await withCheckedContinuation { createGate = $0 } }
+        try Task.checkCancellation()
         if let code = typedCreateFailure {
             typedCreateFailure = nil
             throw ClientError.Playback(code: code)
@@ -69,6 +71,10 @@ private actor PlaybackProbe {
         updates.append(request)
         if failUpdate { failUpdate = false; throw CocoaError(.fileReadUnknown) }
         session = fixtureSession(revision: 2)
+        if let target = Int64(request.positionMs), target < 10_000 {
+            session.transport?.timelineOffsetMs = "0"
+            session.transport?.startPositionMs = request.positionMs
+        }
         return UpdatePlaybackSessionResponse(session: session)
     }
     func stop(_ request: StopPlaybackSessionRequest) throws -> StopPlaybackSessionResponse {
@@ -101,15 +107,107 @@ private final class MediaProbe {
     var installs = 0
     var seeks: [Double] = []
     var seekAdjustment = 0.0
+    var seekSucceeds = true
     func owner(_ probe: PlaybackProbe) -> NativePlayback {
         NativePlayback(client: PlaybackClient(probe), itemID: "movie", scope: SourceLibraryScope(sourceId: "source", libraryId: "library"),
             prepareTransport: { _ in self.installs += 1 }, readPosition: { self.seconds },
-            seekTransport: { self.seeks.append($0); self.seconds = $0 + self.seekAdjustment })
+            seekTransport: {
+                self.seeks.append($0)
+                self.seconds = $0 + self.seekAdjustment
+                return self.seekSucceeds
+            })
     }
 }
 
 @main
 struct NativePlaybackTests {
+    @MainActor
+    static func recoveryChecks() async {
+        for playing in [true, false] {
+            let probe = PlaybackProbe()
+            let media = MediaProbe()
+            let owner = media.owner(probe)
+            await owner.prepareOnPresentation()
+            if !playing { await owner.toggle() }
+            media.seconds = 38
+            owner.preview(5_000)
+            let before = await probe.reports.count
+            media.seekSucceeds = false
+            await owner.seek(to: 5_000)
+            precondition(media.installs == 2 && media.seeks.last == 5)
+            precondition(owner.blocked && owner.paused && !owner.busy && owner.position == 48_000)
+            await owner.heartbeat()
+            await owner.close()
+            let after = await probe.reports.count
+            let stops = await probe.stops
+            precondition(after == before && stops.count == 1 && stops.first?.transportRevision == 2)
+            precondition(stops.first?.positionMs == "48000")
+        }
+        for playing in [true, false] {
+            let probe = PlaybackProbe()
+            let media = MediaProbe()
+            let owner = media.owner(probe)
+            await owner.prepareOnPresentation()
+            if !playing { await owner.toggle() }
+            media.seconds = 38
+            owner.preview(73_000)
+            media.seekSucceeds = false
+            await owner.seek(to: 73_000)
+            precondition(owner.blocked && owner.paused && !owner.busy && owner.position == 48_000)
+            precondition(media.seconds == 63 && !owner.message.isEmpty)
+            await owner.heartbeat()
+            await owner.close()
+            let reports = await probe.reports
+            let stops = await probe.stops
+            precondition(!reports.contains { $0.kind == .seeked })
+            precondition(stops.count == 1 && stops.first?.positionMs == "48000")
+        }
+        let lost = URLError(.networkConnectionLost)
+        let wrapped = NSError(domain: AVFoundationErrorDomain, code: -1, userInfo: [NSUnderlyingErrorKey: lost])
+        for playing in [true, false] {
+            let probe = PlaybackProbe()
+            let media = MediaProbe()
+            let owner = media.owner(probe)
+            await owner.prepareOnPresentation()
+            if !playing { await owner.toggle() }
+            await owner.seek(to: 73_000)
+            let reports = await probe.reports.count
+            await owner.mediaFailed(wrapped)
+            precondition(!owner.blocked && !owner.busy && owner.paused != playing)
+            precondition(media.installs == 2 && media.seeks.last == 63 && owner.position == 73_000)
+            await owner.mediaFailed(lost)
+            precondition(owner.blocked && owner.paused && media.installs == 2)
+            let after = await probe.reports.count
+            let creates = await probe.creates.count
+            let updates = await probe.updates.count
+            precondition(reports == after && creates == 1 && updates == 0)
+            await owner.close()
+        }
+        let media = MediaProbe()
+        let owner = media.owner(PlaybackProbe())
+        await owner.prepareOnPresentation()
+        await owner.mediaFailed(URLError(.serverCertificateUntrusted))
+        precondition(owner.blocked && media.installs == 1)
+        await owner.close()
+        let probe = PlaybackProbe()
+        let delayed = MediaProbe()
+        let closing = delayed.owner(probe)
+        await closing.prepareOnPresentation()
+        let retry = Task { await closing.mediaFailed(lost) }
+        while !closing.busy { await Task.yield() }
+        await closing.close()
+        await retry.value
+        let stops = await probe.stops
+        precondition(delayed.installs == 1 && stops.count == 1 && stops.first?.positionMs == "40000")
+        let failed = PlaybackProbe()
+        await failed.fail("noTransport")
+        let unavailable = MediaProbe().owner(failed)
+        await unavailable.start()
+        await unavailable.close()
+        let synthetic = await failed.stops
+        precondition(synthetic.isEmpty && !unavailable.canRetryStop && !unavailable.canFallback)
+    }
+
     @MainActor
     static func episodeChecks() async {
         var timer = EpisodeCountdown()
@@ -127,7 +225,7 @@ struct NativePlaybackTests {
 
         let hint = NativePlayback(client: PlaybackClient(PlaybackProbe()), itemID: "episode",
             scope: SourceLibraryScope(sourceId: "source", libraryId: "library"), progress: 50, runtime: 600,
-            prepareTransport: { _ in }, readPosition: { 30 }, seekTransport: { _ in })
+            prepareTransport: { _ in }, readPosition: { 30 }, seekTransport: { _ in true })
         precondition(hint.displayPosition == 300_000 && hint.displayFraction == 0.5)
         await hint.prepareOnPresentation()
         precondition(hint.displayPosition == 40_000 && hint.displayDuration == 120_000)
@@ -142,6 +240,7 @@ struct NativePlaybackTests {
             await owner.seek(to: 5_000)
             let updates = await probe.updates
             precondition(updates.last?.positionMs == "5000" && owner.paused != playing)
+            precondition(owner.position == 5_000)
             await owner.close()
         }
         for natural in [true, false] {
@@ -194,6 +293,7 @@ struct NativePlaybackTests {
         precondition(zoom.map(\.scale) == [1.1, 1.2, 1.3, 1.4, 1.5])
         precondition(zoom.allSatisfy { $0.gravity == .resizeAspect })
         await episodeChecks()
+        await recoveryChecks()
         precondition(DotLevel.lit(0, fraction: 0.5) == 0)
         precondition(DotLevel.lit(20, fraction: 0) == 0)
         precondition(DotLevel.lit(20, fraction: 0.001) == 1)
@@ -372,6 +472,7 @@ struct NativePlaybackTests {
         precondition(delayed.showsBusy && delayed.message.isEmpty)
         let close = Task { await delayed.close(reason: "profile_changed") }
         while !delayed.closed { await Task.yield() }
+        creation.cancel()
         await delayedProbe.releaseCreate()
         await creation.value
         await close.value
@@ -379,7 +480,8 @@ struct NativePlaybackTests {
         let delayedStops = await delayedProbe.stops.count
         let delayedReason = await delayedProbe.stops.first?.stopReason
         let delayedReports = await delayedProbe.reports
-        precondition(delayedStops >= 1, "Late creation must be stopped")
+        let delayedPosition = await delayedProbe.stops.first?.positionMs
+        precondition(delayedStops == 1 && delayedPosition == "40000", "Late creation must stop at resume")
         precondition(delayedReason == "profile_changed")
         precondition(delayedReports.isEmpty)
 

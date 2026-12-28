@@ -18,6 +18,7 @@ struct AccountPane: View {
             Text(section).font(ScreenroomTheme.section).accessibilityAddTraits(.isHeader)
             if session.busy { LoadingLabel("Updating…") }
             if !session.message.isEmpty { Text(session.message).foregroundStyle(ScreenroomTheme.error) }
+            if !session.storageWarning.isEmpty { Text(session.storageWarning).foregroundStyle(ScreenroomTheme.error) }
             switch section {
             case "Profile": profile
             case "Household": household

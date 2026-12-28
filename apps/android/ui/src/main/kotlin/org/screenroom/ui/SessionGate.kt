@@ -59,7 +59,10 @@ internal class AccountSession(private val client: Client, initial: AccountView, 
 
     suspend fun reload(action: AccountAction = accountAction("view")) = lock.withLock {
         val next = coreRequest { client.manage(action) }
-        check(next.me != null && next.me?.id == view.me?.id)
+        if (next.me == null || next.me?.id != view.me?.id) {
+            end("Account changed. Sign in again.")
+            return@withLock
+        }
         if (view.scopeChanged(next)) {
             revision++
             invitation = ""
@@ -121,6 +124,58 @@ internal fun AccountField(label: String, value: String, secret: Boolean = false,
 internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit,
     content: @Composable (String, String) -> Unit) {
     val manage = LocalServer.current.manage
+    val login = LocalServer.current.login
+    var signed by remember { mutableStateOf<Login?>(null) }
+    var restored by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(login != null) }
+    var storageFailed by remember { mutableStateOf(false) }
+    var removalFailed by remember { mutableStateOf(false) }
+    var readAttempt by remember { mutableIntStateOf(0) }
+    val gateScope = rememberCoroutineScope()
+    fun forget(reason: String, choose: Boolean = false) {
+        signed = null
+        restored = false
+        loading = true
+        gateScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            storageFailed = login?.replace(null) == false
+            removalFailed = storageFailed
+            ensureActive()
+            message = reason
+            loading = false
+            if (!storageFailed && choose) manage?.invoke(reason)
+        }
+    }
+    LaunchedEffect(readAttempt) {
+        if (login == null) return@LaunchedEffect
+        try {
+            val saved = login.load()
+            ensureActive()
+            if (login.current) {
+                signed = saved
+                restored = saved != null
+                storageFailed = false
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { storageFailed = true }
+        finally { loading = false }
+    }
+    if (loading || storageFailed) {
+        SideEffect { registerBack { false } }
+        SessionPanel {
+            Label(endpoint, muted = true)
+            if (loading) DotActivity() else {
+                if (removalFailed) Label("Could not remove your saved sign-in. Check storage and retry removal.")
+                else {
+                    Label("Could not access your saved sign-in. Retry or remove it from this device.")
+                    Action("Retry") { loading = true; readAttempt++ }
+                }
+                Action("Remove saved sign-in") { forget("") }
+                if (manage != null) Action("Remove and choose server") { forget("", true) }
+            }
+        }
+        return
+    }
     var retry by remember { mutableIntStateOf(0) }
     val base = remember(endpoint, retry) { signInClient(endpoint) }
     if (base == null) {
@@ -129,21 +184,31 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
             Label(endpoint, muted = true)
             Label("Could not open this server address.")
             Action("Retry", icon = Symbol.REFRESH) { retry++ }
-            if (manage != null) Action("Manage servers", icon = Symbol.SERVER) { manage("") }
+            if (manage != null) Action("Manage servers", icon = Symbol.SERVER) { forget("", true) }
         }
         return
     }
     DisposableEffect(base) { onDispose { base.cancelAll(); base.close() } }
-    var signed by remember { mutableStateOf<SignInResult?>(null) }
-    var message by remember { mutableStateOf("") }
     val identity = signed
     if (identity != null) {
-        val client = remember(base, identity) { createClientOrNull { base.withSession(identity.userId, identity.token) } }
+        val opened = remember(base, identity) {
+            try { Result.success(base.withSession(identity.userId, identity.token)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure<Client>(e) }
+        }
+        val client = opened.getOrNull()
         if (client == null) {
-            LaunchedEffect(identity) {
-                if (signed === identity) {
-                    signed = null
-                    message = "Could not open the session. Check the server and sign in again."
+            if (opened.exceptionOrNull() is ClientException.InvalidArgument) {
+                LaunchedEffect(identity) {
+                    if (signed === identity) forget("Invalid session. Sign in again.")
+                }
+            } else {
+                SideEffect { registerBack { false } }
+                SessionPanel {
+                    Label("Could not open your session on $endpoint.")
+                    Action("Retry") { retry++ }
+                    Action("Remove saved sign-in") { forget("") }
+                    if (manage != null) Action("Remove and choose server") { forget("", true) }
                 }
             }
             return
@@ -154,12 +219,14 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
             var account by remember { mutableStateOf<AccountSession?>(null) }
             var failed by remember { mutableStateOf(false) }
             var attempt by remember { mutableIntStateOf(0) }
-            var logout by remember { mutableStateOf<Boolean?>(null) }
-            fun end(reason: String) { if (signed === identity) { signed = null; message = reason } }
-            if (logout != null) {
-                SideEffect { registerBack { true } }
-                SessionPanel { Label("Signing out of $endpoint…"); DotActivity() }
-                LaunchedEffect(client) {
+            var leaving by remember { mutableStateOf(false) }
+            fun end(reason: String) { if (signed === identity && !leaving) forget(reason) }
+            fun logout(choose: Boolean) {
+                if (leaving || signed !== identity) return
+                leaving = true
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    val removed = login?.replace(null) != false
+                    ensureActive()
                     val reason = try {
                         coreRequest { client.signIn(auth("logout")) }
                         ""
@@ -168,17 +235,34 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
                         "Signed out here. Server revocation could not be confirmed."
                     }
                     if (signed === identity) {
-                        end(reason)
-                        if (logout == true) manage?.invoke(reason)
+                        signed = null
+                        restored = false
+                        message = reason
+                        storageFailed = !removed
+                        removalFailed = !removed
+                        if (removed && choose) manage?.invoke(reason)
                     }
                 }
+            }
+            if (leaving) {
+                SideEffect { registerBack { true } }
+                SessionPanel { Label("Signing out of $endpoint…"); DotActivity() }
             } else {
                 LaunchedEffect(attempt) {
                     failed = false
                     try {
                         val view = coreRequest { client.manage(accountAction("view")) }
-                        check(view.me?.id == identity.userId)
-                        account = AccountSession(client, view, scope, ::end) { logout = it }
+                        if (view.me?.id != identity.userId) {
+                            end("Account changed. Sign in again.")
+                            return@LaunchedEffect
+                        }
+                        ensureActive()
+                        if (signed !== identity || leaving || login?.current == false) return@LaunchedEffect
+                        val saved = restored || login?.replace(identity) != false
+                        ensureActive()
+                        account = AccountSession(client, view, scope, ::end, ::logout).apply {
+                            if (!saved) success = "Could not save your sign-in securely. Sign in again next time."
+                        }
                     } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed = true }
                     catch (e: Exception) {
                         if (e is ClientException.Rpc && e.code == 16u) end("Session expired. Sign in again.")
@@ -196,9 +280,9 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
                         if (!failed) Label("Loading account…") else {
                             Label("Could not load your account.")
                             Action("Retry") { attempt++ }
-                            ConfirmAction("Sign out", true, "Sign out of $endpoint?") { logout = false }
+                            ConfirmAction("Sign out", true, "Sign out of $endpoint?") { logout(false) }
                             if (manage != null) ConfirmAction("Manage servers", true, "Sign out of $endpoint to choose another server?") {
-                                logout = true
+                                logout(true)
                             }
                         }
                     }
@@ -214,7 +298,7 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
     val tv = LocalTelevision.current
     fun enter(result: SignInResult) {
         check(result.userId.isNotBlank() && result.token.isNotBlank())
-        signed = result
+        signed = Login(result.userId, result.token)
         message = ""
     }
     fun send(action: SignInAction) {

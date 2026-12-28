@@ -37,8 +37,11 @@ internal fun playbackTime(milliseconds: Long): String {
 internal class PlaybackLifetime {
     var finalPosition: Long? = null
         private set
-    val active get() = finalPosition == null
+    var active = true
+        private set
+    fun stopBeforeInstall() { active = false }
     fun stop(position: Long): Long {
+        active = false
         if (finalPosition == null) finalPosition = position
         return finalPosition!!
     }

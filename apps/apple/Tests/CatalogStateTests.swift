@@ -314,8 +314,64 @@ private final class NavigationClient: Client, @unchecked Sendable {
     }
 }
 
+private final class FakeLoginStorage: LoginStorage {
+    var data: Data?
+    var unavailable = false
+    func read() throws -> Data? {
+        if unavailable { throw CocoaError(.fileReadUnknown) }
+        return data
+    }
+    func save(_ data: Data) throws { self.data = data }
+    func remove() throws {
+        if unavailable { throw CocoaError(.fileWriteUnknown) }
+        data = nil
+    }
+}
+
 @main
 private struct CatalogStateTests {
+    @MainActor
+    static func loginChecks() throws {
+        let suite = "screenroom-tests-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = FakeLoginStorage()
+        let memory = LoginMemory(storage: storage, defaults: defaults)
+        let server = "https://fixture.invalid"
+        let login = LoginMemory.Login(server: server, userID: "fixture-user", token: "fixture-token")
+        precondition(LoginMemory.device(override: server, namespace: nil) == nil)
+        precondition(LoginMemory.device(override: nil, namespace: "default") == nil)
+        precondition(LoginMemory.rejected(ClientError.Rpc(code: 16, reason: "")))
+        precondition(LoginMemory.rejected(ClientError.Rpc(code: 7, reason: "")))
+        precondition(!LoginMemory.rejected(ClientError.DeadlineExceeded))
+        precondition(!LoginMemory.rejected(ClientError.Rpc(code: 14, reason: "")))
+        try memory.remember(login)
+        let saved = storage.data
+        let local = String(describing: defaults.persistentDomain(forName: suite))
+        precondition(!local.contains(login.token) && !local.contains(login.userID))
+        storage.unavailable = true
+        do { _ = try memory.restore(server: server); preconditionFailure() } catch {}
+        storage.unavailable = false
+        let restored = try LoginMemory(storage: storage, defaults: defaults).restore(server: server)
+        precondition(restored?.token == login.token && restored?.matches(login.userID, enabled: true) == true)
+        precondition(!login.matches("another-user", enabled: true) && !login.matches(login.userID, enabled: false))
+        let other = try memory.restore(server: "https://other.invalid")
+        precondition(other == nil && storage.data == nil)
+        try memory.remember(login)
+        storage.unavailable = true
+        do { try memory.clear(); preconditionFailure() } catch {}
+        storage.unavailable = false
+        let afterLogout = try memory.restore(server: server)
+        precondition(afterLogout == nil && storage.data != nil)
+        try memory.remember(.init(server: server, userID: "new-user", token: "new-token"))
+        storage.data = saved
+        let stale = try memory.restore(server: server)
+        precondition(stale == nil && storage.data == nil)
+        try memory.remember(login)
+        storage.data = Data("invalid".utf8)
+        let corrupt = try memory.restore(server: server)
+        precondition(corrupt == nil && storage.data == nil)
+    }
     @MainActor
     static func navigationRegressions() async throws {
         let probe = NavigationProbe()
@@ -755,6 +811,7 @@ private struct CatalogStateTests {
 
     @MainActor
     static func main() async throws {
+        try loginChecks()
         let sharedNamespace = AccountPolicy.settingsNamespace("test", user: "a", effective: "house")
         precondition(sharedNamespace.count == 64)
         precondition(sharedNamespace != AccountPolicy.settingsNamespace("test", user: "b", effective: "house"))

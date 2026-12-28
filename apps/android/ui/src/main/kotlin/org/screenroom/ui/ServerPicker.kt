@@ -15,7 +15,7 @@ import kotlinx.coroutines.*
 import org.screenroom.core.Client
 import org.screenroom.core.ClientConfig
 
-internal data class CurrentServer(val origin: String, val manage: ((String) -> Unit)?)
+internal data class CurrentServer(val origin: String, val login: LoginLease?, val manage: ((String) -> Unit)?)
 internal val LocalServer = staticCompositionLocalOf<CurrentServer> { error("Select a server first") }
 
 internal fun signInClient(origin: String) = createClientOrNull { Client(ClientConfig(origin, "", 15_000u)) }
@@ -34,7 +34,7 @@ internal fun ServerGate(endpoint: String?, namespace: String, debug: Boolean, re
         if (origin == null) {
             SideEffect { registerBack { false } }
             SessionPanel { Heading("Invalid server address", small = true) }
-        } else CompositionLocalProvider(LocalServer provides CurrentServer(origin, null)) { content(origin) }
+        } else CompositionLocalProvider(LocalServer provides CurrentServer(origin, null, null)) { content(origin) }
         return
     }
     val context = LocalContext.current
@@ -63,8 +63,16 @@ internal fun ServerGate(endpoint: String?, namespace: String, debug: Boolean, re
     }
     val current = servers
     val active = current?.selected
+    val login = remember(active, namespace) {
+        if (namespace == "default" && active != null) LoginLease(DeviceLogin(context.applicationContext, active)) else null
+    }
+    if (login?.current == false) {
+        SideEffect { registerBack { false } }
+        SessionPanel { Label("The account changed in another window. Reopen Screenroom.") }
+        return
+    }
     if (active != null && !managing) {
-        val server = remember(active) { CurrentServer(active) { reason -> error = reason; managing = true } }
+        val server = remember(active) { CurrentServer(active, login) { reason -> error = reason; managing = true } }
         CompositionLocalProvider(LocalServer provides server) { content(active) }
         return
     }
@@ -91,6 +99,10 @@ internal fun ServerGate(endpoint: String?, namespace: String, debug: Boolean, re
         error = ""
         scope.launch {
             try {
+                if (next.selected != active && login?.replace(null) == false) {
+                    error = "Could not remove the saved sign-in. Check storage and try again."
+                    return@launch
+                }
                 withContext(Dispatchers.IO) { preferences.save(next, if (connect) ::acceptsOrigin else null) }
                 servers = next
                 managing = !connect

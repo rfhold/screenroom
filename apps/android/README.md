@@ -90,7 +90,11 @@ For a passkey or OIDC account, request a device code. Scan the QR code or open t
 The app draws the QR code locally. It adds only the five-minute device code to the server’s sign-in URL fragment.
 Check the device before you approve it. **Settings → Profile** and **Settings → Devices** also accept approval codes.
 Sign out under **Profile** to switch users.
-Session tokens stay in memory. A new activity requires sign-in again.
+Both apps remember one validated login on this device. Anyone who opens the app can use it until sign-out or session expiry.
+Android Keystore protects the AES-GCM key. The encrypted user ID and session token stay in no-backup storage, bound to the selected server.
+Launch overrides and custom test namespaces skip saved logins.
+Each launch checks the account before showing personal content. If the server is unreachable, retry, sign out or choose another server.
+Sign-out removes the local login before contacting the server. If secure storage fails, the app reports the failure.
 **Household** includes invitations, household roles and shared history. **Administration** includes account access, roles and household assignments.
 **Playback** sets language, subtitles, autoplay and bitrate. Device preferences override user preferences, which override household preferences.
 **Devices** lists open apps and recent activity within your permissions. A foreground app reports its state about every five seconds.
@@ -109,6 +113,8 @@ The ordinary shared Client controls sessions; the player reads media directly fr
 The apps never send playback requests directly to Jellyfin.
 The gateway reads the current personal profile's resume position; catalog percentages never supply seek positions.
 Playback settings offer gateway audio/subtitle choices, explicit Off, session checks, exact-request retries, and one compatible-transcode fallback.
+After a network connection failure or timeout, the player retries the same media once after one second.
+It keeps the playback position and pause state. Stop or leave the player to cancel recovery.
 Unknown personal-state outcomes stop media and block automatic report replay.
 Controls include a seek bar, touch input, keyboard focus, Android TV remote buttons, and media play/pause/seek keys.
 One press of Play or Resume starts playback. Dots indicate a wait, and screen readers announce “Loading video”.

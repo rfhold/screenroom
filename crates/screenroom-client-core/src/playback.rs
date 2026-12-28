@@ -421,7 +421,30 @@ impl Client {
             }};
         }
         match op {
-            "playback_create" => rpc!(create_playback_session, pb::CreatePlaybackSessionRequest),
+            "playback_create" => {
+                let body: pb::CreatePlaybackSessionRequest = bridge(value)?;
+                let first = client
+                    .create_playback_session(self.request(body.clone())?)
+                    .await;
+                let response = match first {
+                    Err(status)
+                        if matches!(
+                            status.code(),
+                            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
+                        ) && !enum_names("failure_code")
+                            .is_some_and(|names| names.contains(&status.message())) =>
+                    {
+                        // Reuse the gateway receipt inside the same cancellable preparation budget.
+                        #[cfg(not(target_arch = "wasm32"))]
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        #[cfg(target_arch = "wasm32")]
+                        gloo_timers::future::TimeoutFuture::new(350).await;
+                        client.create_playback_session(self.request(body)?).await
+                    }
+                    result => result,
+                };
+                bridge(response.map_err(safe_status)?.into_inner())
+            }
             "playback_get" => rpc!(get_playback_session, pb::GetPlaybackSessionRequest),
             "playback_update" => rpc!(update_playback_session, pb::UpdatePlaybackSessionRequest),
             "playback_report"

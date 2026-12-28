@@ -729,7 +729,7 @@ enum Command {
     Update(Change, Observation),
     RetryUpdate,
     Report(Event, Observation),
-    Stop(Observation, String),
+    Stop(Option<u64>, String),
 }
 
 struct Reply {
@@ -740,6 +740,24 @@ struct Reply {
     retry_update: bool,
     stop_confirmed: Option<bool>,
     can_update: bool,
+}
+
+fn exit_position(position: Option<u64>, session: &core::PlaybackSession) -> Option<u64> {
+    position.or_else(|| {
+        crate::playback_state::milliseconds(&session.transport.as_ref()?.start_position_ms)
+    })
+}
+
+#[test]
+fn closing_before_create_returns_preserves_resume_and_explicit_zero() {
+    let mut session = core::PlaybackSession::default();
+    assert_eq!(exit_position(None, &session), None);
+    session.transport = Some(core::PlaybackTransport {
+        start_position_ms: "90200".into(),
+        ..Default::default()
+    });
+    assert_eq!(exit_position(None, &session), Some(90200));
+    assert_eq!(exit_position(Some(0), &session), Some(0));
 }
 
 fn stop_request(
@@ -810,6 +828,28 @@ fn classify_media_error(error: &gtk::glib::Error) -> core::NativePlaybackFailure
         }
     } else {
         Failure::Pipeline
+    }
+}
+
+fn reconnectable(error: &gtk::glib::Error) -> bool {
+    matches!(
+        error.kind::<gst::ResourceError>(),
+        Some(gst::ResourceError::Read | gst::ResourceError::OpenRead)
+    )
+}
+
+#[test]
+fn only_read_interruptions_trigger_pipeline_reconnects() {
+    for (code, expected) in [
+        (gst::ResourceError::Read, true),
+        (gst::ResourceError::OpenRead, true),
+        (gst::ResourceError::NotAuthorized, false),
+        (gst::ResourceError::NotFound, false),
+    ] {
+        assert_eq!(
+            reconnectable(&gtk::glib::Error::new(code, "fixture")),
+            expected
+        );
     }
 }
 
@@ -1038,7 +1078,7 @@ async fn control(
                     }
                 }
             }
-            Command::Stop(observation, reason) => {
+            Command::Stop(position, reason) => {
                 if (update.is_some() || reports.uncertain())
                     && let Some(current) = &session
                     && let Ok(Some(value)) = read(&client, current).await
@@ -1047,10 +1087,12 @@ async fn control(
                 }
                 let mut message = "Playback stopped. Your progress may not have been saved.";
                 let mut confirmed = false;
-                if let Some(current) = &session {
+                if let Some(current) = &session
+                    && let Some(position) = exit_position(position, current)
+                {
                     let body = stop_request(
                         current,
-                        observation.position,
+                        position,
                         reason,
                         reports.final_sequence(current.last_accepted_sequence),
                     );
@@ -1212,6 +1254,8 @@ pub struct Player {
     fallback_used: Cell<bool>,
     /// The original failed and the server's conversion has not been asked for yet.
     recovering: Cell<bool>,
+    reloaded: Cell<bool>,
+    failed_during_report: Cell<bool>,
     /// Waiting for the network with playback held.
     buffering: Cell<bool>,
     preroll_ticks: Cell<u32>,
@@ -1892,6 +1936,8 @@ impl Player {
             initial_seek: Cell::new(false),
             fallback_used: Cell::new(false),
             recovering: Cell::new(false),
+            reloaded: Cell::new(false),
+            failed_during_report: Cell::new(false),
             buffering: Cell::new(false),
             preroll_ticks: Cell::new(0),
             quality: RefCell::new(quality),
@@ -2645,7 +2691,7 @@ impl Player {
         let from = self
             .jump
             .get()
-            .map_or(timeline.position, |target| target as u64);
+            .map_or(timeline.requested(), |target| target as u64);
         let target = crate::playback_state::skip(from, forward, timeline.duration);
         drop(timeline);
         self.seek_to(target as f64);
@@ -2742,7 +2788,8 @@ impl Player {
     }
 
     fn observe(&self) {
-        if self.preroll.get()
+        if !self.attached.get()
+            || self.preroll.get()
             || self.denied.get()
             || self.scrubbing.get()
             || self.seeking.get()
@@ -2784,6 +2831,12 @@ impl Player {
     fn accept(self: &Rc<Self>, reply: Reply) {
         self.observe();
         self.busy.set(false);
+        if self.failed_during_report.replace(false) && !reply.blocked {
+            // A report acknowledgment must not restart a failed pipeline.
+            self.session.replace(reply.session);
+            self.allow_update.set(reply.can_update);
+            return;
+        }
         self.status.set_text(reply.message);
         self.retry_create.set_visible(reply.retry_create);
         self.retry_update.set_visible(reply.retry_update);
@@ -2816,6 +2869,7 @@ impl Player {
             self.observe();
             self.detach();
             if self.attach(&session).is_err() {
+                self.session.replace(Some(session.clone()));
                 self.media_error();
             }
         } else if session.transport.is_none() {
@@ -2831,7 +2885,7 @@ impl Player {
         let transport = session.transport.as_ref().ok_or(())?;
         let saved =
             (self.revision.get() == transport.revision).then(|| self.timeline.borrow().position);
-        let timeline = Timeline::from_transport(transport, saved).ok_or(())?;
+        let mut timeline = Timeline::from_transport(transport, saved).ok_or(())?;
         if media_position(timeline.position, timeline.offset)
             .is_none_or(|ms| ms > gst::ClockTime::MAX.mseconds())
         {
@@ -2840,6 +2894,9 @@ impl Player {
         let caps = crate::media::capabilities();
         if transport.method != core::PlaybackMethod::DirectPlay && !caps.native_hls {
             return Err(());
+        }
+        if self.seeking.get() {
+            timeline.stage_transport(self.timeline.borrow().position);
         }
         self.timeline.replace(timeline);
         if self.revision.replace(transport.revision) != transport.revision {
@@ -2892,7 +2949,7 @@ impl Player {
     }
 
     fn bus(&self, message: &gst::MessageRef) {
-        if self.closed.get() || self.denied.get() || self.recovering.get() {
+        if self.closed.get() || self.denied.get() || self.recovering.get() || !self.attached.get() {
             return;
         }
         self.media.note(message);
@@ -2911,10 +2968,23 @@ impl Player {
         }
         match message.view() {
             gst::MessageView::Error(error) => {
-                self.media_error_with(classify_media_error(&error.error()))
+                let error = error.error();
+                if reconnectable(&error) && self.retry_media() {
+                    return;
+                }
+                if error.matches(gst::ResourceError::NotAuthorized) {
+                    self.failed_during_report.set(self.busy.get());
+                    self.denied.set(true);
+                    self.allow_update.set(false);
+                    self.detach();
+                    self.status
+                        .set_text("Video access denied. Close the player and check your account.");
+                    return;
+                }
+                self.media_error_with(classify_media_error(&error))
             }
             gst::MessageView::Eos(_) => {
-                if self.scrubbing.get() || self.jump.get().is_some() {
+                if self.scrubbing.get() || self.seeking.get() || self.jump.get().is_some() {
                     return;
                 }
                 self.observe();
@@ -2922,7 +2992,9 @@ impl Player {
                 let early = crate::playback_state::ends_early(timeline.position, timeline.duration);
                 drop(timeline);
                 if early {
-                    self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                    if !self.retry_media() {
+                        self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                    }
                 } else {
                     self.close("ended");
                 }
@@ -2949,7 +3021,7 @@ impl Player {
                 if !self.initial_seek.replace(true) {
                     self.select_embedded_audio();
                     let timeline = self.timeline.borrow();
-                    let position = media_position(timeline.position, timeline.offset);
+                    let position = media_position(timeline.requested(), timeline.offset);
                     drop(timeline);
                     let Some(position) = position else {
                         self.media_error();
@@ -2978,11 +3050,15 @@ impl Player {
                     self.media_error();
                     return;
                 }
-                if self.seeking.replace(false) && self.started.get() {
-                    self.send(Command::Report(Event::Seeked, self.observation()));
+                if self.seeking.replace(false) {
+                    self.timeline.borrow_mut().confirm_seek();
+                    if self.started.get() {
+                        self.send(Command::Report(Event::Seeked, self.observation()));
+                    }
                 }
             }
             gst::MessageView::AsyncDone(_) if self.seeking.replace(false) => {
+                self.timeline.borrow_mut().confirm_seek();
                 self.observe();
                 if self.resume_after_seek.replace(false) {
                     self.resume_pipeline();
@@ -3029,7 +3105,7 @@ impl Player {
             .get()
             .target
             .or_else(|| self.jump.get().map(|v| v as u64))
-            .unwrap_or(timeline.position);
+            .unwrap_or(timeline.requested());
         let upper = duration.unwrap_or(timeline.position.max(timeline.offset + 1));
         drop(timeline);
         if duration.is_some() {
@@ -3056,10 +3132,12 @@ impl Player {
 
     fn tick_reports(&self, ticks: u64) {
         self.refresh_numbers();
-        if self.preroll.get() && !self.busy.get() && self.direct_play() {
+        if self.preroll.get() && !self.busy.get() {
             self.preroll_ticks.set(self.preroll_ticks.get() + 1);
             if self.preroll_ticks.get() > ORIGINAL_START_LIMIT {
-                self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                if self.direct_play() || !self.retry_media() {
+                    self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                }
                 return;
             }
         }
@@ -3109,12 +3187,11 @@ impl Player {
                 if !self.allow_update.get() {
                     return;
                 }
-                self.observe();
                 let mut observation = self.observation();
                 observation.position = target;
                 self.denied.set(true);
                 self.detach();
-                self.timeline.borrow_mut().position = target;
+                self.timeline.borrow_mut().stage_seek(target);
                 self.seeking.set(true);
                 self.allow_update.set(false);
                 self.send(Command::Update(self.change(None), observation));
@@ -3125,7 +3202,7 @@ impl Player {
             return;
         }
         self.seeking.set(true);
-        self.timeline.borrow_mut().position = logical;
+        self.timeline.borrow_mut().stage_seek(logical);
         self.show_position();
         if self.media.seek(media).is_err() {
             self.media_error();
@@ -3381,6 +3458,29 @@ impl Player {
         self.send(Command::Update(change, observation));
     }
 
+    fn retry_media(&self) -> bool {
+        if self.reloaded.get() || !self.allow_update.get() || self.denied.get() || self.closed.get()
+        {
+            return false;
+        }
+        let Some(session) = self.session.borrow().clone().filter(|s| !blocked(s)) else {
+            return false;
+        };
+        self.observe();
+        if self.denied.get() {
+            return false;
+        }
+        self.reloaded.set(true);
+        self.seeking.set(false);
+        self.detach();
+        self.stage.announce(
+            "Video interrupted. Reconnecting.",
+            gtk::AccessibleAnnouncementPriority::Medium,
+        );
+        // A pending report must succeed before accept() can reattach this transport.
+        self.busy.get() || self.attach(&session).is_ok()
+    }
+
     fn media_error(&self) {
         self.media_error_with(core::NativePlaybackFailure::Pipeline);
     }
@@ -3404,6 +3504,7 @@ impl Player {
                 transport.method != core::PlaybackMethod::Transcode || transport.quality.is_none()
             });
         if original
+            && self.revision.get() != 0
             && !self.denied.get()
             && !self.fallback_used.get()
             && (self.allow_update.get() || self.busy.get())
@@ -3418,6 +3519,7 @@ impl Player {
             self.recover();
             return;
         }
+        self.failed_during_report.set(self.busy.get());
         self.denied.set(true);
         self.detach();
         self.status
@@ -3448,13 +3550,13 @@ impl Player {
             self.timeline.borrow_mut().finish();
         }
         self.timeline.borrow_mut().freeze();
-        let observation = self.observation();
+        let position = (self.revision.get() != 0).then(|| self.timeline.borrow().position);
         self.detach();
         self.session.borrow_mut().take();
         let commands = self.commands.clone();
         let reason = reason.to_owned();
         crate::backend::runtime().spawn(async move {
-            let _ = commands.send(Command::Stop(observation, reason)).await;
+            let _ = commands.send(Command::Stop(position, reason)).await;
         });
         (self.on_close)("Playback stopped. Checking saved progress…");
         if ended && let Some(next) = &self.next {

@@ -4,6 +4,7 @@ use crate::{
     servers::{self, Server, Servers},
 };
 mod chooser;
+mod remember;
 use gtk::glib;
 use screenroom_client_core::{
     AccountAction, AccountMember, AccountView, Client, ClientError, PlaybackDefaults, SignInAction,
@@ -165,7 +166,9 @@ pub(crate) async fn measurement(window: &adw::ApplicationWindow) -> Result<Arc<C
     let (tx, rx) = tokio::sync::oneshot::channel();
     host.measurement.replace(Some(tx));
     let sender = host.measurement.clone();
+    let generation = host.generation.clone();
     window.connect_close_request(move |_| {
+        generation.set(generation.get().wrapping_add(1));
         sender.take();
         glib::Propagation::Proceed
     });
@@ -352,6 +355,7 @@ fn sign_in(host: &Login, request: SignInAction) {
     };
     host.generation.set(host.generation.get().wrapping_add(1));
     let op = request.operation.clone();
+    let selected = (op == "select").then(|| request.code.clone());
     let body = screen(host, "Sign in");
     body.append(&dots::Loading::new(dots::Shape::Profile));
     let weak = host.weak();
@@ -483,6 +487,12 @@ fn sign_in(host: &Login, request: SignInAction) {
                     retry(&host, "The code expired.");
                 }
             }
+            "select" if selected.as_ref() != Some(&answer.user_id) => {
+                retry(
+                    &host,
+                    "The server returned a different account. Sign in again.",
+                );
+            }
             "register" | "select" => enter(&host, answer),
             _ => retry(
                 &host,
@@ -499,6 +509,44 @@ fn enter(host: &Login, result: SignInResult) {
         retry(host, "No session received.");
         return;
     };
+    validate(host, id, false);
+}
+
+fn valid_account(id: &str, view: &AccountView) -> bool {
+    view.me.as_ref().is_some_and(|me| me.id == id && me.enabled)
+}
+
+fn invalid_session(error: &ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::Rpc { code: 16, .. } | ClientError::InvalidArgument { .. }
+    )
+}
+
+#[test]
+fn restore_requires_the_same_enabled_user_and_retains_transient_failures() {
+    let mut view = AccountView::default();
+    assert!(!valid_account("a", &view));
+    view.me = Some(AccountMember {
+        id: "a".into(),
+        ..Default::default()
+    });
+    assert!(!valid_account("a", &view));
+    view.me.as_mut().unwrap().enabled = true;
+    assert!(!valid_account("b", &view));
+    assert!(valid_account("a", &view));
+    assert!(invalid_session(&ClientError::Rpc {
+        code: 16,
+        reason: String::new()
+    }));
+    assert!(!invalid_session(&ClientError::DeadlineExceeded));
+    assert!(!invalid_session(&ClientError::Unavailable {
+        reason: String::new()
+    }));
+}
+
+fn validate(host: &Login, id: Identity, restored: bool) {
+    host.generation.set(host.generation.get().wrapping_add(1));
     screen(host, "Loading profile").append(&dots::Loading::new(dots::Shape::Profile));
     let weak = host.weak();
     let client = id.client(true);
@@ -507,25 +555,32 @@ fn enter(host: &Login, result: SignInResult) {
         let result = task.await;
         let Some(host) = weak() else { return };
         match result {
-            Ok(Ok(view)) if view.me.as_ref().is_some_and(|me| me.id == id.id) => {
+            Ok(Ok(view)) if valid_account(&id.id, &view) => {
                 if let Some(sender) = host.measurement.take() {
                     if let Ok(client) = id.client(true) {
                         let _ = sender.send(client);
                     }
+                } else if restored {
+                    mount(&host, id, view, None)
                 } else {
-                    mount(&host, id, view)
+                    remember::save(&host, id, view);
                 }
             }
+            Ok(result) if restored && result.as_ref().err().is_none_or(invalid_session) => {
+                remember::forget(&host, None, false)
+            }
+            _ if restored => remember::trouble(&host, Some(id)),
             _ => retry(&host, "Couldn’t load this account."),
         }
     });
 }
-fn mount(host: &gtk::Box, identity: Identity, view: AccountView) {
+fn mount(host: &Login, identity: Identity, view: AccountView, notice: Option<&str>) {
+    host.generation.set(host.generation.get().wrapping_add(1));
     clear(host);
     catalog::install(Default::default());
     crate::assets::reset();
     crate::playback::set_quality(screenroom_client_core::PlaybackQuality::Auto);
-    host.append(&super::view(Session {
+    let overlay = super::view(Session {
         host: host.downgrade(),
         identity,
         view: RefCell::new(view),
@@ -534,7 +589,11 @@ fn mount(host: &gtk::Box, identity: Identity, view: AccountView) {
         tasks: Default::default(),
         pulse: Default::default(),
         foreground: Default::default(),
-    }));
+    });
+    host.append(&overlay);
+    if let Some(notice) = notice {
+        overlay.add_toast(adw::Toast::builder().title(notice).timeout(8).build());
+    }
 }
 pub(super) fn field(parent: &gtk::Box, name: &str, value: &str) -> gtk::Entry {
     parent.append(&label(name, "muted"));
@@ -586,35 +645,14 @@ impl App {
     }
     pub(super) fn expired(&self) {
         if let Some(host) = self.reset_account() {
-            retry(&host, "Your session ended. Sign in again.");
+            remember::forget(&host, None, false);
         }
     }
     fn logout(&self, switch: bool) {
-        let client = self.session.client(false);
         let Some(host) = self.reset_account() else {
             return;
         };
-        screen(&host, "Signing out").append(&dots::Activity::new());
-        let weak = host.weak();
-        let task = backend::runtime().spawn(async move { client?.sign_in(signin("logout")).await });
-        glib::spawn_future_local(async move {
-            let result = task.await;
-            let Some(host) = weak() else { return };
-            if switch {
-                host.server_page(if matches!(result, Ok(Ok(_))) {
-                    None
-                } else {
-                    Some("Signed out here. The server couldn’t confirm revocation.")
-                });
-            } else if matches!(result, Ok(Ok(_))) {
-                sign_in(&host, signin("status"));
-            } else {
-                retry(
-                    &host,
-                    "Signed out here. The server couldn’t confirm revocation.",
-                );
-            }
-        });
+        remember::forget(&host, Some(self.session.identity.clone()), switch);
     }
     pub(super) fn open_settings(self: &Rc<Self>) {
         if let Some(pages) = self.pages.upgrade() {
@@ -643,7 +681,7 @@ impl App {
     }
     pub(super) fn reconcile(self: &Rc<Self>, view: AccountView) -> bool {
         let old = self.session.view.borrow();
-        if view.me.is_none() || view.me.as_ref().map(|m| &m.id) != old.me.as_ref().map(|m| &m.id) {
+        if !valid_account(&self.session.identity.id, &view) {
             drop(old);
             self.expired();
             return false;
@@ -651,7 +689,7 @@ impl App {
         if identity_changed(&old, &view) {
             drop(old);
             if let Some(host) = self.reset_account() {
-                mount(&host, self.session.identity.clone(), view);
+                mount(&host, self.session.identity.clone(), view, None);
             }
             return false;
         }

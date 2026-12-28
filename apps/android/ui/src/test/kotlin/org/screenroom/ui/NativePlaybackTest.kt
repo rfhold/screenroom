@@ -4,6 +4,7 @@
 package org.screenroom.ui
 
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.*
@@ -13,6 +14,8 @@ import org.screenroom.core.*
 import java.lang.reflect.Proxy
 
 class NativePlaybackTest {
+    private class MediaError(code: Int) : PlaybackException("private", null, code, android.os.Bundle(), 0L)
+
     private class Media {
         lateinit var listener: Player.Listener
         var position = 0L
@@ -21,6 +24,7 @@ class NativePlaybackTest {
         var volume = 1f
         var releases = 0
         var installs = 0
+        var prepares = 0
         val seeks = mutableListOf<Long>()
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, args ->
             when (method.name) {
@@ -38,7 +42,8 @@ class NativePlaybackTest {
                 "seekTo" -> { position = args!![0] as Long; seeks += position; null }
                 "stop" -> { position = 0; playing = false; null }
                 "release" -> { releases++; null }
-                "prepare", "clearMediaItems", "setTrackSelectionParameters", "removeListener" -> null
+                "prepare" -> { prepares++; null }
+                "clearMediaItems", "setTrackSelectionParameters", "removeListener" -> null
                 else -> error("Unexpected player call ${method.name}")
             }
         } as Player
@@ -96,6 +101,72 @@ class NativePlaybackTest {
     private fun TestScope.controller(media: Media, gateway: Gateway) =
         NativePlayback(media.player, gateway, "item", SourceLibraryScope("source", "library"), StandardTestDispatcher(testScheduler)) { MediaItem.EMPTY }
 
+    @Test fun networkRecoveryKeepsPositionAndIntentAndRunsOnceWithoutMutations() = runTest {
+        for (resume in listOf(true, false)) {
+            val gateway = Gateway()
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent()
+            if (!resume) controller.changePlaying(false)
+            media.position = 33_000
+            val timeout = MediaError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+            media.listener.onPlayerError(timeout)
+            assertFalse(controller.canFallback)
+            media.position = 0
+            advanceTimeBy(1001)
+            assertEquals(33_000L, media.position)
+            assertEquals(resume, media.wanted)
+            assertEquals(2, media.prepares)
+            media.listener.onPlayerError(timeout)
+            advanceTimeBy(2000)
+            assertTrue(controller.canFallback)
+            assertFalse(controller.message.contains("private"))
+            assertEquals(2, media.prepares)
+            assertEquals(1, gateway.creates.size)
+            assertTrue(gateway.reports.isEmpty() && gateway.updates.isEmpty())
+            controller.stop("exit"); runCurrent()
+            assertEquals("133000", gateway.stops.single().positionMs)
+        }
+    }
+
+    @Test fun recoveryHonorsLatestRemotePlayIntentDuringDelay() = runTest {
+        for (resume in listOf(false, true)) {
+            val gateway = Gateway()
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start(); runCurrent()
+            media.listener.onPlayerError(MediaError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+            advanceTimeBy(500)
+            controller.changePlaying(false)
+            if (resume) controller.changePlaying(true)
+            assertFalse(media.wanted)
+            advanceTimeBy(501)
+            assertEquals(2, media.prepares)
+            assertEquals(resume, media.wanted)
+            assertEquals(listOf(PlaybackEventKind.STARTED), gateway.reports.map { it.kind })
+            controller.stop("exit"); runCurrent()
+        }
+    }
+
+    @Test fun noRecoveryAfterExitOrForDecoderErrors() = runTest {
+        for (code in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_DECODING_FAILED)) {
+            val gateway = Gateway()
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start(); runCurrent()
+            media.listener.onPlayerError(MediaError(code))
+            if (code == PlaybackException.ERROR_CODE_DECODING_FAILED) {
+                advanceTimeBy(2000)
+                assertTrue(controller.canFallback)
+            }
+            controller.stop("background")
+            advanceTimeBy(2000)
+            assertEquals(1, media.prepares)
+            assertEquals(1, media.releases)
+            assertEquals(listOf(PlaybackEventKind.STARTED), gateway.reports.map { it.kind })
+        }
+    }
+
     @Test fun creationStartsPlaybackWithoutAnotherPress() = runTest {
         val gate = CompletableDeferred<Unit>()
         val gateway = Gateway().apply { createGate = gate }
@@ -142,10 +213,30 @@ class NativePlaybackTest {
         assertEquals(1, media.releases)
         assertEquals(1, gateway.closes)
         assertEquals("background", gateway.stops.single().stopReason)
+        assertEquals("120000", gateway.stops.single().positionMs)
+        assertEquals(120_000L, controller.position)
         assertFalse(controller.active)
         media.start(); runCurrent()
         assertTrue(gateway.reports.isEmpty())
         assertFalse(controller.playing)
+    }
+
+    @Test fun lateCreationWithoutAStartPositionNeverReportsZero() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = Gateway().apply {
+            createGate = gate
+            value = value.copy(transport = null)
+        }
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent()
+        controller.stop("background")
+        assertFalse(controller.active)
+        gate.complete(Unit); runCurrent()
+        assertTrue(gateway.stops.isEmpty())
+        assertEquals(StopOutcome.LOCAL_ONLY, controller.stopOutcome)
+        assertEquals(0, media.installs)
+        assertEquals(1, gateway.closes)
     }
 
     @Test fun eventsAreOrderedBySequenceNotPositionAndHeartbeatsRenewPausedSession() = runTest {

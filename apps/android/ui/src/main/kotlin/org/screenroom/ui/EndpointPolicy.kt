@@ -19,7 +19,7 @@ data class LaunchOptions(val endpoint: String? = null, val namespace: String = "
 
 fun launchOptions(debug: Boolean, extra: (String) -> String?) = if (!debug) LaunchOptions() else LaunchOptions(
     extra("SCREENROOM_API_ENDPOINT"),
-    extra("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?: "default",
+    extra("SCREENROOM_E2E_SETTINGS_NAMESPACE")?.let { if (it == "default") "e2e-default" else it } ?: "default",
 )
 
 internal fun serverOrigin(input: String, debug: Boolean, allowBare: Boolean = true): String? {

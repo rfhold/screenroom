@@ -47,6 +47,10 @@ final class AppleSession {
     private var pairDeadline = ContinuousClock.now
     private(set) var invitation = ""
     private var service: Client?
+    private let memory = LoginMemory.device()
+    private var restoreClient: Client?
+    private(set) var restorePending = false
+    private(set) var storageWarning = ""
     private var token = ""
     private var generation = 0
     private var deviceRevision = 0
@@ -67,7 +71,7 @@ final class AppleSession {
     }
 
     func showServers() {
-        guard canChooseServer, catalog == nil, !busy else { return }
+        guard canChooseServer, catalog == nil, !busy, !restorePending else { return }
         cancelPair()
         message = ""
         managingServers = true
@@ -80,6 +84,7 @@ final class AppleSession {
             servers = try servers.updating(address, remove: remove)
             message = ""
             if previous != endpoint {
+                forgetLogin()
                 generation += 1
                 status = nil
                 pairing = nil
@@ -94,8 +99,51 @@ final class AppleSession {
     }
     var canLink: Bool { account?.me?.admin == true }
 
+    private func forgetLogin() {
+        restoreClient = nil
+        restorePending = false
+        do {
+            try memory?.clear()
+            storageWarning = ""
+        } catch {
+            storageWarning = "Automatic sign-in is off. Couldn’t delete the Keychain entry."
+        }
+    }
+
+    func connect() async {
+        guard !busy, catalog == nil, status == nil, !managingServers, let endpoint, let bootstrap else { return }
+        guard let client = bootstrap.client else { message = bootstrap.error; return }
+        let current = generation
+        busy = true
+        message = ""
+        defer { if generation == current { busy = false } }
+        do {
+            if let login = try memory?.restore(server: endpoint) {
+                guard let signed = try? client.withSession(userId: login.userID, token: login.token) else {
+                    throw SessionError.invalid
+                }
+                restoreClient = signed
+                try await activate(login, signed: signed, current: current)
+                return
+            }
+        } catch {
+            guard current == generation, !Task.isCancelled else { return }
+            if error is SessionError || LoginMemory.rejected(error) {
+                await signOut(expired: true)
+            } else {
+                restorePending = true
+                message = "Couldn’t check your saved sign-in. Unlock the device, check your connection and retry, or sign out."
+            }
+            return
+        }
+        restorePending = false
+        restoreClient = nil
+        busy = false
+        await authenticate(.request("status"))
+    }
+
     func authenticate(_ action: SignInAction) async {
-        guard !busy, catalog == nil, !managingServers, let bootstrap else { return }
+        guard !busy, !restorePending, catalog == nil, !managingServers, let bootstrap else { return }
         guard let client = bootstrap.client else { message = bootstrap.error; return }
         let current = generation
         busy = true
@@ -114,7 +162,9 @@ final class AppleSession {
                 else { throw SessionError.invalid }
                 pairDeadline = ContinuousClock.now.advanced(by: .seconds(min(300, Int(result.expiresIn))))
                 pairing = result
-            default: try await start(result, client: client, current: current)
+            default:
+                guard action.operation != "select" || action.code == result.userId else { throw SessionError.invalid }
+                try await start(result, client: client, current: current)
             }
         } catch {
             guard current == generation, !Task.isCancelled else { return }
@@ -163,14 +213,32 @@ final class AppleSession {
     }
 
     private func start(_ result: SignInResult, client: Client, current: Int) async throws {
+        guard let endpoint else { throw SessionError.invalid }
+        let login = LoginMemory.Login(server: endpoint, userID: result.userId, token: result.token)
         let signed = try client.withSession(userId: result.userId, token: result.token)
+        try await activate(login, signed: signed, current: current, remember: true)
+    }
+
+    private func activate(_ login: LoginMemory.Login, signed: Client, current: Int, remember: Bool = false) async throws {
         let view = try await signed.manage(action: .request("view"))
-        guard current == generation, !Task.isCancelled, view.me?.id == result.userId else { throw SessionError.invalid }
-        try install(view, token: result.token)
+        guard current == generation, !Task.isCancelled, endpoint == login.server,
+              login.matches(view.me?.id, enabled: view.me?.enabled == true) else { throw SessionError.invalid }
+        try install(view, token: login.token)
         service = signed
-        token = result.token
+        token = login.token
+        restoreClient = nil
+        restorePending = false
         pairing = nil
         status = nil
+        if remember {
+            do {
+                try memory?.remember(login)
+                storageWarning = ""
+            } catch {
+                storageWarning = "Couldn’t save this sign-in in Keychain. Sign in again next time."
+                notify(storageWarning)
+            }
+        }
     }
 
     private func install(_ view: AccountView, token: String, reset: Bool = false) throws {
@@ -198,7 +266,9 @@ final class AppleSession {
     }
 
     func signOut(expired: Bool = false, chooseServer: Bool = false) async {
-        let previous = service
+        let previous = service ?? restoreClient
+        var uncertain = restorePending && previous == nil
+        forgetLogin()
         generation += 1
         let current = generation
         deviceRevision += 1
@@ -217,7 +287,6 @@ final class AppleSession {
         message = ""
         busy = true
         bootstrap = CatalogStore(signInOnly: true, server: endpoint)
-        var uncertain = false
         if !expired, let previous {
             do { _ = try await previous.signIn(action: .request("logout")) }
             catch { uncertain = true }
@@ -232,7 +301,9 @@ final class AppleSession {
     }
 
     private func failure(_ error: Error, message: String) async {
-        if let error = error as? ClientError, case .Rpc(let code, _) = error, code == 16 {
+        if error is SessionError {
+            await signOut(expired: true)
+        } else if let error = error as? ClientError, case .Rpc(let code, _) = error, code == 16 {
             await signOut(expired: true)
         } else { self.message = message }
     }
@@ -349,7 +420,7 @@ final class AppleSession {
 }
 
 struct AccountRoot: View {
-    @State private var session = AppleSession()
+    let session: AppleSession
 
     var body: some View {
         Group {
@@ -364,8 +435,8 @@ struct AccountRoot: View {
         }
         .environment(session)
         .task(id: session.managingServers) {
-            if !session.managingServers && session.status == nil {
-                await session.authenticate(.request("status"))
+            if !session.managingServers && !session.restorePending {
+                await session.connect()
             }
         }
     }
@@ -384,8 +455,12 @@ private struct SignInScreen: View {
                     Text(address).font(ScreenroomTheme.caption)
                 }
                 if let address = session.endpoint, session.canChooseServer, session.pairing == nil {
-                    Button { session.showServers() } label: {
+                    Button {
+                        if session.restorePending { Task { await session.signOut(chooseServer: true) } }
+                        else { session.showServers() }
+                    } label: {
                         HStack {
+                            if session.restorePending { Text("Sign out and switch server") }
                             Label(address, systemImage: "server.rack").lineLimit(2)
                             Image(systemName: "chevron.down")
                         }
@@ -418,9 +493,13 @@ private struct SignInScreen: View {
                         Task { await session.authenticate(.request("pair", name: AppleSession.platform)) }
                     } label: { Label("Get a device code", systemImage: "qrcode") }
                 } else if !session.busy {
-                    Button("Retry") { Task { await session.authenticate(.request("status")) } }
+                    Button("Retry") { Task { await session.connect() } }
                         .accessibilityIdentifier("core.retry")
+                    if session.restorePending {
+                        Button("Sign out") { Task { await session.signOut() } }
+                    }
                 }
+                if !session.storageWarning.isEmpty { Text(session.storageWarning) }
                 if session.busy { CatalogSkeleton(shape: .settings, rows: 2) }
                 if !session.message.isEmpty {
                     Text(session.message).foregroundStyle(ScreenroomTheme.error).accessibilityIdentifier("core.error")
