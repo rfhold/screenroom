@@ -158,7 +158,13 @@ enum Command {
     ListSyncLog(Uuid, Uuid),
 }
 
-async fn execute(op: &Operator, command: Command, p: Page, body: &[u8]) -> Result<Value, Error> {
+async fn execute(
+    op: &Operator,
+    command: Command,
+    p: Page,
+    body: &[u8],
+    account: Option<Uuid>,
+) -> Result<Value, Error> {
     use Command::*;
     let repo = op.repository();
     match command {
@@ -295,7 +301,13 @@ async fn execute(op: &Operator, command: Command, p: Page, body: &[u8]) -> Resul
             return Ok(page(rows, cursor, p.limit));
         }
         DiscoverConnection => value(op.connections.discover(&parse(body)?).await?),
-        SaveConnection => value(op.connections.save(&parse(body)?).await?),
+        SaveConnection => {
+            let mut request: screenroom_backend::connections::SaveRequest = parse(body)?;
+            if let Some(user) = account {
+                request.local_user_id = user;
+            }
+            value(op.connections.save(&request).await?)
+        }
         ObserveQueue => {
             let request: Diagnostics = parse(body)?;
             if request.capabilities.as_ref().is_some_and(|caps| {

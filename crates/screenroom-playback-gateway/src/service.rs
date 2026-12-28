@@ -5,11 +5,13 @@ use crate::{
 };
 use screenroom_backend::{
     Uuid,
+    access::{self, Principal},
     connections::{ConnectionRepository, CredentialDirectory},
     playback::{
         self as db, Authority, Operation, Outcome, PlaybackRepository, Reservation, Session,
         secrets::{Capability, PlaybackSecrets},
     },
+    sqlx,
 };
 use screenroom_catalog_adapter::jellyfin::{LiveJellyfin, playback as provider};
 use screenroom_proto::playback_gateway::v1::*;
@@ -62,6 +64,20 @@ pub struct PlaybackService {
 }
 
 impl PlaybackService {
+    fn for_control<T>(&self, request: &Request<T>) -> Result<(Self, Principal), Status> {
+        let actor = request
+            .extensions()
+            .get::<Principal>()
+            .copied()
+            .ok_or_else(access::required)?;
+        if v::selector(request)? != actor.effective_id {
+            return Err(access::required());
+        }
+        let mut scoped = self.clone();
+        scoped.repository = scoped.repository.for_control(actor.device_id);
+        Ok((scoped, actor))
+    }
+
     pub(crate) fn new(
         repository: PlaybackRepository,
         connections: ConnectionRepository,
@@ -433,13 +449,26 @@ impl PlaybackService {
 
     async fn create(
         &self,
-        user: Uuid,
+        actor: Principal,
         request: CreatePlaybackSessionRequest,
     ) -> Result<PlaybackSession, Status> {
+        let user = actor.effective_id;
         let scope = v::scope(request.scope.clone())?;
         let caps = request.client_capabilities.as_ref().unwrap();
         let mut capabilities = json!({"mp4":caps.mp4,"h264":caps.h264,"aac":caps.aac,"native_hls":caps.native_hls,"mse_hls":caps.mse_hls,"webvtt":caps.webvtt});
-        // Absent keys keep the receipts of older clients unchanged.
+        let (household, account, device) = sqlx::query_as::<_, (Option<Value>, Value, Value)>(
+            "SELECT * FROM identity.playback_defaults($1,$2,$3,$4)",
+        )
+        .bind(actor.device_id)
+        .bind(actor.user_id)
+        .bind(user)
+        .bind(access::mode().map_err(|_| records::unavailable())?)
+        .fetch_optional(self.repository.session_pool())
+        .await
+        .map_err(|_| records::unavailable())?
+        .ok_or_else(access::required)?;
+        capabilities["app_device"] = json!(actor.device_id);
+        let defaults = playback_defaults([household.unwrap_or_default(), account, device]);
         if let Some(native) = &caps.native {
             capabilities["native"] = json!(native);
         }
@@ -589,7 +618,7 @@ impl PlaybackService {
                 _ => v::position(request.position_ms.as_deref().unwrap()).map_err(|e| (5, e))?,
             };
             let negotiated = adapter
-                .negotiate(
+                .negotiate_with_defaults(
                     &auth,
                     provider::NegotiationRequest {
                         item_id: &session.external_item_id,
@@ -598,6 +627,7 @@ impl PlaybackService {
                         selection: None,
                         quality: request.quality.and_then(provider_quality),
                     },
+                    defaults,
                 )
                 .await
                 .map_err(|e| (records::provider_code(&e), records::unavailable()))?;
@@ -1123,6 +1153,25 @@ impl PlaybackService {
     }
 }
 
+fn playback_defaults(layers: [Value; 3]) -> provider::PlaybackDefaults {
+    let mut defaults = provider::PlaybackDefaults::default();
+    for layer in layers {
+        for (key, target) in [
+            ("audio", &mut defaults.audio),
+            ("subtitles", &mut defaults.subtitles),
+        ] {
+            if let Some(tag) = layer[key].as_str().filter(|s| !s.is_empty()) {
+                tag.clone_into(target);
+            }
+        }
+        if let Some(kbps) = layer["bitrate_kbps"].as_u64().filter(|n| *n > 0) {
+            defaults.max_bitrate =
+                Some(u32::try_from(kbps).unwrap_or(u32::MAX).saturating_mul(1000));
+        }
+    }
+    defaults
+}
+
 fn provider_caps(caps: &PlaybackClientCapabilities) -> provider::ClientCapabilities {
     provider::ClientCapabilities {
         mp4: caps.mp4,
@@ -1183,28 +1232,30 @@ impl playback_service_server::PlaybackService for PlaybackService {
         request: Request<CreatePlaybackSessionRequest>,
     ) -> Result<Response<CreatePlaybackSessionResponse>, Status> {
         let duration = v::budget(&request, Duration::from_secs(30));
-        let user = v::selector(&request)?;
+        let (scoped, actor) = self.for_control(&request)?;
         let request = request.into_inner();
         v::create(&request)?;
-        self.supervised(duration, move |service| async move {
-            Ok(CreatePlaybackSessionResponse {
-                session: Some(service.create(user, request).await?),
+        scoped
+            .supervised(duration, move |service| async move {
+                Ok(CreatePlaybackSessionResponse {
+                    session: Some(service.create(actor, request).await?),
+                })
             })
-        })
-        .await
-        .map(Response::new)
+            .await
+            .map(Response::new)
     }
     async fn get_playback_session(
         &self,
         request: Request<GetPlaybackSessionRequest>,
     ) -> Result<Response<GetPlaybackSessionResponse>, Status> {
+        let (scoped, actor) = self.for_control(&request)?;
         let duration = v::budget(&request, Duration::from_secs(10));
-        let user = v::selector(&request)?;
+        let user = actor.effective_id;
         let request = request.into_inner();
         let id = v::uuid(&request.session_id)?;
         v::capability(&request.control_capability)?;
         let session =
-            tokio::time::timeout(duration, self.view(user, id, &request.control_capability))
+            tokio::time::timeout(duration, scoped.view(user, id, &request.control_capability))
                 .await
                 .map_err(|_| records::unavailable())??;
         Ok(Response::new(GetPlaybackSessionResponse {
@@ -1215,8 +1266,9 @@ impl playback_service_server::PlaybackService for PlaybackService {
         &self,
         request: Request<UpdatePlaybackSessionRequest>,
     ) -> Result<Response<UpdatePlaybackSessionResponse>, Status> {
+        let (scoped, actor) = self.for_control(&request)?;
         let duration = v::budget(&request, Duration::from_secs(10));
-        let user = v::selector(&request)?;
+        let user = actor.effective_id;
         let request = request.into_inner();
         v::uuid(&request.session_id)?;
         v::uuid(&request.request_id)?;
@@ -1226,34 +1278,38 @@ impl playback_service_server::PlaybackService for PlaybackService {
             return Err(v::invalid());
         }
         v::choices(&request.track_choices.clone().unwrap_or_default())?;
-        self.supervised(duration, move |service| async move {
-            Ok(UpdatePlaybackSessionResponse {
-                session: Some(service.update(user, request).await?),
+        scoped
+            .supervised(duration, move |service| async move {
+                Ok(UpdatePlaybackSessionResponse {
+                    session: Some(service.update(user, request).await?),
+                })
             })
-        })
-        .await
-        .map(Response::new)
+            .await
+            .map(Response::new)
     }
     async fn report_playback_event(
         &self,
         request: Request<ReportPlaybackEventRequest>,
     ) -> Result<Response<ReportPlaybackEventResponse>, Status> {
+        let (scoped, actor) = self.for_control(&request)?;
         let duration = v::budget(&request, Duration::from_secs(10));
-        let user = v::selector(&request)?;
+        let user = actor.effective_id;
         let request = request.into_inner();
         v::event(&request)?;
-        self.supervised(duration, move |service| async move {
-            service.report(user, request).await
-        })
-        .await
-        .map(Response::new)
+        scoped
+            .supervised(duration, move |service| async move {
+                service.report(user, request).await
+            })
+            .await
+            .map(Response::new)
     }
     async fn stop_playback_session(
         &self,
         request: Request<StopPlaybackSessionRequest>,
     ) -> Result<Response<StopPlaybackSessionResponse>, Status> {
+        let (scoped, actor) = self.for_control(&request)?;
         let duration = v::budget(&request, Duration::from_secs(10));
-        let user = v::selector(&request)?;
+        let user = actor.effective_id;
         let request = request.into_inner();
         v::uuid(&request.session_id)?;
         v::uuid(&request.request_id)?;
@@ -1263,19 +1319,32 @@ impl playback_service_server::PlaybackService for PlaybackService {
         if request.transport_revision == 0 {
             return Err(v::invalid());
         }
-        self.supervised(duration, move |service| async move {
-            Ok(StopPlaybackSessionResponse {
-                session: Some(service.stop(user, request).await?),
+        scoped
+            .supervised(duration, move |service| async move {
+                Ok(StopPlaybackSessionResponse {
+                    session: Some(service.stop(user, request).await?),
+                })
             })
-        })
-        .await
-        .map(Response::new)
+            .await
+            .map(Response::new)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_inherit_per_setting_and_explicit_auto_and_off_win() {
+        let defaults = playback_defaults([
+            json!({"audio":"en","subtitles":"ja","bitrate_kbps":9000}),
+            json!({"audio":"es","subtitles":"off","bitrate_kbps":4000}),
+            json!({"audio":"auto","subtitles":"","bitrate_kbps":0}),
+        ]);
+        assert_eq!(defaults.audio, "auto");
+        assert_eq!(defaults.subtitles, "off");
+        assert_eq!(defaults.max_bitrate, Some(4_000_000));
+    }
 
     #[tokio::test]
     async fn dropping_rpc_waiter_does_not_drop_owned_mutation() {

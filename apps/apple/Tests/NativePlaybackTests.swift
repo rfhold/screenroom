@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 
@@ -22,6 +23,8 @@ private actor PlaybackProbe {
     var failReport = false
     var failUpdate = false
     var failStop = false
+    var pendingCleanup = false
+    var uncertainStop = false
     var delayCreate = false
     var createGate: CheckedContinuation<Void, Never>?
     var delayReport = false
@@ -36,6 +39,8 @@ private actor PlaybackProbe {
         case "report": failReport = true
         case "update": failUpdate = true
         case "stop": failStop = true
+        case "cleanup": pendingCleanup = true
+        case "uncertainStop": uncertainStop = true
         case "delay": delayCreate = true
         case "delayReport": delayReport = true
         default: preconditionFailure()
@@ -70,6 +75,10 @@ private actor PlaybackProbe {
         stops.append(request)
         if failStop { failStop = false; throw CocoaError(.fileReadUnknown) }
         session.state = .stopped
+        session.cleanupPending = pendingCleanup
+        session.reportOutcome = uncertainStop ? .uncertain : .confirmed
+        pendingCleanup = false
+        uncertainStop = false
         return StopPlaybackSessionResponse(session: session)
     }
     func get() -> GetPlaybackSessionResponse { reads += 1; return GetPlaybackSessionResponse(session: session) }
@@ -179,6 +188,11 @@ struct NativePlaybackTests {
 
     @MainActor
     static func main() async throws {
+        precondition(VideoSize.fit.gravity == .resizeAspect && VideoSize.fit.scale == 1)
+        precondition(VideoSize.fill.gravity == .resizeAspectFill && VideoSize.fill.scale == 1)
+        let zoom = VideoSize.allCases.filter { $0.scale > 1 }
+        precondition(zoom.map(\.scale) == [1.1, 1.2, 1.3, 1.4, 1.5])
+        precondition(zoom.allSatisfy { $0.gravity == .resizeAspect })
         await episodeChecks()
         precondition(DotLevel.lit(0, fraction: 0.5) == 0)
         precondition(DotLevel.lit(20, fraction: 0) == 0)
@@ -310,13 +324,32 @@ struct NativePlaybackTests {
         await owner.close()
         let stopBeforeExplicitRetry = await probe.stops
         precondition(stopBeforeExplicitRetry.count == 1, "Repeated lifecycle exit must not retry Stop automatically")
+        precondition(!owner.canReleaseAfterStop, "A failed Stop must retain the original controls")
         await owner.retryStop()
+        precondition(owner.canReleaseAfterStop)
         let stops = await probe.stops
         precondition(stops.count == 2 && stops[0] == stops[1])
         precondition(stops[0].positionMs == "37000" && stops[0].transportRevision == 2)
         await owner.start()
         let finalCreates = await probe.creates.count
         precondition(finalCreates == 2, "Closed owner cannot recreate playback")
+
+        for outcome in ["cleanup", "uncertainStop"] {
+            let pending = PlaybackProbe()
+            let retained = MediaProbe().owner(pending)
+            await retained.prepareOnPresentation()
+            await pending.fail(outcome)
+            await retained.close(reason: "player_exit")
+            precondition(retained.closed && !retained.canReleaseAfterStop)
+            await retained.check()
+            precondition(!retained.canReleaseAfterStop)
+            await retained.close(reason: "player_exit")
+            let attempts = await pending.stops
+            precondition(attempts.count == 1)
+            await retained.retryStop()
+            let retried = await pending.stops
+            precondition(retained.canReleaseAfterStop && retried.count == 2 && retried[0] == retried[1])
+        }
 
         let uncertainProbe = PlaybackProbe()
         let uncertain = MediaProbe().owner(uncertainProbe)

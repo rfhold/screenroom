@@ -7,7 +7,11 @@ use axum::{
     http::{Method, StatusCode, header},
     response::Response,
 };
-use screenroom_backend::{Uuid, db::MIGRATOR};
+use screenroom_backend::{
+    Uuid,
+    access::{self, Principal, mode},
+    db::MIGRATOR,
+};
 use serde_json::json;
 use std::{
     path::PathBuf,
@@ -116,6 +120,7 @@ struct Fixture {
     runtime: sqlx::PgPool,
     name: String,
     user: Uuid,
+    actor: Principal,
     service: PlaybackService,
     provider: Arc<FaultProvider>,
     provider_stop: oneshot::Sender<()>,
@@ -212,6 +217,21 @@ impl Fixture {
             .bind(source_item).bind(source).bind(item).execute(&ddl).await.unwrap();
         sqlx::query("INSERT INTO catalog.library_items(library_id,source_item_id,source_id,last_seen_run_id) VALUES($1,$2,$3,$4)")
             .bind(library).bind(source_item).bind(source).bind(Uuid::new_v4()).execute(&ddl).await.unwrap();
+        sqlx::query("INSERT INTO identity.accounts(user_id,mode) VALUES($1,$2)")
+            .bind(user)
+            .bind(mode().unwrap())
+            .execute(&ddl)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO identity.devices(user_id,token_hash,expires_at,defaults) VALUES($1,sha256('fixture-app-session'::bytea),now()+interval '1 hour',$2)")
+            .bind(user).bind(json!({"subtitles":"off"})).execute(&ddl).await.unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer fixture-app-session".parse().unwrap(),
+        );
+        let actor = access::bind(&runtime, &mut headers).await.unwrap();
+        assert_eq!(actor.effective_id, user);
         let repository = PlaybackRepository::new(runtime.clone(), Default::default()).unwrap();
         let connections = ConnectionRepository::new(runtime.clone(), Some(credentials.clone()));
         let service = PlaybackService::new(
@@ -228,6 +248,7 @@ impl Fixture {
             runtime,
             name,
             user,
+            actor,
             service,
             provider,
             provider_stop,
@@ -237,6 +258,7 @@ impl Fixture {
     }
     fn request<T>(&self, body: T) -> Request<T> {
         let mut request = Request::new(body);
+        request.extensions_mut().insert(self.actor);
         request.metadata_mut().insert(
             "x-screenroom-user-id",
             self.user.to_string().parse().unwrap(),
@@ -287,6 +309,146 @@ impl Fixture {
         }
         std::fs::remove_dir(self.root).unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore = "database tests explicitly UNRUN; requires separately approved disposable PostgreSQL"]
+async fn authenticated_create_binds_private_device_and_rejects_revoked_actor() {
+    for cause in ["revoked", "expired", "history"] {
+        check_device_fence(cause).await;
+    }
+}
+
+async fn check_device_fence(cause: &str) {
+    use playback_service_server::PlaybackService as _;
+    use tower::ServiceExt;
+    let f = Fixture::new().await;
+    let actor = f.actor;
+    let create = || f.request(f.create());
+    let session = f
+        .service
+        .create_playback_session(create())
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT capabilities->>'app_device' FROM playback.sessions WHERE id=$1")
+            .bind(Uuid::parse_str(&session.session_id).unwrap())
+            .fetch_one(&f.ddl)
+            .await
+            .unwrap();
+    assert_eq!(stored, actor.device_id.to_string());
+    assert!(
+        f.provider
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|(_, path, body)| {
+                !path.contains(&stored) && !String::from_utf8_lossy(body).contains(&stored)
+            })
+    );
+    let other = Principal {
+        device_id: Uuid::new_v4(),
+        ..actor
+    };
+    sqlx::query("INSERT INTO identity.devices(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')")
+        .bind(other.device_id).bind(f.user).bind(vec![1u8;32]).execute(&f.ddl).await.unwrap();
+    let get = |owner| {
+        let mut request = f.request(GetPlaybackSessionRequest {
+            session_id: session.session_id.clone(),
+            control_capability: session.control_capability.clone(),
+        });
+        if let Some(principal) = owner {
+            request.extensions_mut().insert(principal);
+        } else {
+            request.extensions_mut().remove::<Principal>();
+        }
+        request
+    };
+    f.service
+        .get_playback_session(get(Some(actor)))
+        .await
+        .unwrap();
+    for owner in [None, Some(other)] {
+        assert!(f.service.get_playback_session(get(owner)).await.is_err());
+    }
+    let app = crate::transport::router(f.service.clone(), vec![]);
+    let url = session
+        .transport
+        .as_ref()
+        .unwrap()
+        .media_url
+        .strip_prefix("https://api.test")
+        .unwrap();
+    let media = || {
+        app.clone().oneshot(
+            axum::http::Request::builder()
+                .method("HEAD")
+                .uri(url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    assert_eq!(media().await.unwrap().status(), 200);
+    let before = f.provider.requests.lock().await.len();
+    match cause {
+        "revoked" => {
+            sqlx::query("DELETE FROM identity.devices WHERE id=$1")
+                .bind(actor.device_id)
+                .execute(&f.ddl)
+                .await
+                .unwrap();
+        }
+        "expired" => {
+            sqlx::query("UPDATE identity.devices SET expires_at=now() WHERE id=$1")
+                .bind(actor.device_id)
+                .execute(&f.ddl)
+                .await
+                .unwrap();
+        }
+        "history" => {
+            let shared = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO identity.users(id,public_id,display_name) VALUES($1,$2,'Shared')",
+            )
+            .bind(shared)
+            .bind(shared.to_string())
+            .execute(&f.ddl)
+            .await
+            .unwrap();
+            sqlx::query("WITH home AS (INSERT INTO identity.households(name,shared_user_id,mode) VALUES('Home',$1,$2) RETURNING id)
+                         UPDATE identity.accounts SET household_id=home.id,shared_history=true FROM home WHERE user_id=$3")
+                .bind(shared).bind(mode().unwrap()).bind(f.user).execute(&f.ddl).await.unwrap();
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(media().await.unwrap().status(), 404);
+    assert!(
+        f.service
+            .get_playback_session(get(Some(actor)))
+            .await
+            .is_err()
+    );
+    let error = f
+        .service
+        .create_playback_session(create())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unauthenticated);
+    if cause == "history" {
+        sqlx::query("UPDATE identity.accounts SET shared_history=false WHERE user_id=$1")
+            .bind(f.user)
+            .execute(&f.ddl)
+            .await
+            .unwrap();
+        assert_eq!(media().await.unwrap().status(), 404);
+    }
+    assert_eq!(before, f.provider.requests.lock().await.len());
+    assert_eq!(f.provider.negotiations.load(Ordering::SeqCst), 1);
+    f.close().await;
 }
 
 #[tokio::test]
@@ -862,11 +1024,13 @@ async fn crash_before_first_publication_replays_stable_terminal_failure_without_
         let request = f.create();
         let scope = crate::validation::scope(request.scope.clone()).unwrap();
         let body = json!({"start_policy":1,"position_ms":null});
-        let caps = json!({"mp4":true,"h264":true,"aac":true,"native_hls":false,"mse_hls":false,"webvtt":false});
+        let caps = json!({"app_device":f.actor.device_id,"mp4":true,"h264":true,"aac":true,"native_hls":false,"mse_hls":false,"webvtt":false});
         let control = Capability::generate().unwrap();
         let created = f
             .service
             .repository
+            .clone()
+            .for_control(f.actor.device_id)
             .create(Create {
                 user_id: f.user,
                 public_item_id: &request.item_id,

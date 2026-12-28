@@ -16,13 +16,13 @@ async function config(env, window) {
   return webConfig();
 }
 
-test('standalone Web defaults to the preview API and its shared selector', async () => {
-  const expected = { endpoint: 'https://preview-screenroom.holdenitdown.net', user_id: '2f0a7280-084b-55e6-7eb5-3fbec79a4075' };
+test('standalone Web starts without an identity', async () => {
+  const expected = { endpoint: 'https://preview-screenroom.holdenitdown.net', user_id: '' };
   assert.deepEqual(await config({}, browser), expected);
   assert.deepEqual(await config({ VITE_SCREENROOM_API_ENDPOINT: '' }, browser), expected);
   assert.deepEqual(await config({}), expected);
   assert.equal((await config({ VITE_SCREENROOM_USER_ID: '' }, browser)).user_id, '');
-  assert.equal((await config({ VITE_SCREENROOM_USER_ID: 'override' }, browser)).user_id, 'override');
+  assert.equal((await config({ VITE_SCREENROOM_USER_ID: 'override' }, browser)).user_id, '');
   assert.deepEqual(await config({ VITE_SCREENROOM_SAME_ORIGIN: '1' }, {
     location: { origin: expected.endpoint }
   }), expected);
@@ -34,10 +34,10 @@ test('custom origins do not inherit the shared preview selector', async () => {
   }
 });
 
-test('standalone Web uses the explicit build endpoint and selector', async () => {
+test('standalone Web uses only the explicit build endpoint', async () => {
   assert.deepEqual(await config(explicit, browser), {
     endpoint: explicit.VITE_SCREENROOM_API_ENDPOINT,
-    user_id: explicit.VITE_SCREENROOM_USER_ID
+    user_id: ''
   });
 });
 
@@ -48,11 +48,11 @@ test('same-origin mode uses the browser origin instead of the build endpoint', a
   });
 });
 
-test('an injected selector uses the browser origin and takes precedence over build settings', async () => {
+test('an injected selector cannot set the origin or identity', async () => {
   for (const selector of ['runtime-selector', '']) {
     assert.deepEqual(await config(explicit, { ...browser, __SCREENROOM_USER_ID__: selector }), {
-      endpoint: browser.location.origin,
-      user_id: selector
+      endpoint: explicit.VITE_SCREENROOM_API_ENDPOINT,
+      user_id: ''
     });
   }
 });

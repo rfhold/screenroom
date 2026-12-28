@@ -652,6 +652,7 @@ async fn cloned_playlist_budget_stages_independently_even_after_mapper_failure()
 }
 fn transport(adapter: &PlaybackAdapter) -> NegotiatedPlayback {
     NegotiatedPlayback {
+        max_bitrate: None,
         method: PlaybackMethod::Transcode,
         mime_type: "application/vnd.apple.mpegurl",
         duration: None,
@@ -970,6 +971,88 @@ fn checked_wide_timeline_and_one_compatible_budget() {
             .is_err()
     );
 }
+#[tokio::test]
+async fn defaults_use_source_tracks_and_cap_auto_without_replaying_playback_info() {
+    let mut s = source();
+    s["Bitrate"] = json!(8_000_000);
+    s["MediaStreams"][1]["Language"] = json!("eng");
+    s["MediaStreams"][2]["Language"] = json!("jpn");
+    s["MediaStreams"][3]["Language"] = json!("eng");
+    let item = json!({"Id":"item","Type":"Movie","MediaSources":[s]}).to_string();
+    s["DefaultAudioStreamIndex"] = json!(2);
+    s["DefaultSubtitleStreamIndex"] = json!(3);
+    s["TranscodingUrl"] = json!("Videos/item/master.m3u8?VideoCodec=h264&AudioStreamIndex=2");
+    let (p, requests, task) = provider(vec![reply(item), reply(negotiation(s))], 1000).await;
+    let result = p
+        .negotiate_with_defaults(
+            &auth(),
+            NegotiationRequest {
+                item_id: "item",
+                capabilities: caps(),
+                position: Milliseconds::ZERO,
+                selection: None,
+                quality: Some(Quality::Auto),
+            },
+            PlaybackDefaults {
+                audio: "ja".into(),
+                subtitles: "en-US".into(),
+                max_bitrate: Some(3_000_000),
+            },
+        )
+        .await
+        .unwrap();
+    task.await.unwrap();
+    assert_eq!(result.method, PlaybackMethod::Transcode);
+    assert_eq!(result.audio_index, Some(2));
+    assert_eq!(result.default_audio_index, Some(1));
+    assert_eq!(result.subtitle_index, Some(3));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let body: Value = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["AudioStreamIndex"], 2);
+    assert_eq!(body["SubtitleStreamIndex"], 3);
+    assert_eq!(body["MaxStreamingBitrate"], 3_000_000);
+    assert_eq!(body["DeviceProfile"]["MaxStreamingBitrate"], 3_000_000);
+    assert_eq!(body["AllowVideoStreamCopy"], false);
+}
+
+#[tokio::test]
+async fn explicit_original_and_subtitle_off_override_defaults() {
+    let mut s = source();
+    s["Bitrate"] = json!(8_000_000);
+    s["MediaStreams"][3]["Language"] = json!("eng");
+    let item = json!({"Id":"item","Type":"Movie","MediaSources":[s]}).to_string();
+    let (p, requests, task) = provider(vec![reply(item), reply(negotiation(s))], 1000).await;
+    let mut previous = transport(&p);
+    previous.max_bitrate = Some(3_000_000);
+    let selection = previous.selection(None, None).unwrap();
+    let result = p
+        .negotiate_with_defaults(
+            &auth(),
+            NegotiationRequest {
+                item_id: "item",
+                capabilities: caps(),
+                position: Milliseconds::ZERO,
+                selection: Some(&selection),
+                quality: Some(Quality::Original),
+            },
+            PlaybackDefaults {
+                audio: "auto".into(),
+                subtitles: "en".into(),
+                max_bitrate: Some(3_000_000),
+            },
+        )
+        .await
+        .unwrap();
+    task.await.unwrap();
+    assert_eq!(result.method, PlaybackMethod::DirectPlay);
+    assert_eq!(result.subtitle_index, None);
+    let requests = requests.lock().unwrap();
+    let body: Value = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["SubtitleStreamIndex"], -1);
+    assert_eq!(body["MaxStreamingBitrate"], 20_000_000);
+}
+
 #[tokio::test]
 async fn negotiation_prefers_direct_tracks_and_live_resume() {
     let (p, requests, task) = provider(

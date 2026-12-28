@@ -65,35 +65,13 @@ docker_compose() { "${compose[@]}" "$@" >&2; }
 garage() { bounded "${compose[@]}" exec -T garage /garage "$@"; }
 owned() { [[ -f $owner && ! -L $owner && -O $owner && $(file read "$owner") == "$project" ]]; }
 
-select_user() {
-  local users=$1 selected= source
-  for source in "$runtime/local-user.json" "$runtime/descriptor.json"; do
-    if [[ -e $source || -L $source ]]; then
-      selected=$(file read "$source" | jq -er '.userID | strings') || return 1
-      [[ -z $selected ]] || break
-    fi
-  done
-  if [[ -z $selected ]]; then
-    selected=$(file uuid "$(jq -er '.[0].id' <<< "$users")") || return 1
-  fi
-  jq -e --arg id "$selected" 'any(.[]; (.id | ascii_downcase | gsub("[{}-]";"")) == ($id | ascii_downcase | gsub("-";"")))' \
-    <<< "$users" >/dev/null || return 1
-  if [[ ! -e $runtime/local-user.json ]]; then
-    jq -nc --arg user "$selected" '{userID:$user}' | file create "$runtime/local-user.json" 644 || return 1
-  fi
-  [[ $(file read "$runtime/local-user.json" | jq -er '.userID') == "$selected" ]] || return 1
-  printf '%s\n' "$selected"
-}
-
 initialize_files() {
   local name existing= id
-  users=
-  for name in runtime.env identity.json users.json descriptor.json local-user.json; do
+  for name in runtime.env identity.json descriptor.json; do
     [[ ! -L $runtime/$name ]] || fail 'runtime files must not be symlinks'
   done
-  if [[ -e $runtime/users.json ]]; then users=$(file project-users "$runtime/users.json") || exit 1; fi
   chmod 700 "$runtime"
-  if [[ ! -e $runtime/runtime.env || ! -e $runtime/identity.json || ! -e $runtime/users.json ]]; then
+  if [[ ! -e $runtime/runtime.env || ! -e $runtime/identity.json ]]; then
     existing=$(bounded docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
       fail 'cannot verify the selected project volumes'
   fi
@@ -114,13 +92,6 @@ initialize_files() {
     'select(.project==$p and .publicOrigin==$o and .clientNetwork==($p+"_client")) | .instanceID | strings' \
     <<< "$identity") || fail 'persistent instance origin mismatch'
   file uuid "$id" >/dev/null
-  if [[ -z $users ]]; then
-    [[ -z $existing ]] || fail 'persistent volumes exist but user identity is missing; restore users.json'
-    id=$(file uuid)
-    jq -nc --arg id "$id" '[{id:$id,display_name:"Local user"}]' | file create "$runtime/users.json" 644
-    users=$(file project-users "$runtime/users.json")
-  fi
-  selected=$(select_user "$users") || fail 'invalid installation user selector'
 }
 
 bootstrap_garage() {
@@ -175,19 +146,16 @@ edge_identity() {
 }
 
 wait_once() {
-  local selected expected actual response users
-  users=$(file project-users "$runtime/users.json") || return 1
-  selected=$(select_user "$users") || return 1
+  local expected actual
   expected=$(file read "$runtime/identity.json") || return 1
   actual=$(edge_identity) || return 1
   jq -en --argjson a "$actual" --argjson b "$expected" '$a == $b' >/dev/null || return 1
-  backend_rpc_pair "$origin" '' "$selected" screenroom.catalog.v1.CatalogService/GetCatalogInfo >/dev/null || return 1
-  response=$(backend_rpc_pair "$origin" "$selected" "$selected" screenroom.user.v1.UserService/GetCurrentUser) || return 1
-  jq -e --arg user "$selected" '.user.id == $user' <<< "$response" >/dev/null || return 1
+  backend_signin_status "$origin" || return 1
+  backend_protected "$origin" screenroom.catalog.v1.CatalogService/GetCatalogInfo || return 1
+  backend_protected "$origin" screenroom.operator.v1.OperatorService/Health || return 1
   backend_bounded 5 8192 "${compose[@]}" exec -T playback-gateway curl -fsS --max-time 3 \
     http://127.0.0.1:50054/ready >/dev/null || return 1
-  backend_native "$origin" '' screenroom.operator.v1.OperatorService/Health >/dev/null || return 1
-  jq -e --arg user "$selected" '. + {userID:$user,clientUpstream:"edge:50051",ready:true,checks:{native:true,grpcWeb:true,identity:true,playback:true}}' \
+  jq -e '. + {clientUpstream:"edge:50051",ready:true,checks:{native:true,grpcWeb:true,identity:true,playback:true}}' \
     <<< "$expected" | file replace "$runtime/descriptor.json" 644 || return 1
   printf '%s\n' "$runtime/descriptor.json"
 }
@@ -221,11 +189,13 @@ case $command in
     if [[ $build == 1 ]]; then docker_compose build catalog; fi
     setup_directory index-operator /run/screenroom/credentials
     setup_directory playback-gateway /run/screenroom/playback
-    printf '%s' "$users" | docker_compose run --rm -T --no-deps user screenroom-user-init --create-missing -
     backend_bounded --stdin 45 1048576 "${compose[@]}" exec -T postgres psql \
       -XAt -v ON_ERROR_STOP=1 -U screenroom -d screenroom >/dev/null 2>&1 <<'SQL' ||
       fail 'operator role provisioning did not complete'
 DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='screenroom_operator') THEN
+    CREATE ROLE screenroom_operator NOLOGIN;
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='operator_runtime') THEN
     CREATE ROLE operator_runtime LOGIN INHERIT PASSWORD 'operator-local-only' IN ROLE screenroom_operator;
   END IF;
@@ -238,13 +208,11 @@ SQL
     descriptor=$(file read "$runtime/descriptor.json")
     expected=$(file read "$runtime/identity.json")
     actual=$(edge_identity)
-    users=$(file project-users "$runtime/users.json")
-    selected=$(select_user "$users") || fail 'invalid installation user selector'
     jq -en --argjson actual "$actual" --argjson expected "$expected" \
-      --argjson d "$descriptor" --arg user "$selected" \
-      'if $actual==$expected and $d.ready==true and $d.userID==$user and
+      --argjson d "$descriptor" \
+      'if $actual==$expected and $d.ready==true and
           ($expected | to_entries | all(. as $kv | $d[$kv.key] == $kv.value))
-       then $d else error("instance identity or user selector mismatch") end' ;;
+       then $d | del(.userID) else error("instance identity mismatch") end' ;;
   down)
     if [[ -n $owner ]]; then owned || fail 'teardown owner mismatch'; fi
     docker_compose down --timeout 75

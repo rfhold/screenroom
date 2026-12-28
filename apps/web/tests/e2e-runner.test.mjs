@@ -20,14 +20,14 @@ function inspect(extra = {}) {
   return spawnSync(process.execPath, ['--input-type=module', '-e', `const {default:c}=await import(${JSON.stringify(config)});console.log(JSON.stringify({use:c.use,server:c.webServer[0]}));`], { cwd, env: { ...env, ...extra }, encoding: 'utf8' });
 }
 
-test('owned E2E server and browser share a non-development origin and installation user', () => {
+test('owned E2E server and browser share an origin without injecting an identity', () => {
   const result = inspect();
   assert.equal(result.status, 0, result.stderr);
   const value = JSON.parse(result.stdout);
   assert.equal(value.use.baseURL, 'http://127.0.0.1:4176');
   assert.equal(value.server.url, value.use.baseURL);
   assert.equal(value.server.env.SCREENROOM_E2E_WEB_PORT, '4176');
-  assert.equal(value.server.env.VITE_SCREENROOM_USER_ID, userID);
+  assert.equal(value.server.env.VITE_SCREENROOM_USER_ID, undefined);
   assert.equal(value.server.reuseExistingServer, false);
 });
 test('explicit port flows through readiness, base URL and child environment', () => {
@@ -49,15 +49,15 @@ test('network waits use the fully qualified public RPC paths, not slash-delimite
   assert.ok(spec.includes("pathname === rpcPath('BrowseService/GetHome')"));
   assert.ok(spec.includes("pathname === rpcPath('BrowseService/ListLibraryItems')"));
 });
-test('reject invalid ports and mismatched installation selectors before startup', () => {
+test('reject invalid ports and ignore old installation selectors', () => {
   for (const port of ['0', '80', '65536', '4183junk']) {
     const result = inspect({ SCREENROOM_E2E_WEB_PORT: port });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /SCREENROOM_E2E_WEB_PORT/);
   }
   const mismatch = inspect({ SCREENROOM_USER_ID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' });
-  assert.notEqual(mismatch.status, 0);
-  assert.match(mismatch.stderr, /does not match the installation descriptor/);
+  assert.equal(mismatch.status, 0);
+  assert.equal(JSON.parse(mismatch.stdout).server.env.VITE_SCREENROOM_USER_ID, undefined);
 });
 test('runner discovery lists captures without attaching a backend or clearing artifacts', async () => {
   const sentinel = new URL('../e2e/build/screenshots/home-desktop.png', import.meta.url);

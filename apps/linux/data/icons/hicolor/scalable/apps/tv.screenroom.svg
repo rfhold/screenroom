@@ -1,18 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" rx="30" fill="#09090b" stroke="#313137"/>
-  <circle cx="28" cy="36" r="6.2" fill="#faf5eb"/>
-  <circle cx="28" cy="50" r="6.2" fill="#faf5eb"/>
-  <circle cx="28" cy="64" r="6.2" fill="#faf5eb"/>
-  <circle cx="28" cy="78" r="6.2" fill="#faf5eb"/>
-  <circle cx="28" cy="92" r="6.2" fill="#faf5eb"/>
-  <circle cx="48" cy="43" r="6.2" fill="#faf5eb"/>
-  <circle cx="48" cy="57" r="6.2" fill="#faf5eb"/>
-  <circle cx="48" cy="71" r="6.2" fill="#faf5eb"/>
-  <circle cx="48" cy="85" r="6.2" fill="#faf5eb"/>
-  <circle cx="68" cy="50" r="6.2" fill="#faf5eb"/>
-  <circle cx="68" cy="64" r="6.2" fill="#faf5eb"/>
-  <circle cx="68" cy="78" r="6.2" fill="#faf5eb"/>
-  <circle cx="88" cy="57" r="6.2" fill="#faf5eb"/>
-  <circle cx="88" cy="71" r="6.2" fill="#faf5eb"/>
-  <circle cx="108" cy="64" r="6.2" fill="#ff7a69"/>
+  <rect width="128" height="128" rx="30" fill="#090a0d" stroke="#313137"/>
+  <circle cx="28" cy="24" r="7.5" fill="#faf5eb"/>
+  <circle cx="28" cy="44" r="7.5" fill="#faf5eb"/>
+  <circle cx="28" cy="64" r="7.5" fill="#faf5eb"/>
+  <circle cx="28" cy="84" r="7.5" fill="#faf5eb"/>
+  <circle cx="28" cy="104" r="7.5" fill="#faf5eb"/>
+  <circle cx="48" cy="34" r="7.5" fill="#faf5eb"/>
+  <circle cx="48" cy="54" r="7.5" fill="#faf5eb"/>
+  <circle cx="48" cy="74" r="7.5" fill="#faf5eb"/>
+  <circle cx="48" cy="94" r="7.5" fill="#faf5eb"/>
+  <circle cx="68" cy="44" r="7.5" fill="#faf5eb"/>
+  <circle cx="68" cy="64" r="7.5" fill="#faf5eb"/>
+  <circle cx="68" cy="84" r="7.5" fill="#faf5eb"/>
+  <circle cx="88" cy="54" r="7.5" fill="#faf5eb"/>
+  <circle cx="88" cy="74" r="7.5" fill="#faf5eb"/>
+  <circle cx="108" cy="64" r="7.5" fill="#ff855c"/>
 </svg>

@@ -4,26 +4,26 @@
 @define-color failed #FF7A69;
 @define-color text #C4C7CD;
 @define-color bright #F1F3F7;
-@define-color quiet #959AA2;
-@define-color plate #09090B;
-@define-color raised #111114;
-@define-color hover #17181B;
-@define-color hairline #1C1D20;
+@define-color quiet #afb1b9;
+@define-color plate #111216;
+@define-color raised #1d1e23;
+@define-color hover #25262c;
+@define-color hairline #292b32;
 
 .screenroom, .native-player, .player-menu contents {
-  background: #000000;
+  background: #050608;
   color: @text;
   font-size: 1.06rem;
 }
-.screenroom .sidebar { background: #000000; border-right: 1px solid @hairline; }
+.screenroom .sidebar { background: #090a0d; border-right: 1px solid @hairline; }
 .screenroom separator { background: @hairline; margin: 8px; }
 .screenroom button, .player-menu button {
-  background: @plate;
+  background: @plate radial-gradient(circle, alpha(@you,.08) .75px, transparent 1.05px) right center / 6px 6px;
   color: @bright;
   border: 1px solid @hairline;
-  border-radius: 16px;
+  border-radius: 8px;
   box-shadow: none;
-  min-height: 30px;
+  min-height: 32px;
   min-width: 18px;
   padding: 6px 16px;
   font-weight: 500;
@@ -36,12 +36,12 @@
 .screenroom .nav-button, .screenroom .rail-toggle {
   background: transparent;
   color: @quiet;
-  padding: 8px 6px;
+  padding: 6px 9px;
   border-color: transparent;
 }
 .screenroom .rail-toggle { margin-bottom: 8px; color: @bright; }
 .screenroom .nav-label { font-size: 1rem; }
-.screenroom .rail-caption { font-size: .88rem; }
+.screenroom .rail-caption { font-size: .81rem; }
 .screenroom .nav-button:hover, .screenroom .rail-toggle:hover { background-color: @plate; color: @bright; }
 .screenroom .nav-button.selected { color: @you; }
 .screenroom .nav-button.selected > box, .player-menu button.track-selected > label {
@@ -86,17 +86,22 @@
   font-size: .95rem;
 }
 .screenroom .breadcrumbs button:hover, .screenroom button.link:hover { background-color: @plate; color: @bright; }
-.screenroom button.primary { padding: 9px 26px; color: @you; border-color: alpha(@you, .35); font-weight: 650; }
-.screenroom .detail-title { font-size: 3rem; line-height: 1.1; }
+.screenroom button.primary { padding: 6px 20px; color: @you; border-color: alpha(@you, .35); font-weight: 650; }
+.screenroom .detail-title { font-size: 2.35rem; line-height: 1.14; min-height: 2.32em; }
+.screenroom .detail-meta { min-height: 2.7em; }
+.screenroom .detail-copy .overview { min-height: 4.55em; }
+.screenroom .overview-tile { background: rgba(5,6,8,.76); border-radius: 10px; color: @you; }
+.screenroom button.watch-action { min-width: 32px; padding: 6px; }
+.screenroom .watch-action spinner { min-width: 22px; min-height: 22px; }
 .screenroom button.person, .screenroom button.row-step { background: transparent; border-color: transparent; padding: 6px; }
 .screenroom button.person:hover, .screenroom button.row-step:hover { background-color: @raised; }
-.screenroom .portrait { background: @raised; border-radius: 18px; color: @quiet; }
+.screenroom .portrait { background: @raised; border-radius: 10px; color: @quiet; }
 .screenroom .portrait .portrait-placeholder, .screenroom .portrait .artwork { background: transparent; border-radius: 0; box-shadow: none; }
 .screenroom .initials { font-size: 1.3rem; font-weight: 600; }
 .screenroom .person-chip .initials { font-size: .85rem; }
 .screenroom button.person-chip { padding: 3px 10px 3px 5px; border-radius: 24px; border-color: alpha(@you,.32); color: @you; }
 .screenroom button.row-step { font-size: 1.6rem; min-width: 32px; }
-.screenroom .search-bar { padding: 4px 8px 4px 14px; background: @plate; border: 1px solid @hairline; border-radius: 20px; }
+.screenroom .search-bar { padding: 4px 8px 4px 14px; background: @plate; border: 1px solid @hairline; border-radius: 8px; }
 .screenroom .search-bar entry { border-color: transparent; padding: 6px; }
 .screenroom button.current-tab { color: @you; border-color: alpha(@you,.45); padding-left: 26px;
   background: radial-gradient(circle, @you 3px, transparent 4px) 11px center / 9px 9px no-repeat; }
@@ -105,7 +110,7 @@
   background-size: 6px 6px;
 }
 
-.screenroom .poster-card { background: transparent; border: 0; padding: 0; border-radius: 16px; color: @text; }
+.screenroom .poster-card { background: transparent; border: 0; padding: 0; border-radius: 8px; color: @text; }
 .screenroom .poster-card:hover { background: transparent; color: @bright; }
 .screenroom .poster-card:hover .artwork { box-shadow: 0 0 0 1px alpha(@you, .45); }
 .screenroom .card-title { font-size: 1.04rem; font-weight: 600; }
@@ -113,26 +118,26 @@
 .screenroom .resume-title { font-size: 1.22rem; font-weight: 600; color: @bright; }
 .screenroom .resume-meta { font-size: .96rem; color: @quiet; }
 .screenroom flowboxchild { padding: 0; }
-.screenroom .artwork, .screenroom .portrait-placeholder { border-radius: 14px; }
+.screenroom .artwork, .screenroom .portrait-placeholder { border-radius: 10px; }
 .screenroom overlay.artwork, .screenroom .portrait-placeholder { background: @plate; box-shadow: inset 0 0 0 1px @hairline; }
 .screenroom .portrait-placeholder { color: @quiet; }
 .screenroom .poster-type { font-size: 1.2rem; font-weight: 600; color: @quiet; }
 .screenroom .poster-progress { background: rgba(0,0,0,.68); }
 
-.screenroom entry { background: @plate; color: @bright; border: 1px solid #303239; border-radius: 16px; padding: 8px 16px; outline: none; box-shadow: none; }
+.screenroom entry { background: @plate radial-gradient(circle, alpha(@you,.07) .7px, transparent 1px) right center / 6px 6px; min-height: 28px; color: @bright; border: 1px solid #303239; border-radius: 8px; padding: 8px 16px; outline: none; box-shadow: none; }
 .screenroom entry placeholder { color: @quiet; }
 .screenroom entry selection { background: alpha(@you, .28); color: @bright; }
-.screenroom checkbutton { padding: 4px 10px; min-height: 36px; border-radius: 12px; }
+.screenroom checkbutton { padding: 4px 10px; min-height: 36px; border-radius: 8px; }
 .screenroom checkbutton check, .screenroom checkbutton radio { background: @raised; box-shadow: inset 0 0 0 1px #3A3C44; color: transparent; }
 .screenroom checkbutton check:checked, .screenroom checkbutton radio:checked { background: @you; color: #000000; box-shadow: none; }
-.screenroom .search-options { padding: 16px 20px; background: @plate; border: 1px solid @hairline; border-radius: 16px; }
+.screenroom .search-options { padding: 16px 20px; background: @plate; border: 1px solid @hairline; border-radius: 8px; }
 .screenroom button.search-options { padding: 6px 16px; }
 .screenroom .search-options .row-heading { font-size: 1.06rem; font-weight: 600; margin-top: 8px; }
 
 .native-player { background: #000000; }
 .native-player .player-header { padding: 18px 26px 50px; background: linear-gradient(to bottom, rgba(0,0,0,.82), rgba(0,0,0,0)); }
 .native-player .player-footer { padding: 72px 24px 22px; background: linear-gradient(to top, rgba(0,0,0,.93), rgba(0,0,0,.72) 55%, rgba(0,0,0,0)); }
-.native-player .seek-stamp { padding: 6px 14px; border-radius: 14px; color: @you; background: rgba(0,0,0,.88); font-variant-numeric: tabular-nums; }
+.native-player .seek-stamp { padding: 6px 14px; border-radius: 10px; color: @you; background: rgba(0,0,0,.88); font-variant-numeric: tabular-nums; }
 .native-player .player-icon, .native-player .player-icon > button, .native-player button.main-transport {
   min-width: 48px;
   min-height: 48px;
@@ -147,7 +152,7 @@
 .native-player button.main-transport { min-width: 56px; color: @you; }
 .native-player button.player-icon:hover, .native-player .player-icon > button:hover, .native-player button.main-transport:hover { background-color: alpha(@bright, .1); }
 .native-player .muted { color: @text; font-variant-numeric: tabular-nums; }
-.native-player scale, .player-menu scale { min-height: 44px; padding: 0 10px; border-radius: 12px; }
+.native-player scale, .player-menu scale { min-height: 44px; padding: 0 10px; border-radius: 8px; }
 .native-player scale trough, .player-menu scale trough { min-height: 14px; background: transparent; border: 0; box-shadow: none; outline: none;
   background-image: radial-gradient(circle, alpha(@you,.38) 1.9px, transparent 2.8px); background-size: 7px 7px; background-position: left top; }
 .native-player scale highlight, .player-menu scale highlight { min-height: 14px; background: transparent; border: 0; box-shadow: none;
@@ -155,18 +160,19 @@
 .native-player scale slider, .player-menu scale slider { min-width: 14px; min-height: 14px; margin: 0 -7px; background: @you; border: 0; border-radius: 50%; box-shadow: none; outline: none; }
 .native-player scale.seek slider { min-width: 19px; min-height: 19px; margin: -3px -9px; background: @failed; }
 .native-player scale.seek { padding: 0 14px; }
-.screenroom .poster-card.selected-episode { box-shadow: 0 0 0 3px @you; color: @you; }
-.native-player .player-feedback { padding: 20px 28px; margin: 76px 16px 144px; border-radius: 16px; background: rgba(9,9,11,.92); border: 1px solid @hairline; }
-.native-player .player-notes label { padding: 8px 16px; border-radius: 12px; background: rgba(9,9,11,.88); }
+.screenroom .poster-card.selected-episode { color: #ff997a; }
+.screenroom .poster-card.selected-episode overlay.artwork { outline: 3px solid @you; outline-offset: 1px; }
+.native-player .player-feedback { padding: 20px 28px; margin: 76px 16px 144px; border-radius: 8px; background: rgba(9,9,11,.92); border: 1px solid @hairline; }
+.native-player .player-notes label { padding: 8px 16px; border-radius: 8px; background: rgba(9,9,11,.88); }
 .native-player .player-numbers { color: @system; font-size: .92rem; font-variant-numeric: tabular-nums; }
 .native-player .captions { color: #FFFFFF; font-size: 1.9rem; font-weight: 600; padding: 2px 14px; border-radius: 8px; background: rgba(0,0,0,.62); }
 
-.player-menu contents { background: alpha(@plate,.94); border: 1px solid alpha(@you,.2); border-radius: 18px; padding: 12px; }
+.player-menu contents { background: alpha(@plate,.94); border: 1px solid alpha(@you,.2); border-radius: 10px; padding: 12px; }
 .player-menu arrow { background: @plate; }
 .player-menu .muted { font-size: .92rem; font-weight: 600; margin-top: 8px; color: @quiet; }
-.player-menu expander-widget { min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px; outline: none; }
+.player-menu expander-widget { min-height: 44px; padding: 0 12px; border: 1px solid transparent; border-radius: 8px; outline: none; }
 .player-menu .note { font-size: .92rem; color: @quiet; }
-.player-menu button { background: transparent; border-color: transparent; border-radius: 12px; }
+.player-menu button { background: transparent; border-color: transparent; border-radius: 8px; }
 .player-menu button.track-selected, .player-menu button.track-selected:disabled { opacity: 1; color: @you; }
 .player-menu button.track-selected:disabled > label { opacity: 1; color: @you; }
 
@@ -216,3 +222,21 @@
 .screenroom.remote .poster-card:focus .artwork, .screenroom .poster-card:focus-visible .artwork { outline: 3px solid @you; outline-offset: 2px; box-shadow: none; }
 .screenroom.remote .poster-card:focus .artwork .artwork, .screenroom .poster-card:focus-visible .artwork .artwork { outline: none; }
 .screenroom.remote .poster-card:focus .card-title, .screenroom .poster-card:focus-visible .card-title { color: @you; }
+
+.screenroom button.nav-button.selected, .screenroom button.primary,
+.screenroom.remote button.nav-button.selected:focus, .screenroom.remote button.primary:focus,
+.screenroom button.nav-button.selected:focus-visible, .screenroom button.primary:focus-visible,
+.screenroom.settings-page .category {
+  background: @you radial-gradient(circle, rgba(65,41,12,.17) .8px, transparent 1.12px) right center / 6px 6px;
+  color: #18150f;
+  border-color: transparent;
+  border-radius: 7px;
+}
+.screenroom .nav-button.selected > box { background-image: radial-gradient(circle, #b4411e 3px, transparent 4px); }
+.screenroom.settings-page .category .active-dot { color: #b4411e; }
+.screenroom.remote button.primary:focus, .screenroom.remote button.nav-button.selected:focus,
+.screenroom button.primary:focus-visible, .screenroom button.nav-button.selected:focus-visible {
+  outline: 2px solid #ff997a; outline-offset: 2px;
+}
+.screenroom.settings-page .profile { background: @plate; padding: 16px; border-radius: 10px; }
+.screenroom .row-step:disabled { opacity: .38; }

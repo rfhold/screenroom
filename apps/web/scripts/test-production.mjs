@@ -5,13 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { chromium, expect } from '@playwright/test';
 import { isRpcPath } from '../e2e/rpc-paths.ts';
 import { attachBackend } from '../e2e/backend.mjs';
+import { chooseUser } from '../e2e/choose-user.mjs';
 import { probe, stopOwnedGroup } from '../e2e/lifecycle.mjs';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
 const prepared = spawnSync(process.execPath, ['scripts/prepare-core.mjs'], { cwd: web, stdio: 'inherit', timeout: 120_000 });
 if (prepared.status !== 0) throw new Error('Prepared core is missing or stale');
 const origin = 'http://127.0.0.1:4176';
-const { endpoint, instance_id, healthStatus, user_id } = await attachBackend('web-production');
+const { endpoint, instance_id, healthStatus } = await attachBackend('web-production');
 const processes = [];
 let browser;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -45,7 +46,7 @@ try {
   page.on('console', message => { if (message.type() === 'error') errors.push('console error'); });
   page.on('request', request => {
     const url = new URL(request.url());
-    const app = url.origin === origin && (/^\/(?:libraries(?:\/[^/]+)?|titles\/[^/]+|search|play\/[^/]+|maintenance)?$/.test(url.pathname) || url.pathname.startsWith('/_app/'));
+    const app = url.origin === origin && (/^\/(?:libraries(?:\/[^/]+)?|titles\/[^/]+|search|play\/[^/]+|maintenance|signin|settings|screenroom-config\.js|favicon(?:-32)?\.(?:png|svg|ico))?$/.test(url.pathname) || url.pathname.startsWith('/_app/'));
     const api = url.origin === endpoint && (isRpcPath(url.pathname) || /^\/artwork\/[0-9a-f-]{36}\/revisions\/[1-9][0-9]*\/(native|original)$/.test(url.pathname));
     if (url.origin === endpoint && isRpcPath(url.pathname)) rpcRequests.push(url.pathname);
     if (!app && !api && !(url.protocol === 'blob:' && url.origin === origin)) forbidden.push('unexpected request');
@@ -60,20 +61,21 @@ try {
     const contentType = /^(application\/(wasm|grpc-web(?:\+proto|-text(?:\+proto)?)?|javascript)|text\/(html|css|javascript)|image\/(png|jpeg|webp|avif|gif|svg\+xml))$/.test(rawType) ? rawType : 'other';
     requests.push({ path, contentType, status: response.status() });
   });
+  await chooseUser(page);
   await page.goto(origin);
-  await expect(page.getByRole('heading', { name: 'Home', exact: true }), 'Production artifact must load Home using the attached installation endpoint and actual user selector; rebuild with SCREENROOM_API_ENDPOINT and SCREENROOM_USER_ID if incompatible.').toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Home', exact: true }), 'Production artifact must load Home after local account selection.').toBeVisible();
   await expect(page.getByText('Loading Screenroom…', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.locator('.settings-warning')).toHaveCount(0);
-  const configurationMatches = await page.evaluate(({ endpoint, user_id }) => Object.keys(localStorage).some(key => {
+  const configurationMatches = await page.evaluate(endpoint => Object.keys(localStorage).some(key => {
     if (!key.startsWith('screenroom.settings.v1:')) return false;
     try {
       const [appOrigin, configuredEndpoint, configuredUser] = JSON.parse(key.slice('screenroom.settings.v1:'.length));
-      return appOrigin === location.origin && configuredEndpoint === endpoint && configuredUser === user_id;
+      return appOrigin === location.origin && configuredEndpoint === endpoint && !!configuredUser;
     } catch { return false; }
-  }), { endpoint, user_id });
-  expect(configurationMatches, 'Production artifact configuration must match the attached descriptor endpoint and user; rebuild instead of substituting a demo user.').toBe(true);
-  await expect(page.getByRole('link', { name: 'Browse libraries', exact: true })).toBeVisible();
+  }), endpoint);
+  expect(configurationMatches, 'Production artifact must save settings under the signed-in account and attached endpoint.').toBe(true);
+  await expect(page.getByRole('link', { name: 'Libraries', exact: true })).toBeVisible();
   await expect(page.locator('.rows')).toHaveCount(1);
   const empty = page.getByRole('heading', { name: 'Your library starts here', exact: true });
   const emptyInstallation = await empty.count() > 0;

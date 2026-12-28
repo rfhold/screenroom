@@ -14,8 +14,8 @@ use tonic::Request;
 fn selected<T>(user: Uuid, body: T) -> Request<T> {
     let mut request = Request::new(body);
     request.metadata_mut().insert(
-        screenroom_proto::LOCAL_USER_ID_METADATA_KEY,
-        user.to_string().parse().unwrap(),
+        "authorization",
+        format!("Bearer fixture-{user}").parse().unwrap(),
     );
     request
 }
@@ -110,10 +110,20 @@ async fn scoped_watch_actions_revalidate_targets_and_publish_only_confirmed_item
     let (user, other, alias) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (id, profile) in [(user, "personal"), (other, "other"), (alias, "personal")] {
         service.repository.init_user(id, "Viewer").await.unwrap();
+        support::account(&fixture.pool, id).await;
         support::set_link(&fixture.pool, id, "source", profile)
             .await
             .unwrap();
     }
+    let inactive = Uuid::new_v4();
+    service
+        .repository
+        .init_user(inactive, "Inactive")
+        .await
+        .unwrap();
+    support::set_link(&fixture.pool, inactive, "source", "personal")
+        .await
+        .unwrap();
     let source: Uuid =
         sqlx::query_scalar("SELECT id FROM catalog.sources WHERE source_key='source'")
             .fetch_one(&fixture.pool)
@@ -216,6 +226,7 @@ async fn scoped_watch_actions_revalidate_targets_and_publish_only_confirmed_item
         assert!(values[&rows[4]]);
     }
     assert!(repo.read(other, &rows).await.unwrap().is_empty());
+    assert!(repo.read(inactive, &rows).await.unwrap().is_empty());
     let token = service
         .watch_plan(plan(user, "uncertain"))
         .await

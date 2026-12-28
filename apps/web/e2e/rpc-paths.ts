@@ -1,4 +1,5 @@
 const services = {
+  AccountService: { namespace: 'user', methods: ['SignIn', 'Manage', 'Connect'] },
   BrowseService: { namespace: 'catalog', methods: ['GetHome', 'ListLibraries', 'ListLibraryItems'] },
   CatalogService: { namespace: 'catalog', methods: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'SearchPeople', 'ListPersonTitles', 'ListArtwork'] },
   SearchService: { namespace: 'catalog', methods: ['Search', 'GetSearchCapabilities'] },

@@ -77,7 +77,6 @@
   }
   .wide { grid-auto-columns: min(22rem, 85cqw); }
   @media (pointer: coarse) {
-    .steps { display: none; }
     header { margin-bottom: .75rem; min-height: 2rem; }
   }
 </style>

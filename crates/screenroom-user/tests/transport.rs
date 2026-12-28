@@ -36,7 +36,7 @@ async fn native_and_grpcweb_public_routes_exclude_private_services() {
             .await
             .unwrap_err()
             .code(),
-        Code::InvalidArgument
+        Code::Unauthenticated
     );
     let http = reqwest::Client::new();
     let response = http
@@ -53,9 +53,9 @@ async fn native_and_grpcweb_public_routes_exclude_private_services() {
     let headers = response.headers().clone();
     let body = response.bytes().await.unwrap();
     assert!(
-        headers.get("grpc-status").is_some_and(|v| v == "3")
-            || String::from_utf8_lossy(&body).contains("grpc-status:3")
-            || String::from_utf8_lossy(&body).contains("grpc-status: 3")
+        headers.get("grpc-status").is_some_and(|v| v == "16")
+            || String::from_utf8_lossy(&body).contains("grpc-status:16")
+            || String::from_utf8_lossy(&body).contains("grpc-status: 16")
     );
     let response = http
         .request(

@@ -128,6 +128,7 @@ impl WatchedRepository {
         selection: &Selection,
         token: &str,
         watched: bool,
+        actor: crate::access::Principal,
     ) -> Result<(u32, u32)> {
         let deadline = Instant::now() + Duration::from_secs(8);
         let plan = self.watch_plan(selection).await?;
@@ -203,6 +204,7 @@ impl WatchedRepository {
                         claim,
                         watched,
                         deadline,
+                        actor,
                         &reply,
                     )
                     .await
@@ -223,6 +225,7 @@ impl WatchedRepository {
         claim: Uuid,
         watched: bool,
         deadline: Instant,
+        actor: crate::access::Principal,
         reply: &tokio::sync::oneshot::Sender<Result<(u32, u32)>>,
     ) -> Result<(u32, u32)> {
         let root = &plan.root;
@@ -233,16 +236,26 @@ impl WatchedRepository {
             .bind(claim)
             .fetch_one(&mut *tx)
             .await?;
-        if !enabled {
+        let authorized = sqlx::query("SELECT FROM identity.accounts a JOIN identity.devices d ON d.user_id=a.user_id
+                JOIN identity.users u ON u.id=a.user_id LEFT JOIN identity.households h ON h.id=a.household_id
+                WHERE a.mode=$1 AND a.user_id=$2 AND d.id=$3 AND u.state='enabled'
+                AND d.expires_at>clock_timestamp()
+                AND (CASE WHEN a.shared_history THEN h.shared_user_id ELSE a.user_id END)=$4
+                FOR SHARE OF a,d,u")
+                .bind(crate::access::mode().map_err(|_| Error::Unavailable)?)
+                .bind(actor.user_id).bind(actor.device_id).bind(selection.user)
+                .fetch_optional(&mut *tx).await?.is_some();
+        if !enabled || !authorized {
             settle(tx, batch, claim, &[]).await?;
             return Err(Error::Stale);
         }
         sqlx::query("SELECT id FROM identity.users WHERE id=$1 OR id IN (
-            SELECT user_id FROM identity.jellyfin_user_links WHERE source_id=$2 AND jellyfin_user_id=$3)
+            SELECT user_id FROM identity.jellyfin_user_links WHERE source_id=$2 AND jellyfin_user_id=$3 AND identity.active_history(user_id,$4))
             ORDER BY id FOR UPDATE")
             .bind(selection.user)
             .bind(&root.source_key)
             .bind(&root.profile)
+            .bind(crate::access::mode().map_err(|_| Error::Unavailable)?)
             .execute(&mut *tx)
             .await?;
         if let Err(error) = selection
@@ -329,10 +342,11 @@ async fn advance_epochs(db: &mut PgConnection, root: &Root) -> Result<Vec<(Uuid,
     Ok(sqlx::query_as(
         "INSERT INTO playback.freshness(user_id,source_id,binding_revision,epoch)
          SELECT u.id,$1,u.updated_at::text,1 FROM identity.users u JOIN identity.jellyfin_user_links l ON l.user_id=u.id
-         WHERE l.source_id=$2 AND l.jellyfin_user_id=$3
+         WHERE l.source_id=$2 AND l.jellyfin_user_id=$3 AND u.state='enabled' AND identity.active_history(u.id,$4)
          ON CONFLICT(user_id,source_id,binding_revision) DO UPDATE SET epoch=playback.freshness.epoch+1,updated_at=clock_timestamp()
          RETURNING user_id,binding_revision,epoch")
-        .bind(root.source).bind(&root.source_key).bind(&root.profile).fetch_all(db).await?)
+        .bind(root.source).bind(&root.source_key).bind(&root.profile)
+        .bind(crate::access::mode().map_err(|_| Error::Unavailable)?).fetch_all(db).await?)
 }
 
 async fn finish(

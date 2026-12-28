@@ -10,6 +10,20 @@ import org.screenroom.core.WatchPlan
 import org.screenroom.core.WatchResult
 
 class EpisodeJourneyTest {
+    @Test fun watchedDotsDoNotInferCompletionFromProgress() {
+        assertEquals(0, watchDots(false, null))
+        assertEquals(0, watchDots(false, 0))
+        assertEquals(1, watchDots(false, 1))
+        assertEquals(2, watchDots(false, 100))
+        assertEquals(3, watchDots(true, null))
+    }
+
+    @Test fun categoryNavigationUsesCatalogTypes() {
+        assertEquals(listOf("Home", "Search", "Movies", "Shows", "Collections", "Libraries", "Settings"),
+            Destination.entries.map { it.title })
+        assertEquals(listOf("Movie", "Series", "Collection"), Destination.entries.mapNotNull { it.kind })
+    }
+
     @Test fun hintsArePresentationOnlyAndSessionWins() {
         assertEquals(TimelineDisplay("12:30", "50:00", .25f), timelineDisplay(null, null, 25, 3000u))
         assertEquals("25%", timelineDisplay(null, null, 25, null).elapsed)
@@ -57,6 +71,8 @@ class EpisodeJourneyTest {
         assertEquals(1, refreshed)
         assertTrue(action.message.contains("25"))
         assertTrue(action.message.contains("2 failed"))
+        assertTrue(action.failed)
+        assertNull(action.saved)
     }
 
     @Test fun singlePlanAndWriteFailClosedOnMissingSupportOrCancelledOwner() = runTest {
@@ -66,7 +82,8 @@ class EpisodeJourneyTest {
         suspend fun attempt(read: suspend () -> WatchPlan) = action.run(true, false, null, read,
             write = { writes++; WatchResult(1u, 0u) }, refresh = { refreshed++ })
         attempt { error("unsupported") }
-        assertTrue(action.message.contains("server support"))
+        assertTrue(action.failed)
+        assertNull(action.saved)
         val job = launch { attempt { withContext(NonCancellable) { delay(200); WatchPlan(1u, "old") } } }
         runCurrent()
         job.cancelAndJoin()
@@ -74,6 +91,8 @@ class EpisodeJourneyTest {
         attempt { WatchPlan(1u, "current") }
         assertEquals(1, writes)
         assertEquals(1, refreshed)
+        assertFalse(action.failed)
+        assertEquals(true, action.saved)
     }
 
     @Test fun cancelledPlanCannotPublishOrWriteAndAnUnconfirmedWriteRefreshesOnce() = runTest {

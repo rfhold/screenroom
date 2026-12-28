@@ -10,8 +10,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.screenroom.core.*
@@ -110,9 +108,7 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
     var searchStage = "catalog-preflight"
     val diagnostics = ShowcaseSearchDiagnostics(this, instrumentation, File(activity.filesDir, "showcase-search/$run"), title)
     try {
-        val (item, selectedCard) = runBlocking(Dispatchers.IO) {
-            val client = Client(ClientConfig(arg("SCREENROOM_API_ENDPOINT"), arg("SCREENROOM_USER_ID"), 5000u))
-            try {
+        val (item, selectedCard) = withClient { client ->
                 val capabilities = client.getSearchCapabilities()
                 diagnostics.capabilities(capabilities.methods, capabilities.types, capabilities.sources)
                 check(capabilities.methods.containsAll(listOf("title_only", "text", "fuzzy")) &&
@@ -132,10 +128,9 @@ fun ComposeTestRule.assertPlaybackShowcase(activity: Activity, searchOnly: Boole
                     token = result.nextPageToken
                 } while (token.isNotEmpty())
                 selected to selectShowcaseSearchCard(id, title, year.toString(), searchCard(selected), results)
-            } finally { client.cancelAll(); client.close() }
         }
         check(item.id == id && item.title == title && item.year.toString() == year.toString()) { "Explicit showcase selector differs from catalog item" }
-        waitUntil(15_000) { exists(hasTestTag("home-scope")) }
+        awaitHome()
         val buttonRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button)
         val checkboxRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Checkbox)
         val searchContent = hasAnyAncestor(hasTestTag("content"))

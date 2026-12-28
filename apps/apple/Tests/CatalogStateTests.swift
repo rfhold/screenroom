@@ -452,7 +452,7 @@ private struct CatalogStateTests {
     static func operationRegressions() async throws {
         for (delays, expectedCancellation, absent) in [
             (["libraries": Duration.milliseconds(60), "capabilities": .milliseconds(60)], "capabilities", "home"),
-            (["item:movie": .milliseconds(60), "credits": .milliseconds(60)], "credits", "children"),
+            (["item:movie": .milliseconds(60), "credits": .milliseconds(60)], "credits", "unused"),
             (["item:movie": .milliseconds(10), "credits": .milliseconds(10), "children": .milliseconds(200)], "children", "unused")
         ] {
             let probe = ReadProbe(delays)
@@ -464,6 +464,7 @@ private struct CatalogStateTests {
             let calls = await probe.calls; let cancelled = await probe.cancelled
             precondition(store.error.contains("timed out") && !store.loading && store.detail == nil && store.credits.isEmpty && store.children.isEmpty)
             precondition(cancelled == [expectedCancellation] && !calls.contains(absent))
+            if !bootstrap { precondition(calls.contains("children") && calls.contains("credits")) }
             precondition(ContinuousClock.now - started < .seconds(1))
             try await Task.sleep(for: .milliseconds(150))
             let finalCalls = await probe.calls
@@ -669,8 +670,19 @@ private struct CatalogStateTests {
         let store = CatalogStore(client: TimedClient(probe))
         var season = testItem("season")
         season.kind = "Season"
+        store.items = ["Movie", "Series", "Collection", "collection", "Season"].map { kind in
+            var item = testItem(kind)
+            item.kind = kind
+            return CatalogItem(value: item)
+        }
+        precondition(store.titles(for: "Movies").map(\.id) == ["Movie"])
+        precondition(store.titles(for: "Shows").map(\.id) == ["Series"])
+        precondition(store.titles(for: "Collections").map(\.id) == ["Collection", "collection"])
+        precondition(store.titles(for: "Library").count == 5)
         let change = try await store.watchChange(for: CatalogItem(value: season), watched: true)
         precondition(change.needsConfirmation && change.plan.count == 3)
+        let reverse = change.setting(false)
+        precondition(!reverse.watched && reverse.plan.token == change.plan.token && reverse.epoch == change.epoch)
         let partial = try await store.apply(change)
         precondition(partial.updated == 2 && partial.failed == 1)
         let single = try await store.watchChange(for: CatalogItem(value: testItem("movie")), watched: false)
@@ -724,6 +736,21 @@ private struct CatalogStateTests {
 
     @MainActor
     static func main() async throws {
+        let sharedNamespace = AccountPolicy.settingsNamespace("test", user: "a", effective: "house")
+        precondition(sharedNamespace.count == 64)
+        precondition(sharedNamespace != AccountPolicy.settingsNamespace("test", user: "b", effective: "house"))
+        precondition(sharedNamespace != AccountPolicy.settingsNamespace("test", user: "a", effective: "a"))
+        precondition(sharedNamespace != AccountPolicy.settingsNamespace("other", user: "a", effective: "house"))
+        var command = DeviceAction(operation: "stop", target: "tv", name: "", itemId: "", title: "", state: "",
+                                   positionMs: 0, durationMs: 0, message: "", sessionId: "current")
+        precondition(AccountPolicy.accepts(command, device: "tv", session: "current"))
+        precondition(!AccountPolicy.accepts(command, device: "phone", session: "current"))
+        precondition(!AccountPolicy.accepts(command, device: "tv", session: "new"))
+        command.operation = "play"
+        command.sessionId = ""
+        precondition(!AccountPolicy.accepts(command, device: "tv", session: nil))
+        command.itemId = "movie"
+        precondition(AccountPolicy.accepts(command, device: "tv", session: nil))
         try await episodeChecks()
         try await navigationRegressions()
         var watchedItem = testItem("watched-state")
@@ -919,8 +946,18 @@ private struct CatalogStateTests {
             print("Local state checks passed; real-source integration was not requested")
             return
         }
+        guard let auth = CatalogStore(signInOnly: true).client,
+              let fixtureID = ProcessInfo.processInfo.environment["SCREENROOM_USER_ID"] else { throw CocoaError(.fileReadUnknown) }
+        func request(_ operation: String, code: String = "") -> SignInAction {
+            SignInAction(operation: operation, name: "", code: code, transaction: "", credential: "")
+        }
+        let status = try await auth.signIn(action: request("status"))
+        precondition(status.mode == "local" && status.users.contains { $0.id == fixtureID })
+        let selected = try await auth.signIn(action: request("select", code: fixtureID))
+        precondition(selected.userId == fixtureID && !selected.token.isEmpty)
+        let signed = try auth.withSession(userId: selected.userId, token: selected.token)
         for origin in ["Library", "Search"] {
-            let actual = CatalogStore()
+            let actual = CatalogStore(client: signed, pageSize: 1)
             await actual.load(screen: origin, library: "all", itemID: nil)
             precondition(actual.error.isEmpty, actual.error)
             precondition(actual.rows.isEmpty)
@@ -959,6 +996,7 @@ private struct CatalogStateTests {
             }
             print("\(origin)-first source-driven catalog: \(libraries.count) libraries")
         }
+        _ = try await signed.signIn(action: request("logout"))
         print("Bounded state, local settings and source-driven catalog checks passed")
     }
 }

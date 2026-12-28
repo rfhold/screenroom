@@ -1,0 +1,259 @@
+package org.screenroom.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.screenroom.core.*
+
+internal val LocalAccount = staticCompositionLocalOf<AccountSession> { error("Sign in required") }
+internal fun accountAction(operation: String, target: String = "", value: String = "", enabled: Boolean = false,
+    settings: PlaybackDefaults? = null, profile: String = "") =
+    AccountAction(operation, target, value, enabled, settings, profile)
+
+private fun auth(operation: String, code: String = "", name: String = "", transaction: String = "") =
+    SignInAction(operation, name, code, transaction, "")
+
+internal fun changesOwnScope(operation: String, target: String, self: String?) =
+    operation == "history" || operation == "create" || operation == "move" && target == self
+
+internal fun AccountView.scopeChanged(next: AccountView) =
+    profileRevision != next.profileRevision || sharedHistory != next.sharedHistory ||
+        me?.householdId != next.me?.householdId || me?.admin != next.me?.admin || me?.manager != next.me?.manager
+
+internal class AccountSession(private val client: Client, initial: AccountView, private val scope: CoroutineScope,
+    private val end: (String) -> Unit) {
+    var view by mutableStateOf(initial)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf("")
+    var invitation by mutableStateOf("")
+    var revision by mutableIntStateOf(0)
+        private set
+    private val lock = Mutex()
+
+    fun expired(e: Exception): Boolean {
+        if (e !is ClientException.Rpc || e.code != 16u) return false
+        end("Session expired. Sign in again.")
+        return true
+    }
+
+    suspend fun reload(action: AccountAction = accountAction("view")) = lock.withLock {
+        val next = coreRequest { client.manage(action) }
+        check(next.me != null && next.me?.id == view.me?.id)
+        if (view.scopeChanged(next)) {
+            revision++
+            invitation = ""
+        }
+        view = next
+        if (next.invitation.isNotBlank()) invitation = next.invitation
+    }
+
+    private fun submit(action: String, target: String = "", work: suspend () -> Unit) {
+        if (busy) return
+        val scopeChange = changesOwnScope(action, target, view.me?.id)
+        fun uncertainScope() = end("Account change unconfirmed. Sign in again to check your current settings.")
+        busy = true
+        notice = ""
+        scope.launch {
+            try {
+                work()
+                notice = when (action) {
+                    "approve" -> "Device approved."
+                    "view" -> "Account refreshed."
+                    else -> "Changes saved."
+                }
+            } catch (e: CancellationException) {
+                if (scopeChange && isActive) uncertainScope()
+                throw e
+            }
+            catch (e: Exception) {
+                if (!expired(e)) {
+                    if (action == "logout") end("Signed out here. Server revocation could not be confirmed.")
+                    else if (scopeChange) uncertainScope()
+                    else notice = "Could not confirm the change. Check current settings before trying again."
+                }
+            } finally { busy = false }
+        }
+    }
+    fun manage(action: AccountAction) = submit(action.operation, action.target) { reload(action) }
+    fun approve(code: String) = submit("approve") { coreRequest { client.signIn(auth("approve", code.trim())) } }
+    fun logout() = submit("logout") { coreRequest { client.signIn(auth("logout")) }; end("") }
+}
+
+@Composable
+internal fun AccountField(label: String, value: String, secret: Boolean = false, change: (String) -> Unit) {
+    val colors = LocalScreenroomColors.current
+    var focused by remember { mutableStateOf(false) }
+    Label(label, muted = true, size = 14)
+    BasicTextField(value, change, Modifier.fillMaxWidth().heightIn(min = if (LocalTelevision.current) 51.dp else 48.dp)
+        .onFocusChanged { focused = it.isFocused }.dotControl(focused, outlined = true, plated = true)
+        .padding(12.dp).semantics { contentDescription = label },
+        singleLine = true, textStyle = BodyStyle.copy(color = colors.bright), cursorBrush = SolidColor(colors.cream),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None)
+}
+
+@Composable
+internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit,
+    content: @Composable (String, String) -> Unit) {
+    val base = remember { Client(ClientConfig(endpoint, "", 15_000u)) }
+    DisposableEffect(base) { onDispose { base.cancelAll(); base.close() } }
+    var signed by remember { mutableStateOf<SignInResult?>(null) }
+    var message by remember { mutableStateOf("") }
+    val identity = signed
+    if (identity != null) {
+        key(identity.userId) {
+            val client = remember { base.withSession(identity.userId, identity.token) }
+            DisposableEffect(client) { onDispose { client.cancelAll(); client.close() } }
+            val scope = rememberCoroutineScope()
+            var account by remember { mutableStateOf<AccountSession?>(null) }
+            var failed by remember { mutableStateOf(false) }
+            var attempt by remember { mutableIntStateOf(0) }
+            fun end(reason: String) { if (signed === identity) { signed = null; message = reason } }
+            LaunchedEffect(attempt) {
+                failed = false
+                try {
+                    val view = coreRequest { client.manage(accountAction("view")) }
+                    check(view.me?.id == identity.userId)
+                    account = AccountSession(client, view, scope, ::end)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (e is ClientException.Rpc && e.code == 16u) end("Session expired. Sign in again.")
+                    else failed = true
+                }
+            }
+            val active = account
+            if (active != null) key(active.revision) {
+                CompositionLocalProvider(LocalAccount provides active) { content(identity.userId, identity.token) }
+            } else {
+                SideEffect { registerBack { end(""); true } }
+                SessionPanel {
+                    if (!failed) Label("Loading account…") else {
+                        Label("Could not load your account.")
+                        Action("Retry") { attempt++ }
+                        Action("Back to sign in") { end("") }
+                    }
+                }
+            }
+        }
+        return
+    }
+    var status by remember { mutableStateOf<SignInResult?>(null) }
+    var pair by remember { mutableStateOf<SignInResult?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val tv = LocalTelevision.current
+    fun enter(result: SignInResult) {
+        check(result.userId.isNotBlank() && result.token.isNotBlank())
+        signed = result
+        message = ""
+    }
+    fun send(action: SignInAction) {
+        if (busy) return
+        busy = true
+        if (action.operation != "status") message = ""
+        scope.launch {
+            try {
+                val result = coreRequest { base.signIn(action) }
+                when (action.operation) {
+                    "status" -> status = result
+                    "pair" -> pair = result
+                    else -> enter(result)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                message = if (action.operation == "status") "Could not reach sign-in services." else "Sign-in failed. Check your information and try again."
+            } finally { busy = false }
+        }
+    }
+    SideEffect { registerBack { if (pair != null) { pair = null; true } else false } }
+    LaunchedEffect(Unit) { send(auth("status")) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val pending = pair
+    LaunchedEffect(pending, lifecycle) {
+        if (pending == null) return@LaunchedEffect
+        try {
+            val result = withTimeoutOrNull(pending.expiresIn.toLong() * 1000) {
+                var approved: SignInResult? = null
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (isActive && approved == null) {
+                        delay(2500)
+                        val poll = coreRequest { base.signIn(auth("poll", transaction = pending.transaction)) }
+                        if (poll.token.isNotEmpty() && pair === pending) {
+                            approved = poll
+                            enter(poll)
+                        }
+                    }
+                }
+                approved
+            }
+            if (result == null && pair === pending) { pair = null; message = "Code expired. Request a new code." }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { pair = null; message = "Could not confirm approval. Request a new code." }
+    }
+    SessionPanel {
+        val info = status
+        if (message.isNotEmpty()) Label(message)
+        when {
+            pending != null -> {
+                Label("Open this address in a browser and approve this device:")
+                Label(pending.url)
+                Heading(pending.code)
+                Action("Cancel") { pair = null }
+            }
+            info == null -> if (!busy) Action("Retry") { message = ""; send(auth("status")) }
+            else -> {
+                if (info.mode == "local") {
+                    Heading("Choose a user", small = true)
+                    info.users.forEach { user ->
+                        Action(user.displayName, Modifier.testTag("local-user:${user.id}"), enabled = !busy) {
+                            send(auth("select", user.id))
+                        }
+                    }
+                    Heading(if (info.needsAdmin) "Create first administrator" else "Join with an invitation", small = true)
+                    AccountField("Display name", name) { name = it }
+                    AccountField(if (info.needsAdmin) "Administrator claim" else "Invitation code", code, true) { code = it }
+                    Action("Create account", enabled = !busy && name.isNotBlank() && code.isNotBlank()) {
+                        send(auth("register", code.trim(), name.trim()))
+                    }
+                } else if (info.needsAdmin) Label("Create the first administrator on the web before pairing.")
+                Action("Sign in with device code", enabled = !busy, primary = true) {
+                    send(auth("pair", name = if (tv) "Android TV" else "Android"))
+                }
+            }
+        }
+        if (busy) DotActivity()
+    }
+}
+
+@Composable
+private fun SessionPanel(content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).safeDrawingPadding(),
+        contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Column(Modifier.widthIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Heading("Screenroom")
+            content()
+        }
+    }
+}

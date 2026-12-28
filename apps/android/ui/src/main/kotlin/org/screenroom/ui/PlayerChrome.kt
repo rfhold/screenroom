@@ -5,7 +5,15 @@ import kotlinx.coroutines.delay
 
 internal enum class PlayerMenu { VOLUME, TRACKS, SETTINGS }
 
+internal enum class VideoSize(val label: String, val tenths: Int = 10) {
+    FIT("Fit"), FILL("Fill"), Z11("Zoom 1.1×", 11), Z12("Zoom 1.2×", 12),
+    Z13("Zoom 1.3×", 13), Z14("Zoom 1.4×", 14), Z15("Zoom 1.5×", 15);
+
+    fun extent(pixels: Int) = (pixels * tenths + 5) / 10
+}
+
 internal class PlayerChrome {
+    var videoSize by mutableStateOf(VideoSize.FIT)
     var visible by mutableStateOf(true)
         private set
     var menu by mutableStateOf<PlayerMenu?>(null)

@@ -82,6 +82,11 @@ if [ -n "${SCREENROOM_API_ENDPOINT:-}" ] && [ -n "${SCREENROOM_E2E_API_ENDPOINT:
   exit 2
 fi
 
+if ! [[ ${SCREENROOM_USER_ID:-} =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+  echo 'Set SCREENROOM_USER_ID to an existing local test account UUID.' >&2
+  exit 2
+fi
+
 stage=
 backend_owned=0
 root_lock=
@@ -243,11 +248,13 @@ case "${SCREENROOM_BACKEND_ATTACH:-0}" in
   *) echo 'SCREENROOM_BACKEND_ATTACH must be 0 or 1.' >&2; exit 2 ;;
 esac
 export SCREENROOM_BACKEND_DESCRIPTOR="$PWD/build/backend-runtime/${SCREENROOM_BACKEND_PROJECT:-screenroom-local}/descriptor.json"
-actual_user=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.env.SCREENROOM_BACKEND_DESCRIPTOR));if(d.ready!==true||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d.userID))throw Error("Installation user selector missing");console.log(d.userID)')
-[ -z "${SCREENROOM_USER_ID:-}" ] || [ "$SCREENROOM_USER_ID" = "$actual_user" ] || { echo 'User selector must match the installation descriptor.' >&2; exit 2; }
-export SCREENROOM_USER_ID=$actual_user
+SCREENROOM_BACKEND_INSTANCE_ID=$(node -e '
+  const descriptor = JSON.parse(require("fs").readFileSync(process.env.SCREENROOM_BACKEND_DESCRIPTOR));
+  if (descriptor.ready !== true || typeof descriptor.instanceID !== "string" || !descriptor.instanceID) throw Error("Backend descriptor is not ready");
+  console.log(descriptor.instanceID);
+')
+export SCREENROOM_BACKEND_INSTANCE_ID
 cp "$SCREENROOM_BACKEND_DESCRIPTOR" "$run/backend-instance.json"
-export SCREENROOM_BACKEND_INSTANCE_ID=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.env.SCREENROOM_BACKEND_DESCRIPTOR)).instanceID)')
 for family in $families; do cp "$SCREENROOM_BACKEND_DESCRIPTOR" "$run/$family-instance.json"; done
 
 # Explicit Mac opt-in means the user is ready now, never after an unattended batch.

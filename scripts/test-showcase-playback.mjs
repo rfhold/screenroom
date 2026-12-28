@@ -209,7 +209,7 @@ set -eu
 echo "$1" >> backend-events
 [ "$1" = wait ] || exit 99
 mkdir -p build/backend-runtime/${project}
-echo '{"ready":true,"userID":"${user}","instanceID":"${instance}"}' > build/backend-runtime/${project}/descriptor.json
+echo '{"ready":true,"instanceID":"${instance}"}' > build/backend-runtime/${project}/descriptor.json
 `);
   const suite = `
 import fs from 'node:fs';
@@ -267,6 +267,7 @@ exec "${process.execPath}" "$@"
     E2E_MACOS: scenario === 'all' ? '1' : '0', SCREENROOM_BACKEND_ATTACH: '1',
     SCREENROOM_BACKEND_PROJECT: project, SCREENROOM_API_ENDPOINT: 'http://127.0.0.1:50052' };
   for (const key of ['E2E_CATEGORY', 'SCREENROOM_E2E_API_ENDPOINT', 'SCREENROOM_USER_ID', 'SCREENROOM_BACKEND_DESCRIPTOR', 'E2E_APPLE_RUN_DIR', 'SCREENROOM_NATIVE_PLAYBACK_RELEASED']) delete childEnv[key];
+  childEnv.SCREENROOM_USER_ID = user;
   childEnv.SCREENROOM_E2E_JOURNEY = scenario === 'env' ? 'playback' : 'invalid-overridden-by-cli';
   if (scenario === 'missing-selector') delete childEnv.SCREENROOM_SHOWCASE_ITEM_ID;
   if (scenario === 'no-attach') delete childEnv.SCREENROOM_BACKEND_ATTACH;

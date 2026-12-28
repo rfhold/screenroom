@@ -210,6 +210,7 @@ pub fn router(service: PlaybackService, origins: Vec<HeaderValue>) -> Router {
         .allow_headers(
             [
                 "content-type",
+                "authorization",
                 "x-grpc-web",
                 "x-user-agent",
                 "grpc-timeout",
@@ -235,12 +236,27 @@ pub fn router(service: PlaybackService, origins: Vec<HeaderValue>) -> Router {
             ]
             .map(header::HeaderName::from_static),
         );
+    let access_pool = service.repository.session_pool().clone();
     let grpc = tonic::service::Routes::new(
         PlaybackServiceServer::new(service.clone())
             .max_decoding_message_size(64 * 1024)
             .max_encoding_message_size(256 * 1024),
     )
     .into_axum_router()
+    .layer(middleware::from_fn(
+        move |mut req: axum::extract::Request, next: Next| {
+            let pool = access_pool.clone();
+            async move {
+                match screenroom_backend::access::bind(&pool, req.headers_mut()).await {
+                    Ok(actor) => {
+                        req.extensions_mut().insert(actor);
+                        next.run(req).await
+                    }
+                    Err(status) => status.into_http::<Body>(),
+                }
+            }
+        },
+    ))
     .layer(screenroom_observability::telemetry::rpc_layer())
     .layer(middleware::from_fn(control_deadline))
     .layer(screenroom_observability::telemetry::RpcStatusLayer)

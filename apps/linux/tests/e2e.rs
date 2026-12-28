@@ -10,17 +10,68 @@ const FLOWS: [&str; 5] = ["home", "sidebar", "library", "search", "detail"];
 #[path = "e2e/playback.rs"]
 mod playback;
 
-fn client() -> Result<Arc<Client>> {
-    Ok(Client::new(ClientConfig {
+async fn local_account() -> Result<(Arc<Client>, screenroom_client_core::User)> {
+    let client = Client::new(ClientConfig {
         endpoint: std::env::var("SCREENROOM_API_ENDPOINT")?,
-        user_id: std::env::var("SCREENROOM_USER_ID")?,
+        user_id: String::new(),
         timeout_ms: 5000,
-    })?)
+    })?;
+    let status = client
+        .clone()
+        .sign_in(screenroom_client_core::SignInAction {
+            operation: "status".into(),
+            ..Default::default()
+        })
+        .await?;
+    if status.mode != "local" {
+        return Err("Linux E2E requires a local test account".into());
+    }
+    let id = uuid::Uuid::parse_str(&std::env::var("SCREENROOM_USER_ID")?)?.to_string();
+    let user = status
+        .users
+        .iter()
+        .find(|user| user.id == id)
+        .ok_or("Provide a local test account before running E2E")?;
+    if status
+        .users
+        .iter()
+        .filter(|u| u.id == id || u.display_name == user.display_name)
+        .count()
+        != 1
+    {
+        return Err("The test account must have a unique display name and ID".into());
+    }
+    Ok((client, user.clone()))
+}
+async fn client() -> Result<Arc<Client>> {
+    static SESSION: tokio::sync::OnceCell<Arc<Client>> = tokio::sync::OnceCell::const_new();
+    Ok(SESSION
+        .get_or_try_init(|| async {
+            let (client, user) = local_account().await?;
+            let signed = client
+                .clone()
+                .sign_in(screenroom_client_core::SignInAction {
+                    operation: "select".into(),
+                    code: user.id.clone(),
+                    ..Default::default()
+                })
+                .await?;
+            if signed.user_id != user.id {
+                return Err::<_, Box<dyn Error>>("Wrong test account".into());
+            }
+            Ok(client.with_session(signed.user_id, signed.token)?)
+        })
+        .await?
+        .clone())
+}
+async fn choose_account(session: &Arc<Session>) -> Result {
+    let (_, user) = local_account().await?;
+    click(session, &user.display_name).await
 }
 
 async fn selection() -> Result<(MediaLibrary, Item)> {
     use screenroom_client_core::{SearchMethods, SearchRequest, SearchTypes};
-    let client = client()?;
+    let client = client().await?;
     let libraries = client
         .clone()
         .list_libraries(
@@ -129,7 +180,9 @@ async fn click(session: &Arc<Session>, name: &str) -> Result {
 }
 
 async fn click_library(session: &Arc<Session>, library: &MediaLibrary) -> Result {
-    let page = client()?
+    click(session, "Libraries").await?;
+    let page = client()
+        .await?
         .list_libraries(
             String::new(),
             Page {
@@ -155,7 +208,10 @@ async fn click_library(session: &Arc<Session>, library: &MediaLibrary) -> Result
             .count();
         return pointer_settled(
             session,
-            &format!("//Button[@name={}]", xpath_literal(&library.title)),
+            &format!(
+                "//GridCell//Button[@name={}]",
+                xpath_literal(&library.title)
+            ),
             occurrence,
             count,
         )
@@ -163,7 +219,10 @@ async fn click_library(session: &Arc<Session>, library: &MediaLibrary) -> Result
     }
     activate_settled(
         session,
-        &format!("//Button[@name={}]", xpath_literal(&library.title)),
+        &format!(
+            "//GridCell//Button[@name={}]",
+            xpath_literal(&library.title)
+        ),
         occurrence,
     )
     .await
@@ -476,6 +535,11 @@ async fn pointer_policy_contract() -> Result {
 }
 
 async fn launch(extra_env: Vec<(String, String)>) -> Result<Arc<Session>> {
+    let session = launch_sign_in(extra_env).await?;
+    choose_account(&session).await?;
+    Ok(session)
+}
+async fn launch_sign_in(extra_env: Vec<(String, String)>) -> Result<Arc<Session>> {
     let mut compositor = MutterCompositor::new();
     let resolution = std::env::var("E2E_RESOLUTION").unwrap_or_else(|_| "1280x800".into());
     compositor.start(Some(&resolution), None).await?;
@@ -571,11 +635,11 @@ fn home_playback_state_uses_row_override_and_canonical_fallback() {
 
 async fn home_ready(session: &Arc<Session>) -> Result {
     visible(session, "Home").await?;
-    visible(session, "All libraries").await?;
+    visible(session, "Libraries").await?;
     if let Ok(label) = std::env::var("E2E_REQUIRED_LABEL") {
         visible(session, &label).await?;
     }
-    let rows = client()?.get_home(Default::default()).await?;
+    let rows = client().await?.get_home(Default::default()).await?;
     assert!(
         rows.iter()
             .any(|row| !row.items.is_empty() && row.read_error.is_none()),
@@ -912,7 +976,7 @@ async fn journey(captures: bool) -> Result {
             .await?;
         let art = item.artwork.as_ref().unwrap();
         visible_detail_art(&session, &item).await?;
-        let bytes = client()?.load_artwork(art.url.clone()).await?;
+        let bytes = client().await?.load_artwork(art.url.clone()).await?;
         assert!(
             image::load_from_memory(&bytes).is_ok(),
             "Published artwork must decode"
@@ -1400,11 +1464,12 @@ async fn fault_recovery() -> Result {
         connections.clone(),
         response_delay.clone(),
     );
-    let session = launch(vec![]).await?;
-    visible(&session, "Couldn’t load Home.").await?;
+    let session = launch_sign_in(vec![]).await?;
+    visible(&session, "Sign-in failed. Check your connection or code.").await?;
     session.locate("//GridCell").wait_for_count(0).await?;
     healthy.store(true, Ordering::SeqCst);
-    click(&session, "Retry").await?;
+    click(&session, "Return to sign in").await?;
+    choose_account(&session).await?;
     home_ready(&session).await?;
     let (library, item) = selection().await?;
     assert!(

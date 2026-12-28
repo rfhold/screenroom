@@ -1,6 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 use screenroom_client_core::*;
 use screenroom_proto::playback_gateway::v1 as w;
+use screenroom_proto::user::v1 as user;
 use std::sync::{Arc, Mutex};
 use tonic::{Request, Response, Status};
 
@@ -10,6 +11,45 @@ struct Double {
     creates: Arc<Mutex<Vec<w::CreatePlaybackSessionRequest>>>,
     reports: Arc<Mutex<Vec<u32>>>,
     checks: Arc<Mutex<usize>>,
+    consumed: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+#[tonic::async_trait]
+impl user::account_service_server::AccountService for Double {
+    async fn sign_in(
+        &self,
+        _: Request<user::SignInRequest>,
+    ) -> Result<Response<user::SignInResponse>, Status> {
+        unreachable!()
+    }
+    async fn manage(
+        &self,
+        request: Request<user::ManageRequest>,
+    ) -> Result<Response<user::ManageResponse>, Status> {
+        assert_eq!(request.into_inner().action.unwrap().operation, "history");
+        Ok(Response::new(user::ManageResponse {
+            result: Some(Default::default()),
+        }))
+    }
+    async fn connect(
+        &self,
+        request: Request<user::ConnectRequest>,
+    ) -> Result<Response<user::ConnectResponse>, Status> {
+        assert_eq!(request.into_inner().action.unwrap().operation, "pulse");
+        let command = user::DeviceAction {
+            operation: "pause".into(),
+            session_id: ID.into(),
+            ..Default::default()
+        };
+        self.consumed.notify_one();
+        self.release.notified().await;
+        Ok(Response::new(user::ConnectResponse {
+            result: Some(user::DeviceView {
+                command: Some(command),
+                ..Default::default()
+            }),
+        }))
+    }
 }
 fn session() -> w::PlaybackSession {
     w::PlaybackSession {
@@ -65,7 +105,20 @@ impl w::playback_service_server::PlaybackService for Double {
         &self,
         r: Request<w::ReportPlaybackEventRequest>,
     ) -> Result<Response<w::ReportPlaybackEventResponse>, Status> {
-        self.reports.lock().unwrap().push(r.into_inner().sequence);
+        let sequence = r.into_inner().sequence;
+        self.reports.lock().unwrap().push(sequence);
+        if sequence == 1 {
+            let confirmed = w::PlaybackReportOutcome::Confirmed as i32;
+            return Ok(Response::new(w::ReportPlaybackEventResponse {
+                accepted_sequence: sequence,
+                report_outcome: confirmed,
+                session: Some(w::PlaybackSession {
+                    report_outcome: confirmed,
+                    last_accepted_sequence: sequence,
+                    ..session()
+                }),
+            }));
+        }
         Err(Status::deadline_exceeded("late confirmation"))
     }
     async fn stop_playback_session(
@@ -76,6 +129,86 @@ impl w::playback_service_server::PlaybackService for Double {
             session: Some(session()),
         }))
     }
+}
+#[tokio::test]
+async fn confirmed_report_preserves_consumed_command_but_identity_change_and_cancel_abort_pulses() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = Client::new(ClientConfig {
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        user_id: ID.into(),
+        timeout_ms: 2000,
+    })
+    .unwrap()
+    .with_session(ID.into(), "test-session".into())
+    .unwrap();
+    let incoming = futures::stream::unfold(listener, |listener| async {
+        Some((listener.accept().await.map(|(s, _)| s), listener))
+    });
+    let double = Double::default();
+    let task = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(w::playback_service_server::PlaybackServiceServer::new(
+                double.clone(),
+            ))
+            .add_service(user::account_service_server::AccountServiceServer::new(
+                double.clone(),
+            ))
+            .serve_with_incoming(incoming),
+    );
+    let pulse = || async {
+        let pending = tokio::spawn(client.clone().connect(DeviceAction {
+            operation: "pulse".into(),
+            ..Default::default()
+        }));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            double.consumed.notified(),
+        )
+        .await
+        .unwrap();
+        pending
+    };
+    let pending = pulse().await;
+    let report = client
+        .clone()
+        .report_playback_event(ReportPlaybackEventRequest {
+            session_id: ID.into(),
+            control_capability: "a".repeat(64),
+            transport_revision: 1,
+            sequence: 1,
+            kind: PlaybackEventKind::Heartbeat,
+            position_ms: "75000".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.report_outcome, PlaybackReportOutcome::Confirmed);
+    double.release.notify_one();
+    let command = pending.await.unwrap().unwrap().command.unwrap();
+    assert_eq!(command.operation, "pause");
+    assert_eq!(command.session_id, ID);
+
+    let pending = pulse().await;
+    client
+        .clone()
+        .manage(AccountAction {
+            operation: "history".into(),
+            enabled: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        pending.await.unwrap(),
+        Err(ClientError::Cancelled)
+    ));
+    let pending = pulse().await;
+    client.cancel_all();
+    assert!(matches!(
+        pending.await.unwrap(),
+        Err(ClientError::Cancelled)
+    ));
+    task.abort();
 }
 #[tokio::test]
 async fn dedicated_deadline_no_mutation_replay_exact_explicit_retry_and_cancellation() {

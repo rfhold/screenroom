@@ -13,6 +13,7 @@ use tonic::Status;
 
 #[derive(Clone)]
 pub struct Catalog {
+    access_pool: PgPool,
     pub(crate) catalog: CatalogRepository,
     pub(crate) media: MediaRepository,
     pub(crate) search: SearchRepository,
@@ -48,6 +49,7 @@ impl Catalog {
             return Err(Status::invalid_argument("public origin"));
         }
         Ok(Self {
+            access_pool: pool.clone(),
             catalog: CatalogRepository::new(pool.clone()),
             media: MediaRepository::new(pool.clone()),
             search: SearchRepository::new(pool.clone()),

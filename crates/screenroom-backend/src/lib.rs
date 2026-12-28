@@ -1,4 +1,5 @@
 //! Concrete persistence and bounded I/O shared by the trusted-local backend.
+pub mod access;
 pub mod catalog;
 pub mod config;
 pub mod connections;

@@ -158,8 +158,8 @@ struct PeopleView: View {
                             .accessibilityLabel(direction < 0 ? "Previous \(title)" : "More \(title)")
                     }
                 }
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: compact ? 10 : 22) {
+                CatalogRail {
+                    LazyHStack(alignment: .top, spacing: ScreenroomTheme.gap) {
                         ForEach(people.indices, id: \.self) { index in
                             card(people[index], index: index).id(index)
                         }
@@ -209,11 +209,14 @@ struct PeopleView: View {
     }
 }
 
-struct JellyfinProfileView: View {
+struct JellyfinProfileView<SearchPane: View>: View {
     @Environment(CatalogStore.self) private var catalog
+    @Environment(AppleSession.self) private var session
     @Bindable var profile: JellyfinProfileStore
     let width: CGFloat
     let back: () -> Void
+    @ViewBuilder let searchPane: () -> SearchPane
+    @State private var section = "Profile"
     @FocusState private var focus: String?
     private enum Action { case load(String?), change(String?) }
     @State private var action = Action.load(nil)
@@ -234,11 +237,11 @@ struct JellyfinProfileView: View {
         Group {
             if width >= 860 {
                 HStack(alignment: .top, spacing: width * 0.055) {
-                    categories.frame(width: min(360 * ScreenroomTheme.scale, width * 0.29))
+                    ScrollView { categories }.frame(width: min(360 * ScreenroomTheme.scale, width * 0.29))
                         #if os(tvOS) || os(macOS)
                         .focusSection()
                         #endif
-                    ScrollView { profilePane }
+                    ScrollView { pane }
                         #if os(tvOS) || os(macOS)
                         .focusSection()
                         #endif
@@ -250,13 +253,14 @@ struct JellyfinProfileView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         categories
-                        profilePane
+                        pane
                     }.padding(16)
                 }
             }
         }
         .onAppear { focus = "settings.back" }
         .task(id: operationID) {
+            guard session.canLink else { return }
             switch action {
             case let .load(target): await profile.load(client: catalog.profileClient, target: target)
             case let .change(selected): await profile.change(client: catalog.profileClient, profile: selected)
@@ -276,9 +280,37 @@ struct JellyfinProfileView: View {
                 .buttonStyle(DotButtonStyle(kind: .row))
                 .focused($focus, equals: "settings.back")
                 .accessibilityIdentifier("settings.back")
-            row("Profile", icon: "person.fill", selected: true)
-                .accessibilityAddTraits([.isSelected, .isHeader])
+            category("Profile", "person.fill", "profiles")
+            if session.account != nil {
+                category("Household", "person.3.fill", "household")
+                category("Playback", "play.rectangle.fill", "playback")
+                category("Devices", "tv", "devices")
+                category("History", "clock.fill", "history")
+                if session.account?.me?.admin == true { category("Administration", "person.badge.key.fill", "admin") }
+            }
+            category("Search", "magnifyingglass", "search")
         }
+    }
+
+    private func category(_ name: String, _ icon: String, _ id: String) -> some View {
+        Button { section = name } label: { row(name, icon: icon, selected: section == name) }
+            .buttonStyle(DotButtonStyle(kind: .row, selected: section == name))
+            .accessibilityAddTraits(section == name ? .isSelected : [])
+            .accessibilityIdentifier("settings.\(id)")
+    }
+
+    private var pane: some View {
+        VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
+            if section == "Search" { searchPane() }
+            else {
+                if let account = session.account, let me = account.me {
+                    AccountPane(section: section, account: account, me: me)
+                }
+                if section == "Profile" && session.canLink { profilePane }
+            }
+        }
+        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(ScreenroomTheme.raised, in: RoundedRectangle(cornerRadius: ScreenroomTheme.radius))
     }
 
     private func row(_ title: String, icon: String, value: String = "", selected: Bool = false) -> some View {
@@ -293,7 +325,7 @@ struct JellyfinProfileView: View {
             if selected { SelectionDot() }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: 48 * ScreenroomTheme.scale)
+        .frame(maxWidth: .infinity, minHeight: ScreenroomTheme.controlSize)
         .contentShape(Rectangle())
     }
 
@@ -314,9 +346,12 @@ struct JellyfinProfileView: View {
             }
             Text("Jellyfin profile").font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright)
                 .padding(.leading, 12).accessibilityAddTraits(.isHeader)
-            Text("Link a profile to resume across devices. This doesn’t sign you in.")
+            Text(session.account?.sharedHistory == true ? "This link applies to the shared household profile." : "Link a profile to resume across devices.")
                 .font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted).padding(.horizontal, 12)
-            if profile.busy { LoadingLabel(progressLabel).padding(12) }
+            if profile.busy {
+                LoadingLabel(progressLabel).padding(12)
+                if profile.sources.isEmpty { CatalogSkeleton(shape: .settings, rows: 3) }
+            }
             if !profile.error.isEmpty {
                 Text(profile.error).foregroundStyle(ScreenroomTheme.error).padding(.horizontal, 12)
                 Button { request(.load(nil)) } label: {

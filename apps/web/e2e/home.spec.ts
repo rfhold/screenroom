@@ -1,4 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
+import { chooseUser } from './choose-user.mjs';
+test.beforeEach(async ({ page }) => chooseUser(page));
 import {rpcRoute,rpcPath,isRpcPath,type RpcMethod} from './rpc-paths';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

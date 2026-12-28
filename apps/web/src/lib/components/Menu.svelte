@@ -1,14 +1,16 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
-  import { tick } from 'svelte';
   import type { Library } from '../core/models';
   import { href, libraryHref, type Location } from '../core/navigation';
   import { defaultMethods } from '../core/search';
   import Icon from './Icon.svelte';
+  import PlayerIcon from './PlayerIcon.svelte';
   import JellyfinProfile from './JellyfinProfile.svelte';
 
-  let { location, libraries, expanded = $bindable(false), refresh }: {
+  import type { Account } from '../core/account';
+  let { location, libraries, expanded = $bindable(false), refresh, admin = true, account }: {
+    account?: Account;
+    admin?: boolean;
     location: Location;
     libraries: Library[];
     expanded: boolean;
@@ -17,26 +19,22 @@
   const searchHref = $derived(href(location, { screen: 'search', query: '', mode: 'All', person: undefined, source: 'all', methods: defaultMethods(), types: undefined, title: undefined }));
   const maintenance = $derived(location.screen === 'maintenance');
   const profile = $derived((page.state as { profile?: boolean }).profile);
-  let profileButton: HTMLButtonElement;
-  $effect(() => {
-    if (profile) return () => {
-      void tick().then(() => profileButton?.focus({ preventScroll: true }));
-    };
-  });
+  const category = (kind: string) => `/libraries?kind=${kind}${location.sourceId ? `&source_id=${encodeURIComponent(location.sourceId)}` : ''}`;
   const destinations = $derived([
     { name: 'home', label: 'Home', href: '/', current: location.screen === 'home' },
     { name: 'search', label: 'Search', href: searchHref, current: location.screen === 'search' },
-    { name: 'libraries', label: 'Libraries', href: libraryHref({ id: 'all', title: '' }, location.sourceId), current: location.screen === 'browse' }
+    { name: 'film', label: 'Movies', href: category('Movie'), current: location.category === 'Movie', extra: true },
+    { name: 'shows', label: 'Shows', href: category('Series'), current: location.category === 'Series', extra: true },
+    { name: 'collections', label: 'Collections', href: category('Collection'), current: location.category === 'Collection', extra: true },
+    { name: 'libraries', label: 'Libraries', href: '/maintenance', current: maintenance || (location.screen === 'browse' && !location.category) },
+    { name: 'filter', label: 'Settings', href: '/settings', current: location.screen === 'settings' }
   ] as const);
-  function openProfile() {
-    void goto(page.url.href, { shallow: true, state: { profile: true } });
-  }
 </script>
 
 <aside class:expanded aria-label="Sidebar" data-rail>
   <div class="brand">
-    <img src="/favicon.svg" width="40" height="40" alt="Screenroom" />
-    <strong aria-hidden="true">Screenroom</strong>
+    <PlayerIcon name="play" size={28} />
+    <strong>Screenroom</strong>
     <button class="toggle icon-button" aria-label={expanded ? 'Collapse sidebar' : 'Expand sidebar'}
       aria-expanded={expanded} aria-controls="sidebar-content" onclick={() => expanded = !expanded}>
       <Icon name={expanded ? 'close' : 'sidebar'} />
@@ -45,15 +43,20 @@
   <nav aria-label="Main menu">
     <div class="destinations" data-destinations>
       {#each destinations as destination}
-        <a class="dot-focus" href={destination.href} aria-current={destination.current ? 'page' : undefined}>
+        <a class="dot-focus" class:extra={'extra' in destination} href={destination.href} aria-current={destination.current ? 'page' : undefined}>
           <Icon name={destination.name} size={24} /><span>{destination.label}</span>
         </a>
       {/each}
-      <button bind:this={profileButton} class="profile" onclick={openProfile} aria-haspopup="dialog">
-        <Icon name="profile" size={24} /><span>Profile</span>
-      </button>
     </div>
     <div id="sidebar-content" hidden={!expanded}>
+      {#each destinations as destination}
+        {#if 'extra' in destination}
+          <a class="mobile dot-focus" href={destination.href} aria-current={destination.current ? 'page' : undefined}>
+            <Icon name={destination.name} /><span>{destination.label}</span>
+          </a>
+        {/if}
+      {/each}
+      <a class="dot-focus" href={libraryHref({ id: 'all', title: '' }, location.sourceId)}><Icon name="libraries"/>Browse libraries</a>
       {#if libraries.length > 1}
         <h2>My libraries</h2>
         {#each libraries.filter(library => library.id !== 'all') as library (library.id)}
@@ -65,17 +68,15 @@
       {/if}
       {#if !maintenance}<button onclick={refresh}><Icon name="refresh" />Refresh</button>{/if}
     </div>
-    <a class="maintenance dot-focus" href="/maintenance" aria-label="Maintenance" aria-current={maintenance ? 'page' : undefined} title="Maintenance">
-      <Icon name="maintenance" /><span>Maintenance</span>
-    </a>
   </nav>
 </aside>
 
-<JellyfinProfile open={!!profile} onChanged={refresh} onClose={() => history.back()} />
+{#if admin && profile}<JellyfinProfile open {account} onChanged={refresh} onClose={() => history.back()} />{/if}
 
 <style>
   aside {
     position: sticky;
+    background: var(--sidebar);
     top: 0;
     align-self: flex-start;
     width: 6rem;
@@ -90,7 +91,6 @@
   }
   aside.expanded { width: 16.5rem; padding-inline: 1rem; }
   .brand { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: .75rem; }
-  .brand img { border-radius: .75rem; flex: none; }
   .brand strong { display: none; font-size: 1.125rem; letter-spacing: -.035em; }
   .expanded .brand { flex-direction: row; gap: .5rem; }
   .expanded .brand strong { display: block; margin-right: auto; }
@@ -109,20 +109,17 @@
     background: transparent;
     line-height: 1.3;
     text-decoration: none;
-    border-radius: .75rem;
+    border-radius: 8px;
     font-size: .875rem;
     font-weight: 500;
   }
-  .destinations > *, .maintenance { flex-direction: column; text-align: center; }
-  .maintenance { margin-top: auto; }
-  .maintenance span { display: none; }
+  .destinations > * { flex-direction: column; text-align: center; }
   nav a:hover, aside button:hover:enabled { background: var(--raised); color: var(--text); }
   nav a:focus-visible, aside button:focus-visible { background: linear-gradient(90deg, transparent, var(--raised) 90%), var(--dots), var(--raised); color: var(--text); }
-  nav a[aria-current] { color: var(--you); }
-  nav a[aria-current]::before { content: ''; position: absolute; left: 0; top: .625rem; bottom: .625rem; width: 3px; border-radius: 2px; background: var(--you); }
+  aside nav a[aria-current]:not(:focus-visible) { background: var(--selection); color: #19160f; font-weight: 700; }
   #sidebar-content { border-top: 1px solid var(--border); padding-top: 1rem; }
   #sidebar-content h2 { margin: .5rem .75rem; color: var(--muted); font-size: .875rem; letter-spacing: 0; }
-  #sidebar-content a { color: var(--text); }
+  #sidebar-content .mobile { display: none; }
   #sidebar-content button { width: 100%; margin-top: .75rem; }
   .expanded nav a, .expanded nav button {
     text-align: left;
@@ -132,7 +129,18 @@
     padding: .75rem;
     font-size: .9375rem;
   }
-  .expanded .maintenance span { display: block; }
+  @media (min-width: 64rem) {
+    aside { width: 16.5rem; padding-inline: 1rem; }
+    .brand { flex-direction: row; gap: .5rem; }
+    .brand strong { display: block; margin-right: auto; }
+    aside nav a, aside nav button, .expanded nav a, .expanded nav button {
+      flex-direction: row; justify-content: flex-start; text-align: left; gap: .875rem;
+      font-size: 1rem; font-weight: 650; padding: .625rem .875rem; min-height: var(--button-height);
+    }
+    .destinations a:is(:nth-child(3), :last-child) { margin-top: 1.5rem; }
+    .destinations a:is(:nth-child(3), :last-child)::before { content: ''; position: absolute; inset: -1rem 0 auto; border-top: 1px solid var(--border); }
+    .destinations a[aria-current]::after { content: ''; width: 8px; height: 8px; background: #bf522d; border-radius: 50%; margin-left: auto; }
+  }
   @media (max-width: 44rem) {
     aside, aside.expanded {
       position: relative;
@@ -143,19 +151,11 @@
       border: 0;
       overflow: visible;
     }
-    .brand, .expanded .brand { flex-direction: row; justify-content: start; gap: .5rem; padding-right: 3.25rem; }
-    .brand img { width: 32px; height: 32px; border-radius: .625rem; }
+    .brand, .expanded .brand { flex-direction: row; justify-content: start; gap: .5rem; }
     .brand strong, .expanded .brand strong { display: block; font-size: 1rem; margin-right: auto; }
     nav { margin: 0; }
-    .maintenance, .expanded nav .maintenance {
-      position: absolute;
-      top: .5rem;
-      right: var(--gutter);
-      padding: .5rem;
-      width: 44px;
-      justify-content: center;
-    }
-    .expanded .maintenance span { display: none; }
+    .destinations .extra { display: none; }
+    #sidebar-content .mobile { display: flex; }
     #sidebar-content { margin-top: .5rem; padding: .5rem; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; }
     .destinations {
       position: fixed;
@@ -165,7 +165,7 @@
       right: 0;
       min-height: var(--bar);
       padding: .375rem .5rem calc(.375rem + env(safe-area-inset-bottom));
-      background: #000;
+      background: var(--sidebar);
       border-top: 1px solid var(--border);
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: .25rem;
@@ -179,6 +179,5 @@
       text-align: center;
     }
     .destinations > :focus-visible { outline-offset: -2px; }
-    .destinations > [aria-current]::before { inset: 0 30% auto; width: auto; height: 3px; }
   }
 </style>

@@ -343,6 +343,134 @@ pub struct SourceLibraryScope {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct SignInAction {
+    pub operation: String,
+    pub name: String,
+    pub code: String,
+    pub transaction: String,
+    pub credential: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct SignInResult {
+    pub mode: String,
+    pub needs_admin: bool,
+    pub users: Vec<User>,
+    pub transaction: String,
+    pub code: String,
+    pub url: String,
+    pub options: String,
+    pub token: String,
+    pub user_id: String,
+    pub expires_in: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct AccountAction {
+    pub operation: String,
+    pub target: String,
+    pub value: String,
+    pub enabled: bool,
+    pub settings: Option<PlaybackDefaults>,
+    pub profile_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct PlaybackDefaults {
+    pub audio: String,
+    pub subtitles: String,
+    pub autoplay: String,
+    pub bitrate_kbps: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct AccountMember {
+    pub id: String,
+    pub name: String,
+    pub admin: bool,
+    pub manager: bool,
+    pub enabled: bool,
+    pub household_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct AccountView {
+    pub me: Option<AccountMember>,
+    pub household: String,
+    pub members: Vec<AccountMember>,
+    pub users: Vec<AccountMember>,
+    pub invitation: String,
+    pub device_id: String,
+    pub household_defaults: Option<PlaybackDefaults>,
+    pub user_defaults: Option<PlaybackDefaults>,
+    pub device_defaults: Option<PlaybackDefaults>,
+    pub effective: Option<PlaybackDefaults>,
+    pub shared_user_id: String,
+    pub shared_history: bool,
+    pub libraries: Vec<LibraryStatus>,
+    pub households: Vec<User>,
+    pub profile_revision: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct LibraryStatus {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub last_sync: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct DeviceAction {
+    pub operation: String,
+    pub target: String,
+    pub name: String,
+    pub item_id: String,
+    pub title: String,
+    pub state: String,
+    pub position_ms: u32,
+    pub duration_ms: u32,
+    pub message: String,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub shared: bool,
+    pub allow_control: bool,
+    pub can_control: bool,
+    pub can_stop: bool,
+    pub item_id: String,
+    pub title: String,
+    pub state: String,
+    pub position_ms: u32,
+    pub duration_ms: u32,
+    pub updated: String,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
+pub struct DeviceView {
+    pub devices: Vec<DeviceInfo>,
+    pub history: Vec<DeviceInfo>,
+    pub command: Option<DeviceAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Record))]
 pub struct WatchPlan {
     pub count: u32,
     pub token: String,

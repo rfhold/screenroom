@@ -8,7 +8,8 @@ import { decodeOperator, operatorFrame, operatorReply } from './operator-wire';
 import type { OperatorSyncJob, OperatorSyncLogEntry, OperatorSyncRun } from '../src/lib/core/sync';
 
 export const sourceId = '00000000-0000-4000-8000-000000000001';
-export const userId = '10000000-0000-4000-8000-000000000001';
+import { accountFixture, decode } from './public-consumer-wire';
+export { userId } from './public-consumer-wire';
 const minutes = (count: number) => new Date(Date.now() + count * 60_000).toISOString();
 export const runId = (index: number) => `00000000-0000-4000-8000-${(1000 + index).toString(16).padStart(12, '0')}`;
 
@@ -64,6 +65,15 @@ export async function maintenanceServer(enabled = true, options: Options = {}) {
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
+    if (req.url?.startsWith('/screenroom.user.v1.AccountService/')) {
+      const payload = accountFixture({ method: req.url.split('/').at(-1)!, fields: decode(Buffer.concat(chunks).subarray(5)) }, options.missingUser);
+      res.setHeader('content-type', 'application/grpc-web+proto');
+      res.end(Buffer.concat([
+        operatorFrame(0, payload!),
+        operatorFrame(128, Buffer.from('grpc-status: 0\r\n')),
+      ]));
+      return;
+    }
     const call = decodeOperator(req.url!, Buffer.concat(chunks));
     calls.push(call);
     res.setHeader('content-type', 'application/grpc-web+proto');
@@ -116,11 +126,11 @@ export async function maintenanceServer(enabled = true, options: Options = {}) {
   });
   const target = await listen(upstream), reservation = http.createServer(), origin = await listen(reservation);
   await new Promise<void>(resolve => reservation.close(() => resolve()));
-  process.env.VITE_SCREENROOM_USER_ID = options.missingUser ? '' : userId;
+  process.env.VITE_SCREENROOM_SAME_ORIGIN = '1';
   process.env.VITE_SCREENROOM_API_ENDPOINT = origin;
   const root = fileURLToPath(new URL('..', import.meta.url));
   const config = { root, configFile: `${root}/vite.config.ts`, clearScreen: false };
-  const address = { host: '127.0.0.1', port: Number(new URL(origin).port), strictPort: true, proxy: { '/screenroom.operator.v1.OperatorService/': target } };
+  const address = { host: '127.0.0.1', port: Number(new URL(origin).port), strictPort: true, proxy: { '/screenroom.operator.v1.OperatorService/': target, '/screenroom.user.v1.AccountService/': target } };
   const closeUpstream = async () => { upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve())); };
   let closeWeb: () => Promise<void>;
   try {

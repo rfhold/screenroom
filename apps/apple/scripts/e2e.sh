@@ -51,6 +51,11 @@ for profile in "${profiles[@]}"; do
     fi
 done
 
+if ! [[ ${SCREENROOM_USER_ID:-} =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
+    echo 'Set SCREENROOM_USER_ID to an existing local test account UUID.' >&2
+    exit 2
+fi
+
 timeout=$(command -v timeout || command -v gtimeout || true)
 if [ -z "$timeout" ] || ! command -v jq >/dev/null; then
     echo "Install GNU coreutils and jq: brew install coreutils jq" >&2
@@ -89,7 +94,6 @@ if [ "$instance" != "$descriptor_instance" ] || [ "$SCREENROOM_API_ENDPOINT" != 
     echo 'Apple runner requires the existing descriptor-backed shared backend instance' >&2; exit 2
 fi
 export SCREENROOM_BACKEND_INSTANCE_ID="$instance"
-export SCREENROOM_USER_ID=${SCREENROOM_USER_ID:-$(jq -er '.userID' "$SCREENROOM_BACKEND_DESCRIPTOR")}
 echo "Attached shared backend $instance at $SCREENROOM_API_ENDPOINT" | tee "$run/backend-lifecycle.log"
 export TEST_RUNNER_SCREENROOM_API_ENDPOINT="$SCREENROOM_API_ENDPOINT"
 export TEST_RUNNER_SCREENROOM_USER_ID="$SCREENROOM_USER_ID"

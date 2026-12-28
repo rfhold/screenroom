@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   let { location, onBack }: { location: Location; onBack: () => void } = $props();
   const browse = $derived({ ...location, screen: 'browse' as const, title: undefined });
-  const ancestors = $derived(location.title ? location.path : location.path.slice(0, -1));
+  const ancestors = $derived(location.title || location.path.at(-1)?.kind === 'Season' ? location.path : location.path.slice(0, -1));
 </script>
 
 <nav aria-label="Breadcrumb">
@@ -21,8 +21,8 @@
 
 <style>
   nav { display: flex; align-items: start; gap: .5rem; margin: -.5rem 0 .75rem -.75rem; }
-  ol { display: flex; flex-wrap: wrap; column-gap: .75rem; padding: 0; margin: 0; list-style: none; font-size: .9375rem; }
-  li { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+  ol { display: flex; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; column-gap: .75rem; padding: .125rem .625rem; margin: 0; list-style: none; font-size: .9375rem; }
+  li { display: flex; align-items: center; gap: .75rem; flex: none; }
   li + li::before { content: ''; width: 5px; height: 5px; border-top: 1px solid var(--muted); border-right: 1px solid var(--muted); transform: rotate(45deg); align-self: center; flex: none; margin-right: 2px; }
   a { color: var(--muted); text-decoration: none; display: flex; align-items: center; min-height: 44px; }
   a { padding-inline: .5rem; margin-inline: -.5rem; border-radius: .5rem; }

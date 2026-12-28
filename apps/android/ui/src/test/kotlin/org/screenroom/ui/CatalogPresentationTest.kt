@@ -5,6 +5,11 @@ import org.junit.Test
 import org.screenroom.core.*
 
 class CatalogPresentationTest {
+    @Test fun unknownWatchStatusOffersBothDirections() {
+        assertEquals(listOf(true, false), watchChoices(null))
+        assertEquals(listOf(true), watchChoices(false))
+        assertEquals(listOf(false), watchChoices(true))
+    }
     @Test fun providerIdentityStatusAndLinkAreNotInvented() {
         val rating = Rating("archive", 4.5, 5.0, null, "date")
         assertEquals(ProviderPresentation("Archive · 4.5/5", "https://archive.example/item"), ProviderReference("Archive", "Available", "https://archive.example/item").presentation(rating, "4.5/5"))
@@ -49,7 +54,7 @@ class CatalogPresentationTest {
         val title = item.ui()
         listOf(null, false, true, false, null, true).forEach { watched ->
             val presentation = item.copy(watched = watched, progressPercent = 100u).ui()
-            assertEquals(watched == true, presentation.watched)
+            assertEquals(watched, presentation.watched)
             assertEquals(watched == true, presentation.cardAccessibility.contains("Watched"))
             assertEquals(watched == false, presentation.cardAccessibility.contains("Unwatched"))
             assertTrue(presentation.playbackAccessibility.contains("Playback progress 100%"))

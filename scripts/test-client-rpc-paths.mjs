@@ -8,10 +8,11 @@ test('RPC paths classify each service and method in its domain namespace', () =>
     CatalogService: ['GetCatalogInfo', 'GetItem', 'ListChildren', 'ListCredits', 'SearchPeople', 'ListPersonTitles', 'ListArtwork'],
     SearchService: ['Search', 'GetSearchCapabilities'],
     UserService: ['GetCurrentUser'],
+    AccountService: ['SignIn', 'Manage', 'Connect'],
   };
   for (const [service, methods] of Object.entries(services)) {
     for (const method of methods) {
-      const expected = `/screenroom.${service === 'UserService' ? 'user' : 'catalog'}.v1.${service}/${method}`;
+      const expected = `/screenroom.${['UserService', 'AccountService'].includes(service) ? 'user' : 'catalog'}.v1.${service}/${method}`;
       assert.equal(rpcPath(`${service}/${method}`), expected);
       assert.equal(rpcRoute(`${service}/${method}`), `**${expected}`);
       assert.equal(isRpcPath(expected), true);

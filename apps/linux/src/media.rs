@@ -211,12 +211,18 @@ fn wanted(streams: &[(gst::StreamType, String)], audio: usize, subtitles: bool) 
         .map(|id| source(id))
         .collect();
     let text = of(gst::StreamType::TEXT).find(|id| subtitles && !own.contains(&source(id)));
-    of(gst::StreamType::VIDEO)
-        .take(1)
-        .chain(of(gst::StreamType::AUDIO).nth(audio))
-        .chain(text)
-        .cloned()
-        .collect()
+    // Separate HLS renditions can arrive in partial collections. A video-only
+    // selection would explicitly turn off the audio selected by playbin.
+    let Some(video) = of(gst::StreamType::VIDEO).next() else {
+        return Vec::new();
+    };
+    let Some(sound) = of(gst::StreamType::AUDIO)
+        .nth(audio)
+        .or_else(|| of(gst::StreamType::AUDIO).next())
+    else {
+        return Vec::new();
+    };
+    [video, sound].into_iter().chain(text).cloned().collect()
 }
 
 /// Text and the stream time it ends at, in milliseconds.
@@ -305,6 +311,11 @@ impl Media {
             }
         });
         pipeline.set_property("video-sink", &sink);
+        // Keep HDMI passthrough from bypassing decoding and the player volume.
+        let audio =
+            gst::parse::bin_from_description("audioconvert ! audioresample ! autoaudiosink", true)
+                .map_err(|_| "autoaudiosink")?;
+        pipeline.set_property("audio-sink", &audio);
         pipeline.set_property("buffer-duration", READ_AHEAD.nseconds() as i64);
         pipeline.set_property("buffer-size", READ_AHEAD_BYTES);
 
@@ -396,13 +407,12 @@ impl Media {
             shared.subtitles = subtitles.is_some();
         }
         self.pipeline.set_property("uri", uri);
-        // native-video keeps playbin from inserting converters that copy to system memory.
         self.pipeline.set_property_from_str(
             "flags",
             if subtitles.is_some() {
-                "video+audio+native-video+text"
+                "video+audio+soft-volume+text"
             } else {
-                "video+audio+native-video"
+                "video+audio+soft-volume"
             },
         );
         self.pipeline.set_property("suburi", subtitles);
@@ -674,6 +684,9 @@ mod tests {
         ];
         assert_eq!(wanted(&streams, 1, true), ["film/1", "film/3", "added"]);
         assert_eq!(wanted(&streams, 0, false), ["film/1", "film/2"]);
+        assert_eq!(wanted(&streams, 4, false), ["film/1", "film/2"]);
+        assert!(wanted(&streams[..1], 0, false).is_empty());
+        assert!(wanted(&streams[1..], 0, true).is_empty());
         assert_eq!(wanted(&streams[..4], 0, true), ["film/1", "film/2"]);
         assert!(wanted(&[], 0, true).is_empty());
     }

@@ -32,11 +32,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 internal data class ScreenroomColors(
-    val background: Color = Color.Black,
-    val surface: Color = Color(0xFF09090B),
-    val raised: Color = Color(0xFF111114),
-    val line: Color = Color(0xFF1C1D20),
-    val text: Color = Color(0xFFC4C7CD),
+    val background: Color = Color(0xFF050608),
+    val sidebar: Color = Color(0xFF090A0D),
+    val surface: Color = Color(0xFF111216),
+    val raised: Color = Color(0xFF1D1E23),
+    val line: Color = Color(0xFF34353C),
+    val text: Color = Color(0xFFE2E2E6),
+    val orange: Color = Color(0xFFFF795B),
     val bright: Color = Color(0xFFFAF5EB),
     val secondary: Color = Color(0xFFB9BBC5),
     val accent: Color = Color(0xFFB3C7E6),
@@ -60,17 +62,18 @@ internal fun SelectionDot(modifier: Modifier = Modifier) {
 
 @Composable
 internal fun Modifier.dotControl(
-    focused: Boolean, shape: Shape = RoundedCornerShape(10.dp),
+    focused: Boolean, shape: Shape = RoundedCornerShape(7.dp),
     outlined: Boolean = false, plated: Boolean = false, primary: Boolean = false,
 ): Modifier {
     val colors = LocalScreenroomColors.current
     val outline = when {
-        focused && outlined -> colors.cream.copy(alpha = .85f)
+        focused -> if (primary) colors.orange else colors.cream
+        plated && outlined -> colors.line
         else -> Color.Transparent
     }
-    val base = clip(shape).border(2.dp, outline, shape)
-    val plate = if (primary) Color(0xFF252427) else Color(0xFF141417)
-    if (!focused) return if (plated) base.background(plate) else base
+    val base = clip(shape).border(if (focused) 2.dp else 1.dp, outline, shape)
+    val plate = if (primary) colors.cream else colors.raised
+    if (!focused && !plated) return base
     return base.drawWithCache {
         val pitch = 6.dp.toPx()
         val extent = minOf(size.width, 280.dp.toPx())
@@ -84,7 +87,8 @@ internal fun Modifier.dotControl(
             }
             x += pitch
         }
-        val fade = Brush.horizontalGradient(listOf(colors.cream.copy(alpha = .46f), colors.cream.copy(alpha = 0f)), endX = extent)
+        val ink = if (primary) colors.background else colors.cream
+        val fade = Brush.horizontalGradient(listOf(ink.copy(alpha = if (focused) .36f else .13f), ink.copy(alpha = .025f)), endX = extent)
         onDrawBehind {
             drawRect(if (plated) plate else colors.raised.copy(alpha = .76f))
             drawPath(path, fade)

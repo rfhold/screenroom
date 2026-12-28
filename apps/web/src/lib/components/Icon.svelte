@@ -1,5 +1,9 @@
 <script module lang="ts">
   export const paths = {
+    shows: 'M7 2l5 5 5-5M4 7h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V9q0-2 2-2Z',
+    collections: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+    eye: 'M2 12q10-16 20 0-10 16-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    check: 'M4 12l5 5L20 6',
     home: 'M3 10 12 2.75 21 10v9a2 2 0 0 1-2 2h-4v-7H9v7H5a2 2 0 0 1-2-2Z',
     search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16l5 5',
     libraries: 'M4 4v16M9 4v16M14 5l3.5-1 4 15-3.5 1Z',
@@ -21,17 +25,12 @@
 </script>
 
 <script lang="ts">
-  import PlayerIcon from './PlayerIcon.svelte';
   let { name, size = 22 }: { name: keyof typeof paths; size?: number } = $props();
 </script>
 
-{#if name === 'back' || name === 'search' || name === 'filter'}
-  <PlayerIcon name={name === 'filter' ? 'settings' : name} {size} />
-{:else}
-<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d={paths[name]} />
 </svg>
-{/if}
 
 <style>
   svg { flex: none; }

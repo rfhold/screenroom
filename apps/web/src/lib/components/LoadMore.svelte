@@ -10,7 +10,7 @@
   async function request() {
     if (pending || loading || !more) return;
     const previous = sentinel.previousElementSibling;
-    const grid = previous?.matches('.grid') ? previous : previous?.querySelector('.poster-row');
+    const grid = previous?.matches('.grid') ? previous : previous?.querySelector('.poster-row, .grid');
     const start = grid?.childElementCount ?? 0;
     pending = true;
     try {

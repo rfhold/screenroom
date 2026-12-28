@@ -1,24 +1,32 @@
 # Screenroom Web
 
-Screenroom puts **Home**, **Search**, **Libraries**, and **Profile** in a desktop sidebar or a bottom bar on narrow screens. Expand the sidebar for library shortcuts and **Refresh**. **Maintenance** shows the connected servers and their syncs.
+Use **Home**, **Search**, **Libraries**, and **Settings** from the sidebar or bottom bar. On narrow screens expand the sidebar for **Movies**, **Shows**, and **Collections**. These views filter catalog pages by title type. Load more to continue through mixed pages. The catalog exposes collection titles without their membership. Expand the sidebar for library shortcuts and **Refresh**.
 Home shows a horizontal **Continue watching** row when available, then rows of recently released movies, recently added movies, recently released TV, and recently added TV, and a catalog grid. Empty rows stay hidden. A failed row offers a retry.
 Use the arrow keys or a remote to move, Enter or Select to open a title, and Escape or Back to return. On desktop, move left from the first card to reach the sidebar and right to return. Scrolling never moves the selection. Search opens with focus in the query field. Down moves to the active search mode. Enter moves to the first result.
 The Rust WASM client core reads metadata, artwork, credits, ratings, and search through the persistent backend's public gRPC-Web API.
 Managed Jellyfin connections supply real provider data through backend adapters; the app contains no catalog snapshots or image bundles.
 A plain cover with the title, or a dot icon beside a title, stands in for missing or unavailable artwork. Cards near the viewport request artwork first.
 Cards open details or browse children; Movie and Episode details expose gateway-backed **Play**.
-There are no accounts or client-owned provider connections.
+On a season page, the first card in the episode row returns to the season overview. The watched button asks for confirmation before changing a group of episodes.
 Watched snapshots remain separate from Continue Watching progress, Up Next, and addition order; none implies watched completion.
 The static public website lives separately in [`../../website/`](../../website/).
-The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
-Immutable ClientConfig contains endpoint, local user UUID selector, and timeout; scoped reads preserve source/library context.
+The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService and AccountService in `screenroom.user.v1`.
+The client starts with an endpoint and timeout. After sign-in it creates a fresh session client using the returned account ID and token.
+
+## Accounts and households
+
+Screenroom checks the server's sign-in mode before loading personal content. Open `/signin` to set up the first administrator with the server's claim code. Trusted local servers offer a user picker. Passkey registration requires a claim or invitation code. OIDC redirects to the configured provider and returns to `/signin`. Only the temporary OIDC verifier goes into session storage. Browser session tokens stay in memory, so a reload requires sign-in again.
+
+In **Settings**, approve a device only when you recognize the code it displays. **Sign out** ends this session. Household managers can invite members and edit household defaults. Server administrators can manage accounts, change household assignments, and link personal Jellyfin profiles. To link the household profile, enable household history before opening **Jellyfin profile**. Switching history clears the current catalog and playback state.
+
+Device playback defaults override user preferences, which override household defaults. Use **Devices and activity** to inspect recent playback, share a device, allow control of a personal device, or control available sessions. Managers can stop household playback with a message. **Play on…** sends a title to an open device. The browser checks for commands every five seconds while visible.
 
 ## Playback
 
 The [playback guide](../../docs/playback.md) owns session, identity, media, uncertainty, and security rules.
 The player uses ordinary shared WASM `Client` methods, not the operator capability.
 Video, HLS, and subtitles use validated gateway media URLs outside gRPC/WASM; the browser never contacts Jellyfin.
-Playback requires an enabled local user, a current personal Jellyfin link, and backend-owned Quick Connect authorization.
+Playback requires an active account, a current personal or shared Jellyfin link, and backend-owned Quick Connect authorization. A changed profile on the next account refresh clears personal views and ends active playback.
 The gateway never substitutes the indexing profile for an absent personal link or enables Quick Connect automatically.
 The [Jellyfin guide](../../docs/jellyfin.md#personal-playback-authorization) owns that prerequisite.
 
@@ -32,6 +40,7 @@ An optional **Fullscreen** action uses the browser API and reports unsupported o
 Labelled controls provide play, pause, seek, mute, and volume. During active playback they fade after about three idle seconds. The first directional or Select input reveals them.
 On narrow screens the ten-second jumps and Play or Pause sit at the center. The seek bar shows the target time on hover, drag or keyboard focus.
 **Subtitle tracks** offers direct selection when the session includes subtitles. **Playback settings** retains the native audio and subtitle selectors and session information.
+Use **Video size** to switch between **Fit** (the entire frame), **Fill** (a centered crop) and **Zoom** (1.1× to 1.5× from Fit for bars encoded in the picture). Changes keep the current video playing. Burned-in captions crop with the picture.
 Reduced motion disables the dot animation on placeholders and the player fade.
 **Playback settings** contains track choices and expandable session information with explicit check/retry actions.
 Audio and subtitle choices renegotiate transport. Subtitle options mark tracks shown in the video and unavailable tracks, and include **Off**.
@@ -73,29 +82,22 @@ Standalone Web defaults to `https://preview-screenroom.holdenitdown.net`. `VITE_
 Public artwork URLs must share the API origin.
 If the standalone app uses a different origin from the API, the backend must allow the app's exact origin through CORS.
 The preview deployment sets no cross-origin browser allowlist.
-`VITE_SCREENROOM_USER_ID` selects a local UUID, not authentication. Empty means anonymous catalog access.
-Jellyfin setup requires the actual enabled local user's UUID; an absent or invalid selector disables setup submission.
-The backend creates that selector once; use the installation descriptor, not a fixed demo identity.
-Vite accepts `SCREENROOM_API_ENDPOINT` and `SCREENROOM_USER_ID` aliases when explicit `VITE_` values are absent.
+Every mode requires a session. Local users choose an account on the sign-in screen. A failed status check offers Retry. Jellyfin setup requires a signed-in server administrator.
+Vite accepts `SCREENROOM_API_ENDPOINT` when `VITE_SCREENROOM_API_ENDPOINT` is absent.
 Ordinary Vite builds compile these public settings; preview environment changes do not update them.
 The [Pantheon Web image](../../docs/deployment.md) sets `VITE_SCREENROOM_SAME_ORIGIN=1` and uses the browser origin instead of the standalone endpoint.
-Its runtime configuration file supplies the local user selector and also selects the browser origin.
 The shared Gateway routes operator RPCs directly to the operator service.
 Validated localStorage settings use an origin/endpoint/user/namespace key; failed writes retain in-memory choices and show a warning.
 
 `predev`, `prebuild` and `precheck` run [`scripts/prepare-core.mjs`](scripts/prepare-core.mjs), which checks freshness and rebuilds stale artifacts through the root WASM build script. Cargo checks source changes incrementally, not just output-file existence. Install Rust's `wasm32-unknown-unknown` target and the matching `wasm-bindgen` CLI from the [client API guide](../../docs/client-api.md#build-the-core). Generated JS/types/WASM stay under `target/client-core/wasm`. Vite bundles the imported WASM asset into production output. Generated binaries stay outside Git.
 
-## Maintenance
+## Libraries
 
-Maintenance shows each connected server, its libraries with saved and missing posters, and its sync: state, next run and last result.
+**Libraries** shows members the library sync status. Administrators can see each connected server, its libraries with saved and missing posters, and its sync: state, next run and last result.
 **Sync now** starts a sync. Progress updates every 3 seconds while one runs and every 30 seconds otherwise; a hidden page does not poll.
 Recent syncs form a row that differs by shape as well as colour. Choose one to open its log, then filter by problems or errors.
 Direct `/maintenance` entry does not depend on public catalog initialization.
-Native bindings expose the capability, but native apps supply no Maintenance UI.
-
-Maintenance needs no separate origin, proxy, or enable flag.
-It uses the same configured endpoint and user selector as catalog. Local Compose and Pantheon route `OperatorService` to the index operator.
-Any caller that can reach the trusted private API endpoint has operator access. The local user selector does not authenticate callers.
+Local Compose and Pantheon route `OperatorService` to the index operator. Server tools use the same signed-in client as catalog reads. Keep trusted local installations on a private network.
 
 Choose **Add server**, enter a backend-reachable Jellyfin URL and administrator API key, then choose **Connect**.
 Select an enabled profile and 1–32 distinct supported libraries, with at most one collections library.
@@ -153,7 +155,7 @@ pnpm --filter @screenroom/web build
 ```
 
 The E2E suite covers the development server, not the production output.
-For an approved attached production smoke test, set `SCREENROOM_API_ENDPOINT` and `SCREENROOM_USER_ID` to the descriptor's endpoint and enabled user.
+For attached browser tests and the production smoke test, set `SCREENROOM_API_ENDPOINT` to the approved descriptor endpoint. Set `SCREENROOM_E2E_USER_NAME` to a unique local account display name. The browser test clicks that account on the sign-in page.
 Keep those variables set for both commands:
 
 ```sh
@@ -161,11 +163,10 @@ pnpm --filter @screenroom/web build
 node apps/web/scripts/test-production.mjs
 ```
 
-Never substitute a demo selector.
 Both endpoint aliases must match the descriptor, and any explicit `VITE_` values must match the artifact's intended installation.
 The helper requires workspace dependencies, Chromium, a current WASM artifact, and the backend helper's Python 3/grpcurl/Buf prerequisites.
 It checks prepared-core freshness, owns preview port `4176`, refuses an occupied port, and attaches without backend lifecycle changes.
-The production artifact must match the attached endpoint and user; incompatible artifacts require a rebuild, not runtime substitution.
+The production artifact must match the attached endpoint. Rebuild it when the endpoint changes.
 It checks WASM, source-driven Home, honest empty state, and core-loaded artwork.
 No logo, row count, fixture equality, or title is mandatory.
 The helper writes a sanitized request record without screenshots, then stops only its preview process.
@@ -271,13 +272,12 @@ Search types persist in validated version-1 localStorage settings, not a server 
 Search methods reset on each fresh search. Search waits 350ms after query edits, cancels prior requests, and rejects stale generations.
 Semantic matches by meaning. If the server reports a fallback, Search explains that matching by meaning was unavailable for some or all results. Title only disables Semantic without automatic restoration.
 
-No global subtitle preference exists. Ordinary settings files ignore the obsolete field.
-Subtitle controls belong to the active playback session.
+The server stores subtitle language defaults. The player can change tracks during a session.
 The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid settings.
 Library IDs are opaque; literal `movies` and `tv` values imply no special behavior.
 Refresh invalidates core reads and rereads the current screen and search capabilities.
 Success appears only after reads complete. The client requests neither footer-only CatalogInfo nor the global ListArtwork inventory.
-Item provenance, metadata dates, title rights, and metadata rights remain server-owned. No Welcome, Continue, or logout flow exists.
+Item provenance, metadata dates, title rights, and metadata rights remain server-owned.
 Initial RPC and search failures expose errors and Retry, never hidden local fixture fallbacks.
 
 ## URL navigation
@@ -285,6 +285,9 @@ Initial RPC and search failures expose errors and Retry, never hidden local fixt
 The [SPA routes](#run) encode the destination in the path and retain context in query parameters:
 
 - `/` — Home.
+- `/signin` — account setup, sign-in and OIDC return.
+- `/settings` — profile, household, playback defaults, device access and search defaults.
+- `/libraries?kind=Movie`, `Series` or `Collection` — catalog by type.
 - `/maintenance` — connected servers and their syncs.
 - `/libraries/<public-library-id>` — browse a server-supplied library.
 - `/titles/<public-item-id>` — open a title or browse its children.

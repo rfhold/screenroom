@@ -143,12 +143,103 @@ impl std::fmt::Debug for Track {
 }
 #[derive(Debug, Clone)]
 pub struct TrackSelection {
+    max_bitrate: Option<u32>,
     scope: ResourceScope,
     pub(super) audio: Option<i32>,
     subtitle: Option<i32>,
     pub(super) burn_in: bool,
     audio_requires_remux: bool,
     original_audio_index: Option<i32>,
+}
+#[derive(Default)]
+pub struct PlaybackDefaults {
+    pub audio: String,
+    pub subtitles: String,
+    pub max_bitrate: Option<u32>,
+}
+
+fn primary(tag: &str) -> &str {
+    match tag.split('-').next().unwrap_or_default() {
+        "eng" => "en",
+        "spa" => "es",
+        "fra" | "fre" => "fr",
+        "deu" | "ger" => "de",
+        "ita" => "it",
+        "por" => "pt",
+        "jpn" => "ja",
+        "kor" => "ko",
+        "zho" | "chi" => "zh",
+        "ara" => "ar",
+        "hin" => "hi",
+        "rus" => "ru",
+        "pol" => "pl",
+        "nld" | "dut" => "nl",
+        "swe" => "sv",
+        "nor" => "no",
+        "dan" => "da",
+        "fin" => "fi",
+        "tur" => "tr",
+        "heb" => "he",
+        "ukr" => "uk",
+        "vie" => "vi",
+        "tha" => "th",
+        "ind" => "id",
+        "ces" | "cze" => "cs",
+        "ell" | "gre" => "el",
+        "ron" | "rum" => "ro",
+        "hun" => "hu",
+        other => other,
+    }
+}
+
+impl SourceDto {
+    fn preferred<'a>(
+        &'a self,
+        kind: &str,
+        tag: &str,
+        caps: &ClientCapabilities,
+    ) -> Option<&'a StreamDto> {
+        let tag = tag.to_ascii_lowercase();
+        if matches!(tag.as_str(), "" | "auto" | "off") {
+            return None;
+        }
+        self.media_streams
+            .iter()
+            .filter(|s| s.kind == kind && s.index >= 0 && !s.is_external_url)
+            .filter(|s| {
+                if kind == "Subtitle" {
+                    s.subtitle_mode(caps, true) != SubtitleMode::Unavailable
+                } else {
+                    caps.hls() || self.default_audio_stream_index == Some(s.index)
+                }
+            })
+            .filter_map(|s| {
+                let lang = track_language(s.language.as_deref()?)?;
+                (primary(&lang) == primary(&tag)).then_some(((lang != tag, s.is_forced), s))
+            })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, stream)| stream)
+    }
+}
+
+impl StreamDto {
+    fn subtitle_mode(&self, caps: &ClientCapabilities, transcodes: bool) -> SubtitleMode {
+        if self.is_external_url {
+            SubtitleMode::Unavailable
+        } else if caps.webvtt
+            && self.supports_external_stream
+            && matches!(
+                self.codec.as_deref(),
+                Some("srt" | "subrip" | "vtt" | "webvtt" | "mov_text" | "text")
+            )
+        {
+            SubtitleMode::WebVtt
+        } else if caps.hls() && transcodes {
+            SubtitleMode::BurnIn
+        } else {
+            SubtitleMode::Unavailable
+        }
+    }
 }
 #[derive(Debug)]
 pub struct NegotiationRequest<'a> {
@@ -184,6 +275,7 @@ pub struct CompatibleTranscodePermit(());
 
 #[derive(Debug)]
 pub struct NegotiatedPlayback {
+    pub(super) max_bitrate: Option<u32>,
     pub method: PlaybackMethod,
     pub mime_type: &'static str,
     pub duration: Option<Milliseconds>,
@@ -224,6 +316,7 @@ impl NegotiatedPlayback {
             }
         }
         Ok(TrackSelection {
+            max_bitrate: self.max_bitrate,
             scope: self.scope.clone(),
             audio: audio.map(|t| t.index).or(self.audio_index),
             subtitle: subtitle.map(|t| t.index),
@@ -243,7 +336,16 @@ impl PlaybackAdapter {
         auth: &SessionAuth,
         request: NegotiationRequest<'_>,
     ) -> Result<NegotiatedPlayback> {
-        self.negotiate_inner(auth, request, false).await
+        self.negotiate_with_defaults(auth, request, PlaybackDefaults::default())
+            .await
+    }
+    pub async fn negotiate_with_defaults(
+        &self,
+        auth: &SessionAuth,
+        request: NegotiationRequest<'_>,
+        defaults: PlaybackDefaults,
+    ) -> Result<NegotiatedPlayback> {
+        self.negotiate_inner(auth, request, false, defaults).await
     }
     pub async fn compatible_transcode(
         &self,
@@ -251,13 +353,15 @@ impl PlaybackAdapter {
         request: NegotiationRequest<'_>,
         _permit: CompatibleTranscodePermit,
     ) -> Result<NegotiatedPlayback> {
-        self.negotiate_inner(auth, request, true).await
+        self.negotiate_inner(auth, request, true, PlaybackDefaults::default())
+            .await
     }
     async fn negotiate_inner(
         &self,
         auth: &SessionAuth,
         request: NegotiationRequest<'_>,
         forced: bool,
+        defaults: PlaybackDefaults,
     ) -> Result<NegotiatedPlayback> {
         id(request.item_id)?;
         if !request.capabilities.video() || (forced && !request.capabilities.hls()) {
@@ -294,7 +398,12 @@ impl PlaybackAdapter {
             return Err(fail(Failure::Unsupported));
         }
         let burn = request.selection.is_some_and(|s| s.burn_in);
-        let audio_choice = request.selection.is_some_and(|s| s.audio_requires_remux);
+        let default_bitrate = request
+            .selection
+            .map(|s| s.max_bitrate)
+            .unwrap_or(defaults.max_bitrate);
+        let max_bitrate =
+            default_bitrate.filter(|_| matches!(request.quality, None | Some(Quality::Auto)));
         if burn && !request.capabilities.hls() {
             return Err(fail(Failure::Unsupported));
         }
@@ -320,7 +429,8 @@ impl PlaybackAdapter {
         };
         let (source_id, planned) = if let Some(selection) = request.selection {
             let id = selection.scope.source.clone();
-            let planned = if native.is_some() || request.quality.is_some() {
+            let planned = if native.is_some() || request.quality.is_some() || max_bitrate.is_some()
+            {
                 let source = discover()?.into_iter().find(|source| source.id == id);
                 Some(source.ok_or_else(|| fail(Failure::Unsupported))?)
             } else {
@@ -354,15 +464,58 @@ impl PlaybackAdapter {
                 .ok_or_else(|| fail(Failure::Unsupported))?;
             (source.id.clone(), Some(source))
         };
-        let plan = planned.as_ref().and_then(plan);
-        let converts = plan.is_some_and(Plan::converts);
-        let bitrate = plan.map_or(20_000_000, Plan::bitrate);
-        let profile = match (plan, &planned) {
+        let initial = planned.as_ref().filter(|_| request.selection.is_none());
+        let selected_audio =
+            initial.and_then(|s| s.preferred("Audio", &defaults.audio, &request.capabilities));
+        let selected_subtitle = initial
+            .and_then(|s| s.preferred("Subtitle", &defaults.subtitles, &request.capabilities));
+        let audio = audio.or_else(|| selected_audio.map(|s| s.index));
+        let desired_subtitle = request
+            .selection
+            .and_then(|s| s.subtitle)
+            .or_else(|| selected_subtitle.map(|s| s.index));
+        let burn = burn
+            || selected_subtitle.is_some_and(|s| {
+                s.subtitle_mode(&request.capabilities, true) == SubtitleMode::BurnIn
+            });
+        let original_audio = request
+            .selection
+            .map(|s| s.original_audio_index)
+            .or_else(|| {
+                selected_audio
+                    .and(initial)
+                    .map(|s| s.default_audio_stream_index)
+            });
+        let audio_choice = request.selection.map_or_else(
+            || selected_audio.is_some() && audio != original_audio.flatten(),
+            |s| s.audio_requires_remux,
+        );
+        let limit_video = max_bitrate.is_some_and(|limit| {
+            planned
+                .as_ref()
+                .and_then(|s| s.bitrate)
+                .is_none_or(|rate| rate == 0 || rate > limit)
+        });
+        let plan = planned.as_ref().and_then(|source| {
+            Plan::choose(
+                native,
+                request.quality,
+                source,
+                audio,
+                forced || burn || limit_video,
+            )
+        });
+        let converts = limit_video || plan.is_some_and(Plan::converts);
+        let bitrate = plan
+            .map_or(20_000_000, Plan::bitrate)
+            .min(max_bitrate.unwrap_or(u32::MAX));
+        let mut profile = match (plan, &planned) {
             (Some(plan), Some(source)) => {
                 plan.device_profile(native, source, request.capabilities.webvtt)
             }
             _ => request.capabilities.device_profile(),
         };
+        profile["MaxStreamingBitrate"] = json!(bitrate);
         let original_size = planned.as_ref().and_then(SourceDto::size);
         // A native player switches embedded audio itself; only a remux needs the provider.
         let remux_audio = audio_choice && !matches!(plan, Some(Plan::Direct { .. }));
@@ -370,8 +523,8 @@ impl PlaybackAdapter {
             "UserId":auth.intent.personal_profile,"DeviceProfile":profile,
             "StartTimeTicks":request.position.ticks(),
             "MediaSourceId":source_id,
-            "AudioStreamIndex":request.selection.and_then(|s|s.audio),
-            "SubtitleStreamIndex":request.selection.and_then(|s|s.subtitle).unwrap_or(-1),
+            "AudioStreamIndex":audio,
+            "SubtitleStreamIndex":desired_subtitle.unwrap_or(-1),
             "AutoOpenLiveStream":false,"EnableDirectPlay":!forced && !burn && !converts && !remux_audio,
             "EnableDirectStream":!forced && !burn && !converts,"EnableTranscoding":request.capabilities.hls(),
             "AllowVideoStreamCopy":!forced && !burn && !converts,"AllowAudioStreamCopy":!forced,
@@ -414,6 +567,7 @@ impl PlaybackAdapter {
                     _ => continue,
                 }
             } else if !forced
+                && !converts
                 && !burn
                 && !audio_choice
                 && source.supports_direct_play
@@ -422,6 +576,7 @@ impl PlaybackAdapter {
                 PlaybackMethod::DirectPlay
             } else if request.capabilities.hls()
                 && !forced
+                && !converts
                 && !burn
                 && source.browser_video()
                 && (source.supports_transcoding || source.supports_direct_stream)
@@ -453,7 +608,6 @@ impl PlaybackAdapter {
             .into_iter()
             .next()
             .ok_or_else(|| fail(Failure::Unsupported))?;
-        let desired_subtitle = request.selection.and_then(|selection| selection.subtitle);
         let subtitle_matches = match (desired_subtitle, source.default_subtitle_stream_index) {
             (None, None | Some(-1)) => true,
             (Some(desired), Some(actual)) => desired == actual,
@@ -462,11 +616,7 @@ impl PlaybackAdapter {
         if !subtitle_matches {
             return Err(fail(Failure::Unsupported));
         }
-        if request
-            .selection
-            .and_then(|selection| selection.audio)
-            .is_some_and(|audio| source.default_audio_stream_index != Some(audio))
-        {
+        if audio.is_some_and(|audio| source.default_audio_stream_index != Some(audio)) {
             return Err(fail(Failure::Unsupported));
         }
         let duration = source
@@ -543,7 +693,7 @@ impl PlaybackAdapter {
                         || query
                             .get("subtitlestreamindex")
                             .and_then(|n| n.parse::<i32>().ok())
-                            != request.selection.and_then(|s| s.subtitle)))
+                            != desired_subtitle))
                 || (!burn
                     && (query
                         .get("subtitlestreamindex")
@@ -556,7 +706,7 @@ impl PlaybackAdapter {
                     && query
                         .get("audiostreamindex")
                         .and_then(|n| n.parse::<i32>().ok())
-                        != request.selection.and_then(|s| s.audio))
+                        != audio)
             {
                 return Err(fail(Failure::Unsupported));
             }
@@ -574,11 +724,8 @@ impl PlaybackAdapter {
             }
             resource
         };
-        let audio_index = request
-            .selection
-            .and_then(|s| s.audio)
-            .or(source.default_audio_stream_index);
-        let subtitle_index = request.selection.and_then(|s| s.subtitle);
+        let audio_index = audio.or(source.default_audio_stream_index);
+        let subtitle_index = desired_subtitle;
         let mut tracks = Vec::new();
         for stream in source.media_streams {
             if stream.index < 0 || stream.index > 4096 {
@@ -590,21 +737,7 @@ impl PlaybackAdapter {
                 _ => continue,
             };
             let mode = if kind == TrackKind::Subtitle {
-                Some(if stream.is_external_url {
-                    SubtitleMode::Unavailable
-                } else if request.capabilities.webvtt
-                    && stream.supports_external_stream
-                    && matches!(
-                        stream.codec.as_deref(),
-                        Some("srt" | "subrip" | "vtt" | "webvtt" | "mov_text" | "text")
-                    )
-                {
-                    SubtitleMode::WebVtt
-                } else if request.capabilities.hls() && source.supports_transcoding {
-                    SubtitleMode::BurnIn
-                } else {
-                    SubtitleMode::Unavailable
-                })
+                Some(stream.subtitle_mode(&request.capabilities, source.supports_transcoding))
             } else {
                 None
             };
@@ -681,6 +814,7 @@ impl PlaybackAdapter {
             }
         }
         Ok(NegotiatedPlayback {
+            max_bitrate: default_bitrate,
             method,
             mime_type: match (method, plan) {
                 (PlaybackMethod::DirectPlay, Some(Plan::Direct { mime_type, .. })) => mime_type,
@@ -701,10 +835,7 @@ impl PlaybackAdapter {
             audio_index,
             subtitle_index,
             // PlaybackInfo replaces its default with the requested selection, not the file default.
-            default_audio_index: request
-                .selection
-                .map(|selection| selection.original_audio_index)
-                .unwrap_or(source.default_audio_stream_index),
+            default_audio_index: original_audio.unwrap_or(source.default_audio_stream_index),
         })
     }
 }
@@ -718,6 +849,7 @@ struct InfoDto {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(super) struct SourceDto {
+    bitrate: Option<u32>,
     pub(super) id: String,
     protocol: String,
     pub(super) container: Option<String>,

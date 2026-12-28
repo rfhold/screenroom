@@ -4,12 +4,21 @@
   import Icon from './Icon.svelte';
   import PlayerIcon from './PlayerIcon.svelte';
   import type { Item, PersonCredit } from '../core/models';
-  let { item, onPlay, personLink, onWatch, watchBusy, watchStatus }: {
+  import type { Snippet } from 'svelte';
+  import Activity from './Activity.svelte';
+  import Devices from './Devices.svelte';
+  import type { Account } from '../core/account';
+  let { item, onPlay, personLink, onWatch, watchBusy, watchStatus, watchPending, watchSuccess, children, account }: {
+    account?: Account;
     item: Item; personLink: (person: PersonCredit) => string; onPlay?: (fromStart?: boolean) => void;
     onWatch?: (item: Item, watched: boolean) => void; watchBusy?: boolean; watchStatus?: string;
+    watchPending?: boolean; watchSuccess?: boolean; children?: Snippet;
   } = $props();
   const resume = $derived(!!item.progress && item.progress < 100);
   const parent = $derived(item.kind === 'Season' || item.kind === 'Series');
+  const episodic = $derived(item.kind === 'Season' || item.kind === 'Episode');
+  const watched = $derived(watchSuccess ?? item.watched);
+  const watchLabel = $derived(`Mark ${parent ? 'all ' : ''}${watched ? 'unwatched' : 'watched'}`);
   const metadata = $derived([...new Set([
     item.kind === 'Season' ? '' : item.kind, item.year || '', item.runtime, ...item.meta.split(' · '),
     item.kind === 'Episode' && item.releaseDate ? `Aired ${item.releaseDate}` : ''
@@ -25,8 +34,8 @@
 </script>
 
 <article class="detail" aria-label={`${item.title} details`}>
-  <div class="detail-header" class:parent class:plain={parent && !item.artwork}>
-    {#if !parent || item.artwork}<div class="art"><Poster {item} detail /></div>{/if}
+  <div class="detail-header" class:episodic class:parent={parent && !episodic} class:plain={parent && !episodic && !item.artwork}>
+    {#if episodic || !parent || item.artwork}<div class="art"><Poster {item} detail landscape={episodic} /></div>{/if}
     <div class="identity">
       <h1>{item.title}</h1>
       {#if metadata}<p class="muted">{metadata}</p>{/if}
@@ -45,26 +54,34 @@
     </div>
     {#if item.kind !== 'Collection'}
       <div class="actions">
+        {#if onWatch}
+          <button class="watch" class:known={watched} class:failure={!!watchStatus && watchSuccess === undefined && !watchPending}
+            aria-label={watchLabel} title={watchStatus || watchLabel} aria-busy={watchPending}
+            aria-disabled={watchBusy} onclick={() => !watchBusy && onWatch?.(item, !watched)}>
+            {#if watchPending}<Activity />
+            {:else if watchStatus && watchSuccess === undefined}<Icon name="warning" />
+            {:else if watched}<Icon name="check" />
+            {:else}<Icon name="eye" />{/if}
+          </button>
+        {/if}
         {#if !parent}
           <button data-entry data-action="play" class="primary" disabled={watchBusy} onclick={() => onPlay?.()}><PlayerIcon name="play" size={25}/>{resume ? 'Resume' : 'Play'}</button>
+          {#if account}{#key item.id}<Devices {account} itemId={item.id} />{/key}{/if}
           {#if resume}
-            <button data-action="beginning" disabled={watchBusy} onclick={() => onPlay?.(true)}>Start over</button>
-            <span class="resume"><span class="level"><span style:width={`${item.progress}%`}></span></span>{item.progress}% complete</span>
+            <button data-action="beginning" aria-label="Start over" title="Start over" disabled={watchBusy} onclick={() => onPlay?.(true)}><Icon name="refresh"/></button>
+            <span class="sr-only">{item.progress}% complete</span>
           {/if}
         {/if}
-        {#if onWatch}
-          {#each [true, false] as watched}
-            <button aria-disabled={watchBusy} onclick={() => !watchBusy && onWatch?.(item, watched)}>
-              Mark {parent ? 'all ' : ''}{watched ? 'watched' : 'unwatched'}
-            </button>
-          {/each}
-          <span class="result" role="status">{watchStatus ?? ''}</span>
-        {/if}
+        {#if onWatch}<span class="result" role="status">{watchPending ? 'Updating…' : watchStatus ?? ''}</span>{/if}
       </div>
     {/if}
-    {#if item.overview}<p class="synopsis">{item.overview}</p>{/if}
+    {#if item.overview}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (remote keys scroll long synopses) -->
+      <p class="synopsis" tabindex={episodic ? 0 : undefined} role={episodic ? 'region' : undefined} aria-label={episodic ? 'Synopsis' : undefined}>{item.overview}</p>
+    {/if}
     {#if item.kind === 'Collection'}<p class="muted synopsis">The catalog doesn’t list the titles in this collection.</p>{/if}
   </div>
+  {@render children?.()}
   {#if item.crew.length}<People title="Crew" people={item.crew} {personLink} />{/if}
   {#if item.cast.length}<People title="Cast" people={item.cast} {personLink} />{/if}
 </article>
@@ -81,13 +98,13 @@
   .muted { font-size: clamp(.875rem, 2cqw, 1rem); margin-top: .75rem; }
   .actions, .synopsis { grid-column: 1 / -1; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
-  .actions button { flex: auto; min-height: 54px; font-size: clamp(1rem, 1.6cqw, 1.2rem); }
+  .actions button { flex: none; min-width: var(--button-height); padding-inline: .5rem; font-size: 1rem; }
   .actions button[aria-disabled="true"] { opacity: .6; cursor: wait; }
-  .result { flex-basis: 100%; min-height: 1.5em; }
-  .actions .primary { background-color: #252427; font-weight: 600; border-color: transparent; }
+  .result { flex-basis: 100%; min-height: 1.5em; line-height: 1.3; }
+  .actions .primary { min-width: 7rem; font-weight: 700; }
+  .actions .primary:not(:focus-visible), .actions .known:not(:focus-visible) { color: #19160f; background: var(--selection); }
+  .actions .failure { color: var(--problem); }
   .synopsis { max-width: 68ch; font-size: clamp(1rem, 1.6cqw, 1.125rem); line-height: 1.6; color: var(--soft); }
-  .resume { display: flex; align-items: center; gap: .75rem; }
-  .resume .level { width: 100px; }
   .actions span, .references { color: var(--muted); font-size: .9375rem; }
   .references { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; overflow-wrap: anywhere; }
   a { display: inline-flex; align-items: center; gap: .375rem; min-height: 48px; padding-inline: .375rem; border-radius: .5rem; color: inherit; }
@@ -95,6 +112,15 @@
   .parent h1 { font-size: clamp(1.5rem, 4cqw, 2.5rem); }
   .parent .synopsis { font-size: 1rem; color: var(--muted); }
   .parent.plain { display: flex; flex-direction: column; align-items: start; }
+  .episodic { grid-template-columns: minmax(0, 1fr); grid-template-rows: min(52cqw, 14rem) 8rem 5rem auto; gap: .75rem; margin-bottom: 1rem; }
+  .episodic .art { height: 100%; }
+  .episodic .art :global(.poster), .episodic .art :global(.art) { height: 100%; aspect-ratio: auto; }
+  .episodic .identity, .episodic .synopsis { align-self: stretch; overflow: auto; scrollbar-width: thin; }
+  .episodic .identity { padding: .25rem; }
+  .episodic .muted { margin-top: .4rem; }
+  .episodic .actions { grid-row: 4; gap: .5rem; align-self: start; }
+  .episodic .synopsis { grid-row: 3; }
+  .episodic h1 { font-size: clamp(1.5rem, 3cqw, 2.5rem); }
   @container (min-width: 40rem) {
     .detail-header { grid-template-columns: min(28%, 222px) minmax(0, 1fr); column-gap: 3cqw; row-gap: 1rem; }
     .art { grid-row: 1 / 4; }
@@ -103,7 +129,11 @@
     .parent .identity { padding-top: 0; align-self: start; }
     .parent .art { grid-row: 1 / 4; }
     .actions, .synopsis { grid-column: 2; }
-    .actions button { flex: none; padding-inline: 1.75rem; }
+    .actions .primary { padding-inline: 1.25rem; }
     .synopsis { align-self: start; }
+    .episodic { grid-template-columns: 35% minmax(0, 1fr); grid-template-rows: 10rem 5.5rem auto; column-gap: 3cqw; }
+    .episodic .art { grid-row: 1 / 3; }
+    .episodic .synopsis { grid-row: 2; }
+    .episodic .actions { grid-row: 3; grid-column: 1 / -1; }
   }
 </style>

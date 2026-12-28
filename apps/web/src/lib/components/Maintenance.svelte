@@ -60,14 +60,14 @@
       if (disposed) { api.free(); return; }
       client = api; reads = new OwnedReads(api);
       void poll();
-    }).catch(() => { error = 'Maintenance is unavailable on this connection.'; });
+    }).catch(() => { error = 'Library management is unavailable on this connection.'; });
     return () => { disposed = true; pause(); reads?.dispose(); client = undefined; reads = undefined; };
   });
 </script>
 
 <svelte:document onvisibilitychange={() => { if (document.hidden) pause(); else if (client) void poll(); }} />
 <div class="content">
-  <div class="heading"><h1>Maintenance</h1>{#if sync ? sync.jobs.length : error}<AddServer first={false} onSaved={saved} />{/if}</div>
+  <div class="heading"><h1>Libraries</h1><a class="button" href="/libraries">Browse libraries</a>{#if sync ? sync.jobs.length : error}<AddServer first={false} onSaved={saved} />{/if}</div>
   {#if added}<p role="status" class="stale">Server added. Its first sync starts by itself.</p>{/if}
   {#if sync}
     {#if error}<p role="status" class="stale">Could not refresh. Showing the state at {clock(sync.as_of)}.</p>{/if}

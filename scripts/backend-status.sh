@@ -21,7 +21,7 @@ compose=(docker compose --env-file "$runtime/runtime.env" -p "$project" -f "$PWD
 compose_read() { bounded "${compose[@]}" "$@" 2>/dev/null; }
 rpc() {
   bounded grpcurl -plaintext -max-time 5 -import-path proto \
-    -proto screenroom/catalog/v1/catalog.proto -proto screenroom/operator/v1/operator.proto \
+    -proto screenroom/catalog/v1/catalog.proto \
     -d "$2" "127.0.0.1:$port" "$1" 2>/dev/null
 }
 json_file() {
@@ -31,9 +31,8 @@ json_file() {
 attachment=unknown edge=unknown worker=unknown catalog=unknown playback=unknown queue=null
 if descriptor=$(json_file "$runtime/descriptor.json" 2>/dev/null) &&
    identity=$(json_file "$runtime/identity.json" 2>/dev/null) &&
-   selector=$(json_file "$runtime/local-user.json" 2>/dev/null) &&
-   jq -en --argjson d "$descriptor" --argjson i "$identity" --argjson s "$selector" \
-     '$d.ready == true and ($i | length > 0) and ($i == ($d | with_entries(select(.key as $k | $i | has($k))))) and ($d.userID | type == "string") and $d.userID == $s.userID' >/dev/null; then
+   jq -en --argjson d "$descriptor" --argjson i "$identity" \
+     '$d.ready == true and ($i | length > 0) and ($i == ($d | with_entries(select(.key as $k | $i | has($k)))))' >/dev/null; then
   attachment=last_verified
   if current=$(bounded curl -fsS --noproxy '*' --max-time 5 "$origin/__screenroom_instance" 2>/dev/null) &&
      jq -en --argjson current "$current" --argjson expected "$identity" '$current == $expected' >/dev/null 2>&1; then
@@ -51,11 +50,10 @@ if compose_read exec -T playback-gateway curl -fsS --max-time 3 http://127.0.0.1
   playback=ready
 fi
 if [[ $edge == matched ]]; then
-  if rpc screenroom.catalog.v1.CatalogService/GetCatalogInfo '{}' >/dev/null; then catalog=ready; fi
-  if observation=$(rpc screenroom.operator.v1.OperatorService/ObserveQueue '{"payloadJson":"e30="}') &&
-     counts=$(jq -ce '.payloadJson | @base64d | fromjson | .queue | select(type == "object")
-                       | with_entries(select(.value | type == "number" or type == "null"))' <<< "$observation" 2>/dev/null); then
-    queue=$counts
+  if rpc screenroom.catalog.v1.CatalogService/GetCatalogInfo '{}' >/dev/null; then
+    catalog=unexpected_anonymous_access
+  elif [[ $? == 80 ]]; then
+    catalog=unauthenticated
   fi
 fi
 jq -nc --arg attachment "$attachment" --arg edge "$edge" --arg catalog "$catalog" \

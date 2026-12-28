@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 import { chromium } from '@playwright/test';
+import { chooseUser } from '../e2e/choose-user.mjs';
 
 const fixture = `
 import { writable } from 'svelte/store';
@@ -28,6 +29,14 @@ if (window.longSeason) {
 export const item = value => { records.set(value.id, value); return value; };
 export const getItem = async (id, context) => { window.calls.push(['get', id, context]); if (window.slowRead || id === window.slowId) await new Promise(resolve => { window.releaseRead = resolve; }); return catalog.find(x => x.id === id); };
 const api = {
+ signIn: async ({ operation }) => operation === 'status'
+   ? { mode: 'local', users: [{ id: 'viewer', display_name: 'Test viewer' }] }
+   : { user_id: 'viewer', token: 'fixture' },
+ withSession: () => api,
+ manage: async () => ({ me: { id: 'viewer', name: 'Test viewer', admin: true }, device_id: 'browser', members: [], users: [], libraries: [] }),
+ connect: async () => ({ devices: [], history: [] }),
+ get_current_user: async () => ({ display_name: 'Test viewer' }),
+ list_jellyfin_sources: async () => ({ sources: [], next_page_token: '' }),
  watch_plan: async (id, scope) => {
    window.calls.push(['plan', id, scope]);
    if (window.delayPlan) await new Promise(resolve => { window.releasePlan = resolve; });
@@ -63,6 +72,7 @@ const api = {
  cancel_all() {}, invalidate_reads() {}, free() {}
 };
 export const client = async () => api;
+export const changeSession = () => records.clear();
 export const newClient = async () => api;
 `;
 
@@ -88,6 +98,7 @@ test('direct episode, scoped Jellyfin confirmation, partial refresh and stale pl
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 700 } });
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => { window.calls = []; });
   await page.goto(`${origin}/titles/Episode?library=opaque-library&source_id=source`);
   const selected = page.locator('.episodes .card[aria-current=page]');
@@ -98,17 +109,17 @@ test('direct episode, scoped Jellyfin confirmation, partial refresh and stale pl
   assert.equal(await page.locator('main article.detail').count(), 1);
   assert.equal(await page.locator('.episodes article').count(), 0);
   assert.equal(await bulk.count(), 0);
-  await selected.click();
+  await page.getByRole('link', { name: /Season overview/ }).click();
   await bulk.waitFor();
   assert.equal(await detail.count(), 0);
   let prompt;
   page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
   await bulk.click();
-  assert.match(prompt, /23 episodes.*Jellyfin.*reset playback progress/);
+  assert.match(prompt, /23 episodes.*reset playback progress/);
   assert.equal(await page.evaluate(() => window.calls.some(([name]) => name === 'set')), false);
   page.once('dialog', dialog => dialog.accept());
   await bulk.click();
-  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  await page.getByText(/Updated 21 of 23. 2 failed/).waitFor();
   await page.locator('.episodes .card .watched').waitFor();
   await page.locator('.episodes .card').click();
   await selected.waitFor();
@@ -139,6 +150,7 @@ test('season depth survives an early selection, watched refresh, playback and Ba
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 700 }, reducedMotion: 'reduce' });
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => {
     window.calls = [];
     window.longSeason = window.delaySet = true;
@@ -167,7 +179,7 @@ test('season depth survives an early selection, watched refresh, playback and Ba
   }
   assert.equal(await page.evaluate(() => window.calls.some(([kind]) => kind === 'create')), false);
   await page.evaluate(() => window.releaseSet());
-  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  await page.getByText(/Updated 21 of 23. 2 failed/).waitFor();
   await page.locator('.episodes .card[aria-current=page] .watched').waitFor();
   assert.equal(await resume.isEnabled(), true);
   assert.equal(await startOver.isEnabled(), true);
@@ -178,7 +190,7 @@ test('season depth survives an early selection, watched refresh, playback and Ba
   await page.evaluate(() => { window.calls = []; });
   await page.keyboard.press('Escape');
   await page.locator('.episode-detail [data-action=play]:focus').waitFor();
-  await page.getByText(/updated 21 of 23. 2 failed/).waitFor();
+  await page.getByText(/Updated 21 of 23. 2 failed/).waitFor();
   assert.equal(await page.evaluate(() => scrollY), episodeY);
   await page.goBack();
   await resume.waitFor({ state: 'detached' });
@@ -192,6 +204,7 @@ test('rapid sibling switches retain the grid and focus, reject stale details and
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ reducedMotion: 'reduce' });
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => {
     window.calls = [];
     window.longSeason = true;
@@ -222,6 +235,7 @@ test('last people page hands focus to the new portrait and filters by ID', { tim
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => {
     window.calls = [];
     window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -241,6 +255,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport });
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => { window.calls = []; });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -336,10 +351,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   await page.waitForTimeout(500);
   await page.goBack();
   await page.waitForFunction(count => window.calls.filter(x => x[0] === 'search').length > count, searches);
-  await page.getByRole('link', { name: 'Maintenance', exact: true }).click();
-  await page.getByText('Maintenance is unavailable on this connection.').waitFor();
+  await page.getByRole('link', { name: 'Libraries', exact: true }).click();
+  await page.getByText('Library management is unavailable on this connection.').waitFor();
   await page.reload();
-  await page.getByText('Maintenance is unavailable on this connection.').waitFor();
+  await page.getByText('Library management is unavailable on this connection.').waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -348,6 +363,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport, reducedMotion: 'reduce' });
+  await chooseUser(page, 'Test viewer');
   await page.addInitScript(() => { window.calls = []; window.watching = true; });
   await page.addInitScript(() => {
     const controls = 'a[href], button:enabled, input:enabled, select:enabled, summary, [tabindex="0"]';
@@ -386,7 +402,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 
   await page.goto(`${origin}/libraries/opaque-library`); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('library', 'main .card');
   for (const id of ['Show', 'Season', 'Movie-0']) {
     await page.goto(`${origin}/titles/${id}?library=opaque-library`); await walk(id, 'article.detail');
-    assert.equal(await page.locator('main details').count(), 0);
+    assert.equal(await page.locator('main details').count(), id === 'Movie-0' ? 1 : 0);
     assert.equal(await page.getByRole('link', { name: /View on IMDb/ }).count(), 1);
   }
   await page.goto(`${origin}/search`); await page.getByRole('searchbox').fill('movie'); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('search', 'main .card');

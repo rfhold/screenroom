@@ -49,10 +49,11 @@ impl UserService {
         &self,
         after: (Uuid, Uuid),
     ) -> screenroom_backend::Result<Vec<MappedBinding>> {
-        // Existing Jellyfin links are compatibility input, not a generic profile API.
+        let mode = screenroom_backend::access::mode()
+            .map_err(|_| screenroom_backend::Error::Unavailable)?;
         let rows: Vec<(Uuid, Uuid, String, String, String)> = screenroom_backend::sqlx::query_as(
-            "SELECT u.id,s.id,u.updated_at::text,s.source_key,l.jellyfin_user_id FROM identity.users u JOIN identity.jellyfin_user_links l ON l.user_id=u.id JOIN catalog.sources s ON s.source_key=l.source_id WHERE u.state='enabled' AND s.state='enabled' AND s.provider='jellyfin' AND (u.id,s.id)>($1,$2) ORDER BY u.id,s.id LIMIT 64")
-            .bind(after.0).bind(after.1).fetch_all(self.repository.pool()).await?;
+            "SELECT u.id,s.id,u.updated_at::text,s.source_key,l.jellyfin_user_id FROM identity.users u JOIN identity.jellyfin_user_links l ON l.user_id=u.id JOIN catalog.sources s ON s.source_key=l.source_id WHERE u.state='enabled' AND identity.active_history(u.id,$3) AND s.state='enabled' AND s.provider='jellyfin' AND (u.id,s.id)>($1,$2) ORDER BY u.id,s.id LIMIT 64")
+            .bind(after.0).bind(after.1).bind(mode).fetch_all(self.repository.pool()).await?;
         Ok(rows
             .into_iter()
             .map(

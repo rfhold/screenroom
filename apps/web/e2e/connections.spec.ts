@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { maintenanceServer, userId, type Options } from './maintenance-server';
+import { chooseUser } from './choose-user.mjs';
+test.beforeEach(async ({ page }) => chooseUser(page, 'Protocol user'));
 
 type Server = Awaited<ReturnType<typeof maintenanceServer>>;
 const fakeKey = 'synthetic-administrator-key-for-test-only';
@@ -140,7 +142,7 @@ for (const leave of ['cancel', 'navigate']) scenario(`${leave} during a save nev
   await expect.poll(() => calls(server, 'SaveConnection').length).toBe(1);
   if (leave === 'cancel') await button(page, 'Cancel setup').click();
   await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toHaveCount(0);
   server.releaseSave();
   await page.goBack();
   await connected(page);
@@ -151,7 +153,6 @@ for (const leave of ['cancel', 'navigate']) scenario(`${leave} during a save nev
 });
 scenario('a missing local user is explained instead of invented', { missingUser: true }, async (page, server) => {
   await page.goto(`${server.origin}/?screen=maintenance`);
-  await button(page, 'Add server').click();
-  await expect(page.getByRole('alert')).toContainText('no local user');
-  await expect(button(page, 'Connect')).toBeDisabled();
+  await expect(page.getByRole('heading', { name: 'Create the first administrator' })).toBeVisible();
+  await expect(button(page, 'Add server')).toHaveCount(0);
 });

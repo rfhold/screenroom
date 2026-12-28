@@ -54,6 +54,7 @@ pub enum Screen {
 }
 #[derive(Clone)]
 pub struct State {
+    pub category: Option<Kind>,
     pub screen: Screen,
     pub library: Library,
     pub path: Vec<String>,
@@ -80,6 +81,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             screen: Screen::Home,
+            category: None,
             library: Library::default(),
             path: vec![],
             detail: None,
@@ -194,6 +196,7 @@ impl State {
         self.search_pending = false;
         self.query_debouncing = false;
         self.screen = screen;
+        self.category = None;
         self.library = library;
         self.path.clear();
         self.detail = None;

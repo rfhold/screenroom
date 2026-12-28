@@ -261,20 +261,33 @@ pub fn provider_info(metadata: &Value) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+pub fn kind(value: &str) -> Kind {
+    match value {
+        "Series" => Kind::Series,
+        "Season" => Kind::Season,
+        "Episode" => Kind::Episode,
+        "Movie" => Kind::Movie,
+        "collection" | "Collection" => Kind::Collection,
+        _ => Kind::Other,
+    }
+}
+
+#[test]
+fn browse_categories_use_catalog_kinds() {
+    assert_eq!(kind("Series"), Kind::Series);
+    assert_eq!(kind("Movie"), Kind::Movie);
+    assert_eq!(kind("collection"), Kind::Collection);
+    assert_eq!(kind("Collection"), Kind::Collection);
+    assert_eq!(kind("Box"), Kind::Other);
+}
+
 pub fn map_item(item: core::Item, credits: Vec<core::Credit>) -> Item {
     let rating = item.rating.as_ref();
     let rights = item.title_rights.unwrap_or_default();
     Item {
         id: item.id,
         title: item.title,
-        kind: match item.kind.as_str() {
-            "Series" => Kind::Series,
-            "Season" => Kind::Season,
-            "Episode" => Kind::Episode,
-            "Movie" => Kind::Movie,
-            "collection" | "Collection" => Kind::Collection,
-            _ => Kind::Other,
-        },
+        kind: kind(&item.kind),
         year: item.year as u16,
         meta: item.subtitle,
         runtime_ms: item

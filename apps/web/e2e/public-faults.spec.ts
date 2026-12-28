@@ -1,5 +1,6 @@
 import {expect,test,type Page} from '@playwright/test';
 import {maintenanceServer,userId} from './maintenance-server';
+import {chooseUser} from './choose-user.mjs';
 import {consumerWire,source,library,text,bit,msg,item,value,nested,token,decode,type Call} from './public-consumer-wire';
 // Minimal generated wire messages, not a bundled catalog or provider dataset.
 const varint=(n:number)=>{const a=[];do{a.push((n&127)|(n>127?128:0));n>>>=7;}while(n);return Buffer.from(a);};
@@ -7,11 +8,13 @@ const field=(n:number,value:string|Buffer)=>{const b=typeof value==='string'?Buf
 const message=(...fields:Buffer[])=>Buffer.concat(fields);
 function frame(data:Buffer){const h=Buffer.alloc(5);h.writeUInt32BE(data.length,1);const trailer=Buffer.from('grpc-status: 0\r\n'),end=Buffer.alloc(5);end[0]=128;end.writeUInt32BE(trailer.length,1);return Buffer.concat([h,data,end,trailer]);}
 async function publicWire(page:Page,origin:string,options:{libraries?:boolean;delayHome?:boolean;pages?:boolean;fail?:boolean}={}){
+ await chooseUser(page, 'Protocol user');
  let release=()=>{},reads=0;const calls:string[]=[];
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!==origin)return route.abort();
   if(!/^\/screenroom\.(catalog|user)\.v1\./.test(url.pathname))return route.continue();
   const method=url.pathname.split('/').at(-1)!;calls.push(method);let data=Buffer.alloc(0);
+  if(url.pathname.startsWith('/screenroom.user.v1.AccountService/'))return route.continue();
   if(method==='ListLibraries'&&options.fail)return route.abort();
   if(method==='ListLibraries'&&options.libraries)data=field(1,message(field(1,'library'),field(2,'Test library')));
   if(method==='GetCatalogInfo')data=field(1,Buffer.alloc(0));
@@ -25,8 +28,8 @@ async function publicWire(page:Page,origin:string,options:{libraries?:boolean;de
  });return {calls,release:()=>release(),reads:()=>reads};
 }
 test('healthy empty Home offers setup without demo bootstrap',async({page})=>{const s=await maintenanceServer(true,{empty:true});try{await publicWire(page,s.origin);await page.goto(s.origin);await expect(page.getByRole('heading',{name:'Your library starts here',exact:true})).toBeVisible();await page.getByRole('link',{name:'Add server',exact:true}).click();await expect(page.getByRole('heading',{name:'No servers connected',exact:true})).toBeVisible();}finally{await s.close();}});
-test('late public Home read cannot replace independent Maintenance after navigation',async({page})=>{const s=await maintenanceServer(true,{empty:true});try{const wire=await publicWire(page,s.origin,{delayHome:true});await page.goto(s.origin);await expect.poll(()=>wire.calls.includes('GetHome')).toBe(true);await page.locator('body').evaluate(()=>{const a=document.createElement('a');a.href='/?screen=maintenance';a.textContent='Open maintenance';document.body.append(a);});await page.getByRole('link',{name:'Open maintenance',exact:true}).click();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toBeVisible();wire.release();await expect(page.getByRole('heading',{name:'No servers connected',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'Home',exact:true})).toHaveCount(0);}finally{await s.close();}});
-test('neutral generated pages append through actual public WASM without fixture content',async({page})=>{const s=await maintenanceServer();try{const wire=await publicWire(page,s.origin,{libraries:true,pages:true});await page.goto(`${s.origin}/libraries/library`);await expect(page.locator('[aria-label="Catalog"] > *')).toHaveCount(100);await page.getByRole('button',{name:'Load more',exact:true}).scrollIntoViewIfNeeded();await expect(page.locator('[aria-label="Catalog"] > *')).toHaveCount(200);expect(wire.reads()).toBe(2);await page.getByRole('link',{name:'Maintenance',exact:true}).click();await expect(page.getByRole('heading',{name:'Maintenance',exact:true})).toBeVisible();}finally{await s.close();}});
+test('late public Home read cannot replace independent Libraries after navigation',async({page})=>{const s=await maintenanceServer(true,{empty:true});try{const wire=await publicWire(page,s.origin,{delayHome:true});await page.goto(s.origin);await expect.poll(()=>wire.calls.includes('GetHome')).toBe(true);await page.locator('body').evaluate(()=>{const a=document.createElement('a');a.href='/?screen=maintenance';a.textContent='Open maintenance';document.body.append(a);});await page.getByRole('link',{name:'Open maintenance',exact:true}).click();await expect(page.getByRole('heading',{name:'Libraries',exact:true})).toBeVisible();wire.release();await expect(page.getByRole('heading',{name:'No servers connected',exact:true})).toBeVisible();await expect(page.getByRole('heading',{name:'Home',exact:true})).toHaveCount(0);}finally{await s.close();}});
+test('neutral generated pages append through actual public WASM without fixture content',async({page})=>{const s=await maintenanceServer();try{const wire=await publicWire(page,s.origin,{libraries:true,pages:true});await page.goto(`${s.origin}/libraries/library`);await expect(page.locator('.catalog > *')).toHaveCount(100);await page.getByRole('button',{name:'Load more',exact:true}).scrollIntoViewIfNeeded();await expect(page.locator('.catalog > *')).toHaveCount(200);expect(wire.reads()).toBe(2);await page.getByRole('navigation',{name:'Main menu'}).getByRole('link',{name:'Libraries',exact:true}).click();await expect(page.getByRole('heading',{name:'Libraries',exact:true})).toBeVisible();}finally{await s.close();}});
 const scoped=(screen:string,extra='')=>`/?screen=${screen}&library=${library}&source_id=${source}${extra}`;
 test('healthy Home has no attribution footer, footer RPC, branding fetch or inert subtitle controls',async({page})=>{
  const s=await maintenanceServer();try{
@@ -48,7 +51,8 @@ test('semantic-only read failure does not fabricate fallback results',async({pag
   const calls=await consumerWire(page,s.origin,c=>c.method==='Search'?false:undefined);
   await page.goto(s.origin+scoped('search','&q=semantic-only&methods=semantic'));
   await expect(page.getByRole('alert')).toHaveText('Could not complete the search.');await expect(page.getByRole('button',{name:'Retry search',exact:true})).toBeEnabled();
-  const searches=calls.filter(c=>c.method==='Search');expect(searches).toHaveLength(1);expect([...nested(searches[0],4).keys()]).toEqual([4]);
+  const searches=calls.filter(c=>c.method==='Search');expect(searches).toHaveLength(2);
+  for (const attempt of searches) expect([...nested(attempt,4).keys()]).toEqual([4]);
   await expect(page.locator('[aria-label="Search results"]')).toHaveCount(0);await expect(page.getByRole('status').filter({hasText:'Search by meaning is unavailable'})).toHaveCount(0);assertScopes(calls);
  }finally{await s.close();}
 });
@@ -140,7 +144,7 @@ test('source scope survives hierarchy, episode and credit pagination, detail ret
   await page.goto(s.origin+scoped('browse'));await page.locator('[aria-label="Catalog"] a').filter({hasText:'series'}).click();
   await page.locator('[aria-label="Catalog"] a').filter({hasText:'season'}).click();await expect(page).toHaveURL(/\/titles\/season\?/);
   await page.getByRole('button', { name: 'Load more', exact: true }).scrollIntoViewIfNeeded();
-  await expect(page.locator('[aria-label="Catalog"] a')).toHaveCount(2);
+  await expect(page.locator('[aria-label="Catalog"] a.card')).toHaveCount(2);
   expect(calls.filter(c=>c.method==='ListChildren'&&value(c,1)==='season').map(c=>token(c,2))).toEqual(['','children-next']);
   await page.locator('[aria-label="Catalog"] a').filter({hasText:'episode-2'}).click();
   await expect(page.getByRole('heading',{name:'episode-2',exact:true})).toBeVisible();await expect(page.getByText('Person two',{exact:true})).toBeVisible();

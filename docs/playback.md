@@ -21,8 +21,9 @@ Media bytes never pass through the shared client core.
 Clients never contact Jellyfin directly.
 Native players use the same gateway contract; platform engines and lifecycle differences appear [below](#native-players).
 
-Every RPC requires `x-screenroom-user-id` for an enabled local user.
-This UUID selects a user under the trusted-local contract; it does not authenticate the caller.
+The gateway resolves the effective history identity from the [device session](backend.md#accounts-and-households). It checks device ownership and account generation on control requests.
+Device defaults override personal defaults, which override household defaults, independently for each setting. Empty fields and zero bitrate inherit. Explicit track selections take precedence. The client uses autoplay for the next-episode countdown.
+Device settings and remote control grants belong to the signed-in device session. Clients keep bearer tokens in memory. Signing in again creates a fresh device session and restores account and household defaults.
 Every session operation except creation also requires the session UUID and its control capability.
 Clients retain capabilities only in memory.
 Clients never log capabilities or store them in platform settings, browser storage, navigation history, or durable replay journals.
@@ -292,7 +293,7 @@ Movie and Episode details offer **Play** or **Resume** with the current source/l
 **Start over** requests `beginning` and appears for partial progress.
 Catalog history restores presentation context, not playback sessions.
 Process restart and a return after a background stop require explicit Play from details.
-No native client exposes Maintenance, operator onboarding, provider credentials, Picture in Picture, or background playback.
+Video size starts at **Fit**. **Fill** crops the frame to the viewport; **Zoom** enlarges the fitted picture to crop borders encoded in the video. Both preserve aspect ratio. Controls and separate captions stay within the viewport. Cropping can hide subtitles burned into the picture.
 
 | Family | Engine and presentation | Media limits |
 | --- | --- | --- |
@@ -408,7 +409,7 @@ Watched values remain unknown rather than false or a percentage-derived completi
 Continue-watching remains a live provider read.
 Web invalidates its local reads after confirmed playback reports.
 
-DRM, live TV, multi-part playback, external URL media, downloads, casting, and authentication remain absent.
+DRM, live TV, multi-part playback, external URL media, downloads and casting remain absent. Remote play starts a gateway session on another open Screenroom client.
 Safari, native engines, and real-provider behavior require separate acceptance evidence.
 
 ## Source contracts

@@ -26,7 +26,6 @@ fun <A : ComponentActivity> coreComposeRule(activity: Class<A>, profile: String)
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val intent = Intent(instrumentation.targetContext, activity)
         .putExtra("SCREENROOM_API_ENDPOINT", argument("SCREENROOM_API_ENDPOINT"))
-        .putExtra("SCREENROOM_USER_ID", argument("SCREENROOM_USER_ID"))
         .putExtra("SCREENROOM_E2E_SETTINGS_NAMESPACE", InstrumentationRegistry.getArguments().getString("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?: profile)
     return androidx.compose.ui.test.junit4.AndroidComposeTestRule(androidx.test.ext.junit.rules.ActivityScenarioRule<A>(intent)) { rule ->
         var current: A? = null
@@ -49,9 +48,25 @@ private fun cardDescription(item: Item, seasonContext: Boolean = false): String 
     return listOf(heading, item.title, playback).filter { it.isNotEmpty() }.joinToString(", ")
 }
 
-private fun <T> withClient(block: suspend (Client) -> T): T = runBlocking(Dispatchers.IO) {
-    val client = Client(ClientConfig(argument("SCREENROOM_API_ENDPOINT"), argument("SCREENROOM_USER_ID"), 5000u))
-    try { block(client) } finally { client.cancelAll(); client.close() }
+internal fun <T> withClient(block: suspend (Client) -> T): T = runBlocking(Dispatchers.IO) {
+    val id = argument("SCREENROOM_USER_ID")
+    val base = Client(ClientConfig(argument("SCREENROOM_API_ENDPOINT"), "", 5000u))
+    val client = try {
+        val status = base.signIn(SignInAction("status", "", "", "", ""))
+        check(status.mode == "local" && status.users.any { it.id == id }) { "Select a local test account" }
+        val result = base.signIn(SignInAction("select", "", id, "", ""))
+        check(result.userId == id && result.token.isNotBlank())
+        base.withSession(result.userId, result.token)
+    } finally { base.close() }
+    try { block(client) } finally {
+        try { client.signIn(SignInAction("logout", "", "", "", "")) }
+        finally { client.cancelAll(); client.close() }
+    }
+}
+
+private fun accountNamespace(prefix: String) = withClient { client ->
+    val view = client.manage(AccountAction("view", "", "", false, null, ""))
+    "$prefix-${argument("SCREENROOM_API_ENDPOINT").hashCode()}-${requireNotNull(view.me).id}-${view.sharedHistory}"
 }
 
 private fun discover(): RealSelection = withClient { client ->
@@ -97,7 +112,11 @@ private fun ComposeTestRule.activate(node: SemanticsNodeInteraction) {
     awaitData()
 }
 
-private fun ComposeTestRule.awaitHome() {
+internal fun ComposeTestRule.awaitHome() {
+    val choice = "local-user:${argument("SCREENROOM_USER_ID")}"
+    waitUntil(15_000) { onAllNodesWithTag(choice).fetchSemanticsNodes().isNotEmpty() }
+    onNodeWithTag("home-scope").assertDoesNotExist()
+    activate(onAllNodesWithTag(choice).onLast())
     waitUntil(15_000) { onAllNodesWithTag("home-scope").fetchSemanticsNodes().isNotEmpty() }
     onNode(hasText("Home") and hasAnyAncestor(hasTestTag("home-scope"))).assertIsDisplayed()
 }
@@ -118,7 +137,7 @@ private fun ComposeTestRule.openLibrary(selection: RealSelection) {
         check(index >= 0) { "Selected library left the bounded discovery page" }
         libraries.take(index).count { it.title == selection.library.title }
     }
-    val buttons = onAllNodes(hasContentDescription(selection.library.title) and hasAnyAncestor(hasTestTag("sidebar")) and !isToggleable())
+    val buttons = onAllNodes(hasContentDescription(selection.library.title) and hasTestTag("sidebar-library") and !isToggleable())
     waitUntil(15_000) { buttons.fetchSemanticsNodes().size > occurrence }
     activate(buttons[occurrence])
     awaitSelectedCard(selection.item)
@@ -266,8 +285,11 @@ fun ComposeTestRule.assertRegression(activity: Activity) {
     itemCard(hierarchy.episode, true).assertIsSelected()
     onNode(hasText(hierarchy.episode.title) and hasAnyAncestor(hasTestTag("title-details"))).assertExists()
     onNode(hasContentDescription(hierarchy.series.title) and hasAnyAncestor(hasTestTag("breadcrumbs"))).assertExists()
-    activate(onNode(hasContentDescription(hierarchy.season.title) and hasAnyAncestor(hasTestTag("breadcrumbs"))))
+    onNode(hasContentDescription(hierarchy.season.title) and hasAnyAncestor(hasTestTag("breadcrumbs"))).assertExists()
+    onNodeWithContentDescription("Season details").assertDoesNotExist()
+    activate(onNodeWithTag("season-overview"))
     onNodeWithTag("inline-episode").assertDoesNotExist()
+    onNodeWithTag("season-overview").assertIsSelected()
     itemCard(hierarchy.episode, true).assertExists()
     activate(onNodeWithContentDescription("Expand sidebar"))
     for (choice in listOf("Subtitles", "Library tracks", "Transcription", "Off")) onNodeWithContentDescription(choice).assertDoesNotExist()
@@ -327,7 +349,7 @@ fun ComposeTestRule.assertCorrectionEdges(activity: ComponentActivity) {
     assertTrue(disk.session.warning!!.contains("not saved"))
     runOnUiThread { activity.setContent {
         org.screenroom.ui.ScreenroomTheme {
-            org.screenroom.ui.HomeScreen(endpoint = argument("SCREENROOM_API_ENDPOINT"), userId = argument("SCREENROOM_USER_ID"), settingsNamespace = namespace, debug = true, settings = disk)
+            org.screenroom.ui.HomeScreen(endpoint = argument("SCREENROOM_API_ENDPOINT"), settingsNamespace = namespace, debug = true, settings = disk)
         }
     } }
     awaitHome()
@@ -338,39 +360,38 @@ fun ComposeTestRule.assertCorrectionEdges(activity: ComponentActivity) {
     assertEquals(expected, org.screenroom.ui.SettingsStore(activity, namespace).load())
 
     val endpoint = mutableStateOf(argument("SCREENROOM_API_ENDPOINT"))
-    val user = mutableStateOf(argument("SCREENROOM_USER_ID"))
     val settingsNamespace = mutableStateOf(namespace)
     runOnUiThread { activity.setContent {
         org.screenroom.ui.ScreenroomTheme {
-            org.screenroom.ui.HomeScreen(endpoint = endpoint.value, userId = user.value, settingsNamespace = settingsNamespace.value, debug = true)
+            org.screenroom.ui.HomeScreen(endpoint = endpoint.value, settingsNamespace = settingsNamespace.value, debug = true)
         }
     } }
     awaitHome()
     val selected = discover()
     openLibrary(selected)
     openDetail(selected, activity.packageManager.hasSystemFeature("android.software.leanback"))
-    runOnIdle { user.value = "" }
+    runOnIdle { settingsNamespace.value = "$namespace-reset" }
     waitUntil(15_000) { onAllNodesWithTag("detail-header").fetchSemanticsNodes().isEmpty() }
     onNodeWithTag("search-query").assertDoesNotExist()
     runOnIdle { endpoint.value = "http://127.0.0.1:1" }
-    waitUntil(15_000) { onAllNodesWithText("Could not load the catalog.").fetchSemanticsNodes().isNotEmpty() }
+    waitUntil(15_000) { onAllNodesWithText("Could not reach sign-in services.").fetchSemanticsNodes().isNotEmpty() }
     onNodeWithTag("home-scope").assertDoesNotExist()
     runOnIdle {
         endpoint.value = argument("SCREENROOM_API_ENDPOINT")
-        user.value = argument("SCREENROOM_USER_ID")
         settingsNamespace.value = "$namespace-fresh"
     }
     awaitHome()
-    assertEquals(defaultSettings(), org.screenroom.ui.SettingsStore(activity, "$namespace-fresh").load())
+    assertEquals(defaultSettings(), org.screenroom.ui.SettingsStore(activity, accountNamespace("$namespace-fresh")).load())
 }
 
 fun ComposeTestRule.assertSettingsPersistence(activity: Activity) {
-    val disk = org.screenroom.ui.SettingsStore(activity, argument("SCREENROOM_E2E_SETTINGS_NAMESPACE"))
+    val namespace = accountNamespace(argument("SCREENROOM_E2E_SETTINGS_NAMESPACE"))
+    val disk = org.screenroom.ui.SettingsStore(activity, namespace)
     val expected = defaultSettings().copy(source = "jellyfin")
     if (InstrumentationRegistry.getArguments().getString("SCREENROOM_SETTINGS_PHASE") == "write") {
         disk.save(expected)
         assertEquals(expected, disk.load())
-        val preferences = activity.getSharedPreferences("screenroom-settings-${argument("SCREENROOM_E2E_SETTINGS_NAMESPACE")}", android.content.Context.MODE_PRIVATE)
+        val preferences = activity.getSharedPreferences("screenroom-settings-$namespace", android.content.Context.MODE_PRIVATE)
         val saved = requireNotNull(preferences.getString("settings", null))
         for (subtitle in listOf(null, "transcription")) {
             val legacy = org.json.JSONObject(saved).put("source", "tmdb")
@@ -395,11 +416,10 @@ fun ComposeTestRule.assertRetry(activity: Activity) {
     val closedPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
     fun intent(endpoint: String) = Intent(activity, activity.javaClass)
         .putExtra("SCREENROOM_API_ENDPOINT", endpoint)
-        .putExtra("SCREENROOM_USER_ID", argument("SCREENROOM_USER_ID"))
         .putExtra("SCREENROOM_E2E_SETTINGS_NAMESPACE", argument("SCREENROOM_E2E_SETTINGS_NAMESPACE"))
     androidx.test.core.app.ActivityScenario.launch<ComponentActivity>(intent("http://127.0.0.1:$closedPort")).use {
         repeat(2) { attempt ->
-            waitUntil(15_000) { onAllNodesWithText("Could not load the catalog.").fetchSemanticsNodes().isNotEmpty() }
+            waitUntil(15_000) { onAllNodesWithText("Could not reach sign-in services.").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithTag("home-scope").assertDoesNotExist()
             onAllNodesWithTag("art-ready", useUnmergedTree = true).assertCountEquals(0)
             if (attempt == 0) activate(onNodeWithContentDescription("Retry"))

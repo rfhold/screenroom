@@ -14,7 +14,10 @@
     <div class="grid">{#each { length: 12 }}<div><span class="block poster-shape"></span><span class="block line"></span></div>{/each}</div>
   {:else if shape === 'detail'}
     <span class="block poster-shape"></span>
-    <div class="lines"><span class="block title"></span>{#each [30, 90, 84, 60] as width}<span class="block line" style:width={`${width}%`}></span>{/each}</div>
+    <div class="lines"><span class="block title"></span>{#each [30, 90, 84, 60] as width}<span class="block line" style:width={`${width}%`}></span>{/each}
+      <span class="block actions"></span>
+    </div>
+    <div class="cards">{#each { length: 8 }}<span class="block"></span>{/each}</div>
   {:else}
     {#each [38, 28, 46, 32] as width}<div class="row"><span class="block line" style:width={`${width}%`}></span><span class="block line"></span></div>{/each}
   {/if}
@@ -31,7 +34,10 @@
     mask: radial-gradient(circle, #000 1.6px, transparent 2px) 50% / 7px 7px;
     animation: glint 1.6s linear infinite;
   }
-  .title { width: 12rem; height: 1.5rem; margin: .5rem 0 1.25rem; }
+  .title { width: min(12rem, 100%); height: 1.5rem; margin: .5rem 0 1.25rem; }
+  .actions { height: var(--button-height); width: min(12rem, 100%); margin-top: 1rem; }
+  .detail .cards { grid-column: 1 / -1; }
+  .detail .cards .block { width: clamp(10rem, 24vw, 17rem); aspect-ratio: 16 / 9; }
   .line { width: 70%; height: 1rem; margin-top: .75rem; }
   .poster-shape { aspect-ratio: 2 / 3; }
   .cards { display: flex; gap: var(--gap); overflow: hidden; margin-bottom: 2rem; }

@@ -29,6 +29,8 @@ const caller = http.createServer((req, res) => res.end('{}'));
 await new Promise(resolve => caller.listen(0, '127.0.0.1', resolve));
 const endpoint = `http://127.0.0.1:${caller.address().port}`;
 const cases = [
+  { name: 'missing-account', account: null, reject: /SCREENROOM_USER_ID/ },
+  { name: 'invalid-account', account: 'not-a-uuid', reject: /SCREENROOM_USER_ID/ },
   { name: 'default-40', count: 40 },
   { name: 'explicit-45', mac: '1', count: 45 },
   { name: 'external-server', count: 40, external: true },
@@ -82,7 +84,7 @@ case "$1" in
   echo "$1" >> backend-events
   if [ "$1" = up ]; then echo owned > "$3"; fi
   if [ "${'${FAIL_BACKEND:-0}'}" = 1 ]; then exit 17; fi
-  echo '{"instanceID":"same-stack","project":"screenroom-local","bootstrapRevision":"installation-v1","publicOrigin":"http://127.0.0.1:50051","clientNetwork":"screenroom-local_client","userID":"${userID}","ready":true}' > build/backend-runtime/screenroom-local/descriptor.json ;;
+  echo '{"instanceID":"same-stack","project":"screenroom-local","bootstrapRevision":"installation-v1","publicOrigin":"http://127.0.0.1:50051","clientNetwork":"screenroom-local_client","ready":true}' > build/backend-runtime/screenroom-local/descriptor.json ;;
  down) echo down >> backend-events ;;
 esac
 `);
@@ -161,6 +163,7 @@ exec /bin/cp "$@"
     const before = await tree(website);
     const env = { ...process.env, PATH: `${cwd}/bin:${process.env.PATH}`, E2E_MACOS: test.mac ?? '0' };
     for (const key of ['E2E_APPLE_RUN_DIR', 'E2E_CATEGORY', 'SCREENROOM_API_ENDPOINT', 'SCREENROOM_E2E_API_ENDPOINT', 'SCREENROOM_CORE_PREPARED', 'SCREENROOM_BACKEND_ATTACH', 'SCREENROOM_USER_ID', 'SCREENROOM_BACKEND_PROJECT', 'SCREENROOM_BACKEND_DESCRIPTOR', 'SCREENROOM_E2E_JOURNEY', 'SCREENROOM_NATIVE_PLAYBACK_RELEASED']) delete env[key];
+    if (test.account !== null) env.SCREENROOM_USER_ID = test.account ?? userID;
     if ('journeyEnv' in test) env.SCREENROOM_E2E_JOURNEY = test.journeyEnv;
     if (test.backendFailure) env.FAIL_BACKEND = '1';
     if ('categoryEnv' in test) env.E2E_CATEGORY = test.categoryEnv;
@@ -286,7 +289,7 @@ exec /bin/cp "$@"
       for (const event of starts) {
         assert.equal(event.prepared, '1');
         assert.equal(event.endpoint, event.webEndpoint);
-        assert.equal(event.userID, userID, 'actual installation selector not propagated');
+        assert.equal(event.userID, userID, 'explicit test account not propagated');
         assert.match(event.prefix, /^run-[A-Za-z0-9_-]+$/);
       }
       const artifact = stdout.match(/Persistent Apple E2E artifact path: (.+)/)?.[1];

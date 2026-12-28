@@ -21,17 +21,6 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 const PREVIEW_ENDPOINT: &str = "https://preview-screenroom.holdenitdown.net";
-const PREVIEW_USER_ID: &str = "2f0a7280-084b-55e6-7eb5-3fbec79a4075";
-
-fn user_selector(endpoint: &str, explicit: Option<String>) -> String {
-    explicit.unwrap_or_else(|| {
-        if endpoint == PREVIEW_ENDPOINT {
-            PREVIEW_USER_ID.into()
-        } else {
-            String::new()
-        }
-    })
-}
 
 pub fn client() -> Result<Arc<Client>, core::ClientError> {
     configured_client(3000)
@@ -50,29 +39,12 @@ fn configured_client(timeout_ms: u32) -> Result<Arc<Client>, core::ClientError> 
         }
     }
     Client::new(ClientConfig {
-        user_id: user_selector(&endpoint, std::env::var("SCREENROOM_USER_ID").ok()),
+        user_id: String::new(),
         endpoint,
         timeout_ms,
     })
 }
 
-#[test]
-fn preview_selector_only_defaults_on_preview() {
-    assert_eq!(user_selector(PREVIEW_ENDPOINT, None), PREVIEW_USER_ID);
-    assert_eq!(user_selector(PREVIEW_ENDPOINT, Some(String::new())), "");
-    assert_eq!(
-        user_selector(PREVIEW_ENDPOINT, Some("override".into())),
-        "override"
-    );
-    assert_eq!(user_selector("http://127.0.0.1:50051", None), "");
-    assert_eq!(
-        user_selector(
-            "https://preview-screenroom.holdenitdown.net.example.org",
-            None
-        ),
-        ""
-    );
-}
 fn invalid(reason: &str) -> core::ClientError {
     core::ClientError::InvalidResponse {
         reason: reason.into(),
@@ -139,8 +111,12 @@ pub async fn load(
     screen: Screen,
     target: Option<String>,
     detail: bool,
+    category: Option<catalog::Kind>,
 ) -> Result<Snapshot, core::ClientError> {
-    operation(load_snapshot(client, scope, screen, target, detail)).await
+    operation(load_snapshot(
+        client, scope, screen, target, detail, category,
+    ))
+    .await
 }
 async fn load_snapshot(
     client: Arc<Client>,
@@ -148,6 +124,7 @@ async fn load_snapshot(
     screen: Screen,
     target: Option<String>,
     detail: bool,
+    category: Option<catalog::Kind>,
 ) -> Result<Snapshot, core::ClientError> {
     let libraries = paginate(|page| {
         let client = client.clone();
@@ -156,9 +133,9 @@ async fn load_snapshot(
             let r = client.list_libraries(source, page).await?;
             Ok((r.libraries, r.next_page_token))
         }
-    })
-    .await?;
-    let capabilities = client.clone().get_search_capabilities().await?;
+    });
+    let (libraries, capabilities) =
+        tokio::try_join!(libraries, client.clone().get_search_capabilities())?;
     let mut data = Catalog {
         libraries,
         ..Default::default()
@@ -167,7 +144,7 @@ async fn load_snapshot(
     let mut next = String::new();
     if let Some(id) = target {
         let item = client.clone().get_item(id.clone(), scope.clone()).await?;
-        let credits = credits(client.clone(), id.clone(), scope.clone()).await?;
+        let credits = Vec::new();
         let mut parent = item.parent_id.clone();
         data.items.push(catalog::map_item(item, credits));
         let mut ancestors = HashSet::new();
@@ -228,7 +205,8 @@ async fn load_snapshot(
         );
         items = rows.into_iter().flat_map(|r| r.items).collect();
     } else if screen == Screen::Browse {
-        let response = item_page(client.clone(), scope.clone(), None, String::new()).await?;
+        let response =
+            browse_page(client.clone(), scope.clone(), None, String::new(), category).await?;
         next = response.next_page_token;
         items = response.items;
         data.members.insert(
@@ -303,6 +281,32 @@ fn numbered_children(parent: &catalog::Item, children: &mut [core::Item]) {
     if children.iter().all(|item| number(item).is_some()) {
         children.sort_by_cached_key(number);
     }
+}
+pub async fn browse_page(
+    client: Arc<Client>,
+    scope: SourceLibraryScope,
+    parent: Option<String>,
+    mut token: String,
+    category: Option<catalog::Kind>,
+) -> Result<core::ItemPage, core::ClientError> {
+    let Some(kind) = category.filter(|_| parent.is_none()) else {
+        return item_page(client, scope, parent, token).await;
+    };
+    operation(async move {
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(token.clone()) {
+                return Err(invalid("repeated category page"));
+            }
+            let mut page = item_page(client.clone(), scope.clone(), None, token).await?;
+            page.items.retain(|item| catalog::kind(&item.kind) == kind);
+            if !page.items.is_empty() || page.next_page_token.is_empty() || seen.len() >= 8 {
+                return Ok(page);
+            }
+            token = page.next_page_token;
+        }
+    })
+    .await
 }
 pub async fn item_page(
     client: Arc<Client>,

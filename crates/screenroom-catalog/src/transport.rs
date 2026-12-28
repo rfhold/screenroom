@@ -49,6 +49,7 @@ pub async fn serve(
     catalog: Catalog,
 ) -> Result<(), std::io::Error> {
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
+    let access_pool = catalog.access_pool.clone();
     let grpc = tonic::service::Routes::new(browse_service_server::BrowseServiceServer::new(
         catalog.clone(),
     ))
@@ -59,6 +60,15 @@ pub async fn serve(
         catalog.clone(),
     ))
     .into_axum_router()
+    .layer(axum::middleware::from_fn(move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+        let pool = access_pool.clone();
+        async move {
+            match screenroom_backend::access::bind(&pool, req.headers_mut()).await {
+                Ok(_) => next.run(req).await,
+                Err(status) => status.into_http::<Body>(),
+            }
+        }
+    }))
     .layer(rpc_layer())
     .layer(screenroom_observability::telemetry::RpcStatusLayer)
     .layer(axum::middleware::from_fn(move |request, next: axum::middleware::Next| {
@@ -77,6 +87,7 @@ pub async fn serve(
         .allow_headers(
             [
                 "content-type",
+                "authorization",
                 "x-grpc-web",
                 "x-user-agent",
                 "grpc-timeout",
@@ -130,6 +141,12 @@ async fn artwork(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
+    if screenroom_backend::access::authorize(&catalog.access_pool, &headers)
+        .await
+        .is_err()
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     screenroom_observability::telemetry::observe_http_headers(
         &method,
         "/artwork/{id}/revisions/{revision}/{variant}",

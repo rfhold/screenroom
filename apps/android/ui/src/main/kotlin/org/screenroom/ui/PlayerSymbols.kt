@@ -10,10 +10,24 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlin.math.*
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.runtime.remember
 
-internal enum class PlayerSymbol {
-    BACK, PLAY, PAUSE, REWIND, FORWARD, VOLUME, MUTED, TRACKS, SETTINGS, FULLSCREEN, EXIT_FULLSCREEN, SEARCH, ERROR
+internal enum class PlayerSymbol(val path: String) {
+    BACK(Symbol.BACK.path), PLAY(""), PAUSE("M8 4V20M16 4V20"),
+    REWIND("M10 4A9 9 0 1 1 3 13M10 1L7 4L10 7"),
+    FORWARD("M14 4A9 9 0 1 0 21 13M14 1L17 4L14 7"),
+    VOLUME("M2 9H6L12 4V20L6 15H2ZM16 8Q20 12 16 16M19 5Q26 12 19 19"),
+    MUTED("M2 9H6L12 4V20L6 15H2ZM16 9L22 15M16 15L22 9"),
+    TRACKS("M2 4H22V20H2ZM6 11H10M14 11H18M6 15H18"),
+    SETTINGS(Symbol.FILTER.path),
+    FULLSCREEN("M3 9V4H9M15 4H21V9M3 15V20H9M15 20H21V15"),
+    EXIT_FULLSCREEN("M3 9H9V4M15 4V9H21M3 15H9V20M15 20V15H21"),
+    SEARCH(Symbol.SEARCH.path), ERROR("M4 4L20 20M4 20L20 4")
 }
 
 private val digits = listOf(
@@ -27,16 +41,6 @@ private val digits = listOf(
 private class Matrix(val canvas: DrawScope, val color: Color, val pitch: Float) {
     fun dot(x: Int, y: Int, radius: Float = .405f) {
         with(canvas) { drawCircle(color, pitch * radius, Offset((x + .5f) * pitch, (y + .5f) * pitch)) }
-    }
-    fun line(x: Int, y: Int, u: Int, v: Int) {
-        val steps = maxOf(abs(u - x), abs(v - y), 1)
-        for (i in 0..steps) dot(x + (u - x) * i / steps, y + (v - y) * i / steps)
-    }
-    fun box(x: Int, y: Int, width: Int, height: Int) {
-        line(x, y, x + width, y)
-        line(x, y, x, y + height)
-        line(x + width, y, x + width, y + height)
-        line(x, y + height, x + width, y + height)
     }
     fun digit(number: Int, left: Int, top: Int) {
         digits[number].forEachIndexed { y, row ->
@@ -68,63 +72,23 @@ internal fun ElapsedDigits(time: String, television: Boolean) {
 
 @Composable
 internal fun DotIcon(symbol: PlayerSymbol, modifier: Modifier, tint: Color = LocalScreenroomColors.current.cream) {
-    val coral = LocalScreenroomColors.current.error
+    val colors = LocalScreenroomColors.current
+    val path = remember(symbol) { PathParser().parsePathString(symbol.path).toPath() }
+    val ten = remember {
+        PathParser().parsePathString("M7.5 11L9.5 9.5V16.5M12.5 11.5A2 2 0 0 1 16.5 11.5V14.5A2 2 0 0 1 12.5 14.5Z").toPath()
+    }
     Canvas(modifier) {
-        when (symbol) {
-            PlayerSymbol.PLAY -> {
-                val unit = size.minDimension / 104f
+        withTransform({ scale(size.width / 24, size.height / 24, Offset.Zero) }) {
+            if (symbol == PlayerSymbol.PLAY) {
                 repeat(5) { i -> repeat(5 - i) { j ->
-                    val x = 28 + 20 * i
-                    val y = 64 + 14 * (j - 2 + i / 2f)
-                    drawCircle(if (i == 4) coral else tint, 6.2f * unit, Offset((x - 12) * unit, (y - 12) * unit))
+                    drawCircle(if (i == 4) colors.orange else tint, 1.53f,
+                        Offset(12 + (i - 2) * 4.1f, 12 + (j - 2 + i / 2f) * 4.1f))
                 } }
-            }
-            PlayerSymbol.ERROR -> with(Matrix(this, coral, size.minDimension / 9)) {
-                line(0, 0, 8, 8); line(8, 0, 0, 8)
-            }
-            PlayerSymbol.REWIND, PlayerSymbol.FORWARD -> with(Matrix(this, tint, size.minDimension / 19)) {
-                val direction = if (symbol == PlayerSymbol.FORWARD) -1 else 1
-                for (i in 0..34) {
-                    val angle = -1.57 + i * .135
-                    dot(9 + direction * (8 * cos(angle)).roundToInt(), 10 + (8 * sin(angle)).roundToInt(), .46f)
-                }
-                for (i in 1..2) { dot(9 + direction * i, 2 - i); dot(9 + direction * i, 2 + i) }
-                digit(1, 4, 7); digit(0, 10, 7)
-            }
-            else -> with(Matrix(this, tint, size.minDimension / 17)) {
-                when (symbol) {
-                    PlayerSymbol.PAUSE -> for (x in listOf(3, 4, 5, 11, 12, 13)) line(x, 2, x, 14)
-                    PlayerSymbol.BACK -> { line(1, 8, 15, 8); line(1, 8, 7, 2); line(1, 8, 7, 14) }
-                    PlayerSymbol.SEARCH -> {
-                        for (i in 0..31) dot(6 + (5 * cos(i * PI / 16)).roundToInt(), 6 + (5 * sin(i * PI / 16)).roundToInt())
-                        line(10, 10, 15, 15)
-                    }
-                    PlayerSymbol.TRACKS -> {
-                        box(0, 2, 16, 12); line(3, 8, 6, 8); line(9, 8, 13, 8); line(4, 11, 12, 11)
-                    }
-                    PlayerSymbol.VOLUME, PlayerSymbol.MUTED -> {
-                        for (x in 1..8) {
-                            val n = maxOf(2, x - 2)
-                            line(x, 8 - n, x, 8 + n)
-                        }
-                        if (symbol == PlayerSymbol.MUTED) {
-                            line(11, 6, 15, 10); line(11, 10, 15, 6)
-                        } else for (x in listOf(11, 14)) for (y in (9 - x)..(x - 9)) {
-                            dot(x + 1 - (y * y / (x - 6f)).roundToInt(), 8 + y)
-                        }
-                    }
-                    PlayerSymbol.SETTINGS -> for (y in listOf(3, 8, 13)) {
-                        val x = if (y == 8) 11 else 5
-                        line(1, y, x - 3, y); line(x + 3, y, 15, y); box(x - 1, y - 1, 2, 2)
-                    }
-                    PlayerSymbol.FULLSCREEN, PlayerSymbol.EXIT_FULLSCREEN -> for (x in listOf(1, 15)) for (y in listOf(2, 14)) {
-                        val u = if (x < 8) x + 5 else x - 5
-                        val v = if (y < 8) y + 5 else y - 5
-                        val exit = symbol == PlayerSymbol.EXIT_FULLSCREEN
-                        line(x, if (exit) v else y, u, if (exit) v else y)
-                        line(if (exit) u else x, y, if (exit) u else x, v)
-                    }
-                }
+            } else {
+                drawPath(path, if (symbol == PlayerSymbol.ERROR) colors.error else tint,
+                    style = Stroke(if (symbol == PlayerSymbol.PAUSE) 4f else 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                if (symbol == PlayerSymbol.REWIND || symbol == PlayerSymbol.FORWARD)
+                    drawPath(ten, tint, style = Stroke(1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
         }
     }

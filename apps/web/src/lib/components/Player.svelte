@@ -18,11 +18,63 @@
   let video: HTMLVideoElement;
   let playback = $state<Playback>();
   let session = $state<PlaybackSession | null>(null);
+  let size = $state('fit');
+  let captions = $state('');
+  let trackElement = $state<HTMLTrackElement>();
+  $effect(() => {
+    const element = trackElement;
+    if (!element) return;
+    const track = element.track;
+    track.mode = size === 'fit' ? 'showing' : 'hidden';
+    function update() {
+      captions = Array.from(track.activeCues ?? [], cue =>
+        cue instanceof VTTCue ? cue.getCueAsHTML().textContent : '').join('\n');
+    }
+    update();
+    track.addEventListener('cuechange', update);
+    return () => { track.removeEventListener('cuechange', update); captions = ''; };
+  });
+  export function report() {
+    if (!session?.transport || finishing || blocked) return;
+    const millis = (time: number) => Number.isFinite(time) ? Math.min(4294967295, Math.max(0, Math.round(time * 1000))) : 0;
+    return { session_id: session.session_id, item_id: itemId, title, state: paused ? 'paused' : 'playing',
+      position_ms: millis(duration > 0 ? Math.min(logicalTime, duration) : logicalTime), duration_ms: millis(duration) };
+  }
+  type Pending = { sessionId: string; expires: number };
+  let pendingPlay = $state<Pending & { pause: boolean }>();
+  let pendingSeek = $state<Pending & { seconds: number }>();
+  function current(command: Pending) {
+    return !document.hidden && !finishing && !blocked && !playback?.closed &&
+      command.sessionId === session?.session_id && performance.now() < command.expires;
+  }
+  export function control(operation: string, position: number) {
+    if (!session?.transport || document.hidden || finishing || blocked) return;
+    const command = { sessionId: session.session_id, expires: performance.now() + 15000 };
+    if (operation === 'pause' || operation === 'resume') pendingPlay = { ...command, pause: operation === 'pause' };
+    if (operation === 'seek') pendingSeek = { ...command, seconds: position / 1000 };
+  }
+  $effect(() => {
+    if (pendingSeek && !current(pendingSeek)) pendingSeek = undefined;
+    if (pendingPlay && !current(pendingPlay)) pendingPlay = undefined;
+    if (scrubbing || !positioned || busy || !session?.transport) return;
+    if (pendingSeek && duration && (ready || video.readyState >= 1)) {
+      const target = pendingSeek.seconds;
+      pendingSeek = undefined;
+      seekPosition(target);
+    }
+    if (pendingPlay && !finishing && (pendingPlay.pause || !playDisabled)) {
+      const pause = pendingPlay.pause;
+      pendingPlay = undefined;
+      if (pause && !video.paused) video.pause();
+      if (!pause && video.paused) startVideo();
+    }
+  });
   let status = $state('');
   let busy = $state(true);
   let autoplayBlocked = $state(false);
   let autoplayCancelled = false;
   function cancelAutoplay() {
+    pendingPlay = pendingSeek = undefined;
     if (!advanced || playback?.started) return;
     autoplayCancelled = true;
     if (video && !video.paused) video.pause();
@@ -236,7 +288,10 @@
     video.muted = false;
   }
   function seek(value: number) {
-    if (seekDisabled || !Number.isFinite(value)) return;
+    if (!seekDisabled) seekPosition(value);
+  }
+  function seekPosition(value: number) {
+    if (!Number.isFinite(value)) return;
     if (duration && value >= duration) { finish(); return; }
     const target = Math.max(offset, Math.min(duration, value)) - offset;
     if (Number.isSafeInteger(Math.round(target * 1000))) {
@@ -304,6 +359,7 @@
     hls?.destroy(); hls = undefined;
     video.pause();
     video.removeAttribute('src');
+    trackElement = undefined;
     video.querySelectorAll('track').forEach(track => track.remove());
     video.load();
     ready = false;
@@ -322,7 +378,9 @@
       currentTime = start;
       positioned = true;
       installing = false;
-      if (restore?.paused) { video.pause(); syncMedia(); restoredPaused = true; return; }
+      if (restore?.paused || (pendingPlay?.pause && current(pendingPlay))) {
+        video.pause(); syncMedia(); restoredPaused = true; return;
+      }
       if (advanced && (autoplayCancelled || document.hidden)) {
         video.pause();
         syncMedia();
@@ -350,6 +408,7 @@
       };
       element.src = mediaURL(track.media_url!, endpoint, next);
       video.append(element);
+      trackElement = element;
     }
     if (transport.mime_type === 'video/mp4' || video.canPlayType(transport.mime_type)) video.src = url;
     else if (Hls.isSupported()) {
@@ -418,6 +477,7 @@
   </header>
   <div class="stage">
   <video bind:this={video} crossorigin="anonymous" preload="metadata" playsinline aria-label={`${title} video`}
+    style:object-fit={size === 'fill' ? 'cover' : 'contain'} style:transform={size.startsWith('1.') ? `scale(${size})` : 'none'}
     onloadeddata={syncMedia} ondurationchange={syncMedia} onvolumechange={syncMedia}
     onplay={syncMedia} onemptied={syncMedia}
     onwaiting={() => { buffering = !video.paused; }} oncanplay={() => { buffering = false; syncMedia(); }}
@@ -434,6 +494,7 @@
     onerror={() => { if (video.getAttribute('src')) void playback?.update(null, true); }}>
     Your browser does not support video playback.
   </video>
+  {#if size !== 'fit' && captions}<div class="captions">{captions}</div>{/if}
   {#if !scrubbing && (playDisabled || buffering)}
     <div class="state" role="status">
       <div class="state-content">
@@ -494,6 +555,13 @@
     {/each}
   {:else}
   <h2>Playback settings</h2>
+  <label>Video size<select bind:value={size}>
+    <option value="fit">Fit</option>
+    <option value="fill">Fill</option>
+    {#each ['1.1', '1.2', '1.3', '1.4', '1.5'] as zoom}
+      <option value={zoom}>Zoom {zoom}×</option>
+    {/each}
+  </select></label>
   <label class="compact-volume">Volume
     <span class="slider"><span class="level"><span style:width={`${muted ? 0 : volume * 100}%`}></span></span><input aria-label="Volume" type="range" min="0" max="1" step="0.05" value={muted ? 0 : volume} disabled={disabled} oninput={event => setVolume(Number(event.currentTarget.value))} /></span>
   </label>
@@ -527,6 +595,8 @@
   .hidden { opacity: 0; visibility: hidden; pointer-events: none; }
   .stage, video { position: absolute; inset: 0; width: 100%; height: 100%; }
   video { display: block; object-fit: contain; background: #000; }
+  .stage { overflow: hidden; }
+  .captions { position: absolute; inset: auto var(--edge) max(22%, env(safe-area-inset-bottom)); text-align: center; white-space: pre-line; overflow-wrap: anywhere; color: white; font-size: clamp(16px, 4vmin, 40px); text-shadow: 0 1px 3px black, 0 0 5px black; pointer-events: none; }
   .state { position: absolute; inset: 90px 20px 168px; display: grid; place-items: center; text-align: center; overflow: auto; text-shadow: var(--halo); }
   .problem { color: var(--problem); }
   .sweep { width: 126px; height: 14px; margin: .75rem 0; background: linear-gradient(112deg, #495567 30%, #c8dcff 50%, #495567 70%) 50% 0 / 300% 100%; mask: radial-gradient(circle, #000 2px, transparent 2.5px) 0 0 / 7px 7px; }

@@ -6,16 +6,22 @@ final class HomeE2ETests: XCTestCase {
     private func configuredApp(showcase: Bool = false) throws -> XCUIApplication {
         let env = ProcessInfo.processInfo.environment
         let endpoint = try XCTUnwrap(env["SCREENROOM_API_ENDPOINT"], "Supply the configured backend endpoint")
-        let user = try XCTUnwrap(env["SCREENROOM_USER_ID"], "Supply the installation's local user selector")
         XCTAssertFalse(endpoint.isEmpty)
-        XCTAssertFalse(user.isEmpty)
         let app = XCUIApplication()
         app.launchEnvironment["SCREENROOM_API_ENDPOINT"] = endpoint
-        app.launchEnvironment["SCREENROOM_USER_ID"] = user
         app.launchEnvironment["SCREENROOM_E2E_SETTINGS_NAMESPACE"] = "apple-e2e-\(UUID().uuidString)"
         app.launchEnvironment["SCREENROOM_API_PAGE_SIZE"] = showcase ? "24" : "1"
         continueAfterFailure = false
         return app
+    }
+
+    @MainActor private func launchAndSignIn(_ app: XCUIApplication) throws {
+        let user = try XCTUnwrap(ProcessInfo.processInfo.environment["SCREENROOM_USER_ID"], "Supply a local fixture account ID")
+        app.launch()
+        let choice = app.buttons["signin.user.\(user)"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["sidebar.toggle"].exists)
+        activate(choice)
     }
 
     @MainActor
@@ -31,7 +37,7 @@ final class HomeE2ETests: XCTestCase {
     @MainActor
     func testProfileSettingsNavigation() throws {
         let app = try configuredApp()
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         activate(app.buttons["menu.Settings"])
         assertHeading(app, "Settings")
@@ -59,7 +65,7 @@ final class HomeE2ETests: XCTestCase {
     @MainActor
     private func journey(captures: Bool) throws {
         let app = try configuredApp(showcase: captures)
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         XCTAssertTrue(firstCard(app).waitForExistence(timeout: 25), "Showcase requires a nonempty server-defined Home row")
         XCTAssertTrue(app.buttons["sidebar.toggle"].waitForExistence(timeout: 10))
@@ -152,7 +158,7 @@ final class HomeE2ETests: XCTestCase {
     @MainActor
     func testFreshSearchAndHomeScope() throws {
         let app = try configuredApp(showcase: true)
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         activate(app.buttons["menu.Search titles"])
         assertStatus(app, "Enter a title or name to search All libraries.")
@@ -205,6 +211,8 @@ final class HomeE2ETests: XCTestCase {
         activate(season)
         let episode = boundedFirstChild(app)
         XCTAssertTrue(episode.waitForExistence(timeout: 10), "The discovered season must contain an episode")
+        let overview = app.buttons["season.overview"]
+        XCTAssertTrue(overview.isSelected)
         let episodeID = String(episode.identifier.dropFirst(5))
         activate(episode)
         XCTAssertTrue(app.buttons["breadcrumb.\(seriesID)"].exists)
@@ -212,7 +220,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["card.\(episodeID)"].isSelected)
         XCTAssertEqual(text(app.staticTexts["detail.kind"]).components(separatedBy: " · ").first, "Episode")
-        XCTAssertTrue(app.buttons["watch.\(episodeID).true"].exists || app.buttons["watch.\(episodeID).false"].exists)
+        XCTAssertNotEqual(app.buttons["watch.\(episodeID).true"].exists, app.buttons["watch.\(episodeID).false"].exists)
         XCTAssertFalse(app.buttons["watch.\(seasonID).true"].exists)
         XCTAssertFalse(app.buttons["watch.\(seasonID).false"].exists)
         let siblings = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND identifier != %@", "card.\(episodeID)"))
@@ -223,10 +231,10 @@ final class HomeE2ETests: XCTestCase {
             XCTAssertFalse(app.buttons["card.\(episodeID)"].isSelected)
             XCTAssertEqual(app.buttons.matching(identifier: "detail.play").count, 1)
         }
-        activate(app.buttons["breadcrumb.\(seasonID)"])
+        activate(overview)
+        XCTAssertTrue(overview.isSelected)
         XCTAssertTrue(app.buttons["detail.play"].waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["watch.\(seasonID).true"].exists)
-        XCTAssertTrue(app.buttons["watch.\(seasonID).false"].exists)
+        XCTAssertNotEqual(app.buttons["watch.\(seasonID).true"].exists, app.buttons["watch.\(seasonID).false"].exists)
         XCTAssertEqual(text(app.staticTexts["detail.kind"]).components(separatedBy: " · ").first, "Season")
         XCTAssertTrue(episode.waitForExistence(timeout: 10))
     }
@@ -234,7 +242,7 @@ final class HomeE2ETests: XCTestCase {
     @MainActor
     func testSearchPaginationAndPreferencesRoundTrip() throws {
         let app = try configuredApp()
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         #if os(tvOS)
         activate(app.buttons["menu.Search titles"])
@@ -247,7 +255,7 @@ final class HomeE2ETests: XCTestCase {
         let changed = episodes.value as? String
         XCTAssertNotEqual(original, changed)
         app.terminate()
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         activate(app.buttons["menu.Search titles"])
         activate(app.buttons["search.options"])
@@ -264,7 +272,7 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Library tracks"].exists)
         app.terminate()
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         activate(app.buttons["sidebar.toggle"])
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
@@ -289,7 +297,7 @@ final class HomeE2ETests: XCTestCase {
         }
         app.terminate()
         app.launchEnvironment["SCREENROOM_API_ENDPOINT"] = endpoint
-        app.launch()
+        try launchAndSignIn(app)
         assertHeading(app, "Home")
         XCTAssertTrue(app.staticTexts["core.error"].waitForNonExistence(timeout: 10))
     }
@@ -298,7 +306,7 @@ final class HomeE2ETests: XCTestCase {
     @MainActor
     func testSidebarRemoteControls() throws {
         let app = try configuredApp()
-        app.launch()
+        try launchAndSignIn(app)
         activate(app.buttons["sidebar.toggle"])
         XCTAssertFalse(app.buttons["sidebar.subtitles"].exists)
         XCTAssertFalse(app.buttons["subtitle.Off"].exists)

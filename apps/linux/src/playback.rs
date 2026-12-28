@@ -16,6 +16,7 @@ mod up_next;
 
 #[derive(Default)]
 pub struct Start {
+    pub next_client: Option<Arc<core::Client>>,
     pub beginning: bool,
     pub progress: Option<u8>,
     pub runtime_ms: Option<u64>,
@@ -1151,6 +1152,8 @@ fn chrome_description_contract() {
 }
 
 pub struct Player {
+    item_id: String,
+    item_title: String,
     window: gtk::glib::WeakRef<gtk::Window>,
     display_hold: RefCell<Option<(gtk::Application, u32)>>,
     window_signals: RefCell<Vec<gtk::glib::SignalHandlerId>>,
@@ -1221,6 +1224,155 @@ pub struct Player {
     watch: RefCell<Option<gst::bus::BusWatchGuard>>,
     on_close: Box<dyn Fn(&str)>,
     next: Option<up_next::Next>,
+}
+
+fn centered_zoom(width: i32, height: i32, tenths: i32) -> (i32, i32, i32, i32) {
+    let w = (width * tenths + 5) / 10;
+    let h = (height * tenths + 5) / 10;
+    ((width - w) / 2, (height - h) / 2, w, h)
+}
+
+#[test]
+fn zoom_keeps_center_and_aspect_and_resets() {
+    assert_eq!(centered_zoom(1920, 1080, 10), (0, 0, 1920, 1080));
+    for n in 11..=15 {
+        let (x, y, w, h) = centered_zoom(1920, 1080, n);
+        assert_eq!((2 * x + w, 2 * y + h), (1920, 1080));
+        assert_eq!(w * 9, h * 16);
+        assert_eq!(w, 192 * n);
+    }
+}
+
+fn video_size(video: &gtk::GraphicsOffload) -> (gtk::Overlay, gtk::Box) {
+    let viewport = gtk::Overlay::new();
+    viewport.set_hexpand(true);
+    viewport.set_vexpand(true);
+    viewport.set_overflow(gtk::Overflow::Hidden);
+    viewport.set_child(Some(&gtk::DrawingArea::new()));
+    viewport.add_overlay(video);
+    viewport.set_clip_overlay(video, true);
+    let zoom = Rc::new(Cell::new(10));
+    let scale = zoom.clone();
+    viewport.connect_get_child_position(move |area, _| {
+        let (x, y, w, h) = centered_zoom(area.width(), area.height(), scale.get());
+        Some(gtk::gdk::Rectangle::new(x, y, w, h))
+    });
+    let choices = crate::home::column(4);
+    choices.append(&crate::home::label("Video size", "muted"));
+    let mut group = None;
+    for (name, n) in [
+        ("Fit", 10),
+        ("Fill", 10),
+        ("Zoom 1.1×", 11),
+        ("Zoom 1.2×", 12),
+        ("Zoom 1.3×", 13),
+        ("Zoom 1.4×", 14),
+        ("Zoom 1.5×", 15),
+    ] {
+        let button = gtk::CheckButton::with_label(name);
+        button.set_group(group.as_ref());
+        if group.is_none() {
+            button.set_active(true);
+            group = Some(button.clone());
+        }
+        let video = video.downgrade();
+        let zoom = zoom.clone();
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            let Some(video) = video.upgrade() else { return };
+            if let Some(picture) = video.child().and_downcast::<gtk::Picture>() {
+                picture.set_content_fit(if name == "Fill" {
+                    gtk::ContentFit::Cover
+                } else {
+                    gtk::ContentFit::Contain
+                });
+            }
+            zoom.set(n);
+            if let Some(viewport) = video.parent() {
+                viewport.queue_allocate();
+            }
+        });
+        choices.append(&button);
+    }
+    (viewport, choices)
+}
+
+impl Player {
+    pub fn activity(&self) -> Option<core::DeviceAction> {
+        if self.closed.get() || self.denied.get() || !self.attached.get() {
+            return None;
+        }
+        let session_id = self.session.borrow().as_ref()?.session_id.clone();
+        let timeline = self.timeline.borrow();
+        Some(core::DeviceAction {
+            session_id,
+            item_id: self.item_id.clone(),
+            title: self.item_title.clone(),
+            state: if self.paused.get() {
+                "paused"
+            } else {
+                "playing"
+            }
+            .into(),
+            position_ms: timeline.position.min(u32::MAX.into()) as u32,
+            duration_ms: timeline.duration.unwrap_or_default().min(u32::MAX.into()) as u32,
+            ..Default::default()
+        })
+    }
+    pub fn session_matches(&self, session_id: &str) -> bool {
+        !session_id.is_empty()
+            && !self.closed.get()
+            && !self.denied.get()
+            && self
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.session_id == session_id)
+    }
+    pub fn remote(&self, action: &core::DeviceAction) -> bool {
+        if !self.session_matches(&action.session_id) {
+            return false;
+        }
+        if action.operation == "stop" {
+            self.close("player_exit");
+            return true;
+        }
+        if !remote_ready(
+            self.attached.get(),
+            self.preroll.get(),
+            self.busy.get(),
+            self.scrubbing.get() || self.seeking.get(),
+        ) {
+            return false;
+        }
+        match action.operation.as_str() {
+            "pause" | "resume" => {
+                let paused = action.operation == "pause";
+                if self.paused.get() != paused {
+                    self.play.emit_clicked();
+                }
+                self.paused.get() == paused && self.session_matches(&action.session_id)
+            }
+            "seek" => {
+                self.seek_to(action.position_ms.into());
+                true
+            }
+            _ => false,
+        }
+    }
+}
+fn remote_ready(attached: bool, preroll: bool, busy: bool, interacting: bool) -> bool {
+    attached && !preroll && !busy && !interacting
+}
+#[test]
+fn defer_remote_changes_while_reports_or_preroll_block_controls() {
+    assert!(!remote_ready(true, true, false, false));
+    assert!(!remote_ready(true, false, true, false));
+    assert!(!remote_ready(true, false, false, true));
+    assert!(!remote_ready(false, false, false, false));
+    assert!(remote_ready(true, false, false, false));
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -1341,7 +1493,11 @@ pub fn set_quality(quality: core::PlaybackQuality) {
     QUALITY.set(quality);
 }
 
-fn quality_name(quality: &core::PlaybackQuality) -> &'static str {
+pub fn quality() -> core::PlaybackQuality {
+    QUALITY.with_borrow(Clone::clone)
+}
+
+pub fn quality_name(quality: &core::PlaybackQuality) -> &'static str {
     use core::PlaybackQuality as Quality;
     match quality {
         Quality::Original => "Original",
@@ -1391,6 +1547,17 @@ fn audio_ordinal(tracks: &[core::PlaybackTrack], id: Option<&str>) -> Option<usi
         })
 }
 
+fn request_embedded_audio(
+    tracks: &[core::PlaybackTrack],
+    id: Option<&str>,
+    select: impl FnOnce(usize),
+) {
+    // Media reapplies this ordinal when additional streams are discovered.
+    if let Some(index) = audio_ordinal(tracks, id) {
+        select(index);
+    }
+}
+
 #[test]
 fn embedded_audio_is_found_by_its_place_among_audio_tracks() {
     let track = |id: &str, kind, selected| core::PlaybackTrack {
@@ -1407,6 +1574,9 @@ fn embedded_audio_is_found_by_its_place_among_audio_tracks() {
     assert_eq!(audio_ordinal(&tracks, None), Some(1));
     assert_eq!(audio_ordinal(&tracks, Some("one")), Some(0));
     assert_eq!(audio_ordinal(&tracks, Some("text")), None);
+    let mut requested = None;
+    request_embedded_audio(&tracks, None, |index| requested = Some(index));
+    assert_eq!(requested, Some(1));
 }
 
 /// Seconds an original file may take to show its first frame.
@@ -1471,7 +1641,8 @@ impl Player {
         top.append(&close);
         top.append(&heading);
         let picture = media.video.clone();
-        stage.set_child(Some(&picture));
+        let video_size = video_size(&picture);
+        stage.set_child(Some(&video_size.0));
         stage.add_overlay(&media.captions);
         stage.set_measure_overlay(&media.captions, false);
         let header = chrome(&top, gtk::Align::Start);
@@ -1611,6 +1782,7 @@ impl Player {
                 }
             }
         });
+        options.append(&video_size.1);
         options.append(&tracks);
         options.append(&crate::home::label("Volume", "muted"));
         options.append(&volume);
@@ -1639,14 +1811,14 @@ impl Player {
         let quality = QUALITY.with_borrow(Clone::clone);
         let (commands, receiver) = tokio::sync::mpsc::channel(16);
         let (sender, mut replies) = tokio::sync::mpsc::channel(16);
-        let next = start
-            .next
-            .map(|callback| up_next::Next::new(item_id.clone(), scope.clone(), callback));
+        let next = start.next.zip(start.next_client).map(|(callback, client)| {
+            up_next::Next::new(client, item_id.clone(), scope.clone(), callback)
+        });
         crate::backend::runtime().spawn(control(
             client,
             core::CreatePlaybackSessionRequest {
                 request_id: uuid::Uuid::new_v4().to_string(),
-                item_id,
+                item_id: item_id.clone(),
                 scope: Some(scope),
                 client_capabilities: Some(caps),
                 start_policy: if start.beginning {
@@ -1661,6 +1833,8 @@ impl Player {
             sender,
         ));
         let player = Rc::new(Self {
+            item_id,
+            item_title: title.to_string(),
             window: parent.downgrade(),
             display_hold: RefCell::default(),
             window_signals: RefCell::new(Vec::new()),
@@ -2710,10 +2884,11 @@ impl Player {
         let Some(session) = session.as_ref() else {
             return;
         };
-        let chosen = audio_ordinal(&session.tracks, self.local_audio.borrow().as_deref());
-        if let Some(index) = chosen.filter(|index| *index < self.media.audio_streams()) {
-            self.media.select_audio(index);
-        }
+        request_embedded_audio(
+            &session.tracks,
+            self.local_audio.borrow().as_deref(),
+            |index| self.media.select_audio(index),
+        );
     }
 
     fn bus(&self, message: &gst::MessageRef) {

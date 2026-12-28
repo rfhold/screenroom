@@ -1,7 +1,7 @@
 //! Opt-in only: creates and drops unique databases on the explicitly authorized
 //! disposable PostgreSQL 18 + vector target. Never uses the development selector.
 use screenroom_backend::{
-    Uuid,
+    Uuid, access,
     catalog::Scope,
     chrono::Utc,
     db::MIGRATOR,
@@ -19,9 +19,27 @@ struct Fixture {
     runtime: PgPool,
     name: String,
     user: Uuid,
+    device: Uuid,
     source: Uuid,
     items: Vec<Uuid>,
     repo: PlaybackRepository,
+}
+
+async fn authenticated_device(pool: &PgPool, runtime: &PgPool, user: Uuid) -> Uuid {
+    let token = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO identity.accounts(user_id,mode) VALUES($1,$2)")
+        .bind(user)
+        .bind(access::mode().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO identity.devices(user_id,token_hash,expires_at) VALUES($1,sha256($2),now()+interval '1 hour')")
+        .bind(user).bind(token.as_bytes()).execute(pool).await.unwrap();
+    let mut headers = tonic::codegen::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let actor = access::authorize(runtime, &headers).await.unwrap();
+    assert_eq!(actor.effective_id, user);
+    actor.device_id
 }
 
 impl Fixture {
@@ -120,13 +138,17 @@ impl Fixture {
             .connect_with(options)
             .await
             .unwrap();
-        let repo = PlaybackRepository::new(runtime.clone(), Limits::default()).unwrap();
+        let device = authenticated_device(&pool, &runtime, user).await;
+        let repo = PlaybackRepository::new(runtime.clone(), Limits::default())
+            .unwrap()
+            .for_control(device);
         Self {
             admin,
             pool,
             runtime,
             name,
             user,
+            device,
             source,
             items,
             repo,
@@ -146,7 +168,7 @@ impl Fixture {
                 scope: &scope(),
                 request_id: request,
                 normalized_body: body,
-                capabilities: &json!({"owned":true}),
+                capabilities: &json!({"owned":true,"app_device":self.device}),
                 control_hash: &secrets::capability_hash("owned-control"),
             })
             .await
@@ -734,22 +756,23 @@ async fn dispatch_claim_racing_recovery_cannot_be_classified_unsent_after_author
 async fn shared_remote_profile_serializes_two_users_effects_and_fences_concurrent_snapshots() {
     let f = Fixture::new(false).await;
     let alias = alias_user(&f, "personal-profile").await;
+    let alias_device = authenticated_device(&f.pool, &f.runtime, alias).await;
+    let alias_repo = f.repo.clone().for_control(alias_device);
     let first = f.ready(0).await;
-    let second = f
-        .repo
+    let second = alias_repo
         .create(Create {
             user_id: alias,
             public_item_id: "owned-item-1",
             scope: &scope(),
             request_id: Uuid::new_v4(),
             normalized_body: &json!({"item":1}),
-            capabilities: &json!({}),
+            capabilities: &json!({"app_device":alias_device}),
             control_hash: &secrets::capability_hash("alias-control"),
         })
         .await
         .unwrap();
-    f.repo.before_io(&second.operation).await.unwrap();
-    f.repo
+    alias_repo.before_io(&second.operation).await.unwrap();
+    alias_repo
         .finish(&second.operation, Outcome::Confirmed(&json!({})), "ready")
         .await
         .unwrap();
@@ -775,7 +798,7 @@ async fn shared_remote_profile_serializes_two_users_effects_and_fences_concurren
     let started = event(EventKind::Started, "0");
     let (a, b, acquisition, publication) = tokio::join!(
         f.repo.reserve_event(&first_auth, 1, 0, &started),
-        f.repo.reserve_event(&second_auth, 1, 0, &started),
+        alias_repo.reserve_event(&second_auth, 1, 0, &started),
         watched.begin_acquisition(&bindings[1]),
         watched.publish(&captures[1], &old_snapshot, Utc::now()),
     );
@@ -803,11 +826,15 @@ async fn shared_remote_profile_serializes_two_users_effects_and_fences_concurren
     }
     // Publication may precede reservation, but its captured epoch cannot survive it.
     let _ = publication;
-    f.repo.before_io(&operation).await.unwrap();
+    let winner_repo = if operation.user_id == alias {
+        &alias_repo
+    } else {
+        &f.repo
+    };
+    winner_repo.before_io(&operation).await.unwrap();
     let completion = json!({});
     let (finished, acquisition, publication) = tokio::join!(
-        f.repo
-            .finish(&operation, Outcome::Confirmed(&completion), "playing"),
+        winner_repo.finish(&operation, Outcome::Confirmed(&completion), "playing"),
         watched.begin_acquisition(&bindings[1]),
         watched.publish(&captures[1], &old_snapshot, Utc::now()),
     );
@@ -1307,7 +1334,8 @@ async fn installation_capacity_lease_absolute_paused_and_generation_fences() {
             installation: 1,
         },
     )
-    .unwrap();
+    .unwrap()
+    .for_control(f.device);
     let body = json!({"owned":true});
     let (a, b) = tokio::join!(
         f.create(0, Uuid::new_v4(), &body),

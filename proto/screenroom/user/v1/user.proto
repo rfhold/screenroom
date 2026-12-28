@@ -4,9 +4,120 @@ package screenroom.user.v1;
 
 import "screenroom/common/v1/common.proto";
 
-// Public trusted-local API. Every method requires x-screenroom-user-id metadata
-// containing one UUID selecting an enabled local user. It is not authentication;
-// requests never select another local user. Operator mapping APIs remain private.
+service AccountService {
+  rpc SignIn(SignInRequest) returns (SignInResponse);
+  rpc Manage(ManageRequest) returns (ManageResponse);
+  rpc Connect(ConnectRequest) returns (ConnectResponse);
+}
+
+// Browser ceremonies use opaque JSON produced by the authentication library.
+message SignInRequest { SignInAction action = 1; }
+message SignInResponse { SignInResult result = 1; }
+message SignInAction {
+  string operation = 1;
+  string name = 2;
+  string code = 3;
+  string transaction = 4;
+  string credential = 5;
+}
+message SignInResult {
+  string mode = 1;
+  bool needs_admin = 2;
+  repeated User users = 3;
+  string transaction = 4;
+  string code = 5;
+  string url = 6;
+  string options = 7;
+  string token = 8;
+  string user_id = 9;
+  uint32 expires_in = 10;
+}
+
+message ManageRequest { AccountAction action = 1; }
+message ManageResponse { AccountView result = 1; }
+message AccountAction {
+  string operation = 1;
+  string target = 2;
+  string value = 3;
+  bool enabled = 4;
+  PlaybackDefaults settings = 5;
+  string profile_id = 6;
+}
+message PlaybackDefaults {
+  string audio = 1;
+  string subtitles = 2;
+  string autoplay = 3;
+  uint32 bitrate_kbps = 4;
+}
+message AccountMember {
+  string id = 1;
+  string name = 2;
+  bool admin = 3;
+  bool manager = 4;
+  bool enabled = 5;
+  string household_id = 6;
+}
+message AccountView {
+  AccountMember me = 1;
+  string household = 2;
+  repeated AccountMember members = 3;
+  repeated AccountMember users = 4;
+  string invitation = 5;
+  string device_id = 6;
+  PlaybackDefaults household_defaults = 7;
+  PlaybackDefaults user_defaults = 8;
+  PlaybackDefaults device_defaults = 9;
+  PlaybackDefaults effective = 10;
+  string shared_user_id = 11;
+  bool shared_history = 12;
+  repeated LibraryStatus libraries = 13;
+  repeated User households = 14;
+  string profile_revision = 15;
+}
+message LibraryStatus {
+  string id = 1;
+  string name = 2;
+  string status = 3;
+  string last_sync = 4;
+}
+message ConnectRequest { DeviceAction action = 1; }
+message ConnectResponse { DeviceView result = 1; }
+message DeviceAction {
+  string operation = 1;
+  string target = 2;
+  string name = 3;
+  string item_id = 4;
+  string title = 5;
+  string state = 6;
+  uint32 position_ms = 7;
+  uint32 duration_ms = 8;
+  string message = 9;
+  string session_id = 10;
+}
+message DeviceInfo {
+  string id = 1;
+  string name = 2;
+  string user_id = 3;
+  string user_name = 4;
+  bool shared = 5;
+  bool allow_control = 6;
+  bool can_control = 7;
+  bool can_stop = 8;
+  string item_id = 9;
+  string title = 10;
+  string state = 11;
+  uint32 position_ms = 12;
+  uint32 duration_ms = 13;
+  string updated = 14;
+  string session_id = 15;
+}
+message DeviceView {
+  repeated DeviceInfo devices = 1;
+  repeated DeviceInfo history = 2;
+  DeviceAction command = 3;
+}
+
+// The session determines the effective user.
 service UserService {
   rpc GetCurrentUser(GetCurrentUserRequest) returns (GetCurrentUserResponse);
   rpc ListJellyfinSources(ListJellyfinSourcesRequest) returns (ListJellyfinSourcesResponse);

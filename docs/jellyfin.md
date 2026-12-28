@@ -1,19 +1,16 @@
 # Jellyfin connections
 
 The backend supports managed Jellyfin connections with private API-key files and dynamic database discovery.
-Web Maintenance uses shared client RPCs for URL and administrator API-key setup.
+Web Libraries uses shared client RPCs for URL and administrator API-key setup.
 Native clients use ordinary shared-core reads, not native onboarding or direct Jellyfin HTTP.
 The [backend guide](backend.md) owns runtime lifecycle; the [indexing guide](indexing.md) owns subsequent acquisition and repair.
 
 ## Web setup
 
-Pantheon supplies the backend origin and local user at runtime. Local development uses the configured backend origin and enabled local user.
-`VITE_SCREENROOM_API_ENDPOINT` and `VITE_SCREENROOM_USER_ID` select those values; `SCREENROOM_API_ENDPOINT` and `SCREENROOM_USER_ID` supply aliases.
-Explicit `VITE_` values take precedence for local builds.
-An absent or malformed local user UUID disables setup submission; the backend also requires that the user remains enabled.
-The UUID selects the current user; it does not authenticate an administrator.
+Pantheon supplies the backend origin at runtime. Local builds use `VITE_SCREENROOM_API_ENDPOINT` or its alias `SCREENROOM_API_ENDPOINT`.
+Sign in through the [account setup flow](backend.md#accounts-and-households). The operator checks the session's server administrator role and records the signed-in account as the actor, even when it shares household history.
 
-Open Maintenance, or enter `/?screen=maintenance`, then:
+Open Libraries as a server administrator, then:
 
 1. Choose **Add server**.
 2. Enter the backend-reachable Jellyfin base URL and administrator API key.
@@ -33,8 +30,7 @@ The app never retries save automatically.
 Cancel or reload discards the in-memory request; neither proves that a submitted server mutation stopped.
 Older valid or corrupt browser journals receive no reads, replay, migration, export, or recovery prompts.
 
-Later syncs also run by themselves; Maintenance shows their progress and can start one early.
-Native apps supply no setup UI. These controls add no authentication, edit, rotation, or replacement workflow.
+Later syncs also run by themselves. Libraries shows their progress. Web administrators can start one early. Setup does not support editing, rotation or replacement.
 
 ## Backend setup contract
 
@@ -64,7 +60,7 @@ Runtime acquisition verifies the actual remote ServerId; a locator digest alone 
 ## Connection API
 
 These RPCs use the [trusted operator boundary](index-maintenance.md#browser-boundary).
-They add no administrator authentication and remain separate from the catalog service.
+The operator service checks server administrator access independently of the catalog.
 
 | RPC | Payload or result |
 | --- | --- |
@@ -107,7 +103,7 @@ Preserve credential volumes with their database and runtime identity. This guide
 The [playback contract](playback.md#jellyfin-identity-and-personal-state) uses a backend-owned Jellyfin device session for each logical playback.
 Playback requires the current validated personal profile link for the selected local user and source.
 That link can name the installation's indexing profile, but an absent link never falls back to the indexing identity.
-The trusted-local UUID selects the caller's state; it does not authenticate that caller.
+The [session](backend.md#accounts-and-households) determines whose progress to use. Legacy local UUIDs alone do not authenticate callers.
 
 Playback authorization requires an enabled Jellyfin Quick Connect feature.
 The gateway initiates its own code and authorizes only that code for the current personal profile.

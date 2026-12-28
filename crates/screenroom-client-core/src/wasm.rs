@@ -94,6 +94,52 @@ pub(crate) async fn with_trace_parent<T>(
 
 #[wasm_bindgen(js_class=Client)]
 impl WasmClient {
+    #[wasm_bindgen(js_name = withSession)]
+    pub fn with_session(&self, user_id: String, token: String) -> Result<WasmClient, JsValue> {
+        Ok(Self {
+            inner: self.inner.with_session(user_id, token).map_err(js_error)?,
+        })
+    }
+
+    #[wasm_bindgen(js_name = signIn, unchecked_return_type = "SignInResult")]
+    pub async fn sign_in(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "SignInAction")] action: JsValue,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(trace_parent, self.inner.clone().sign_in(from_js(action)?))
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
+    #[wasm_bindgen(unchecked_return_type = "AccountView")]
+    pub async fn manage(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "AccountAction")] action: JsValue,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(trace_parent, self.inner.clone().manage(from_js(action)?))
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
+    #[wasm_bindgen(unchecked_return_type = "DeviceView")]
+    pub async fn connect(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "DeviceAction")] action: JsValue,
+        trace_parent: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        to_js(
+            with_trace_parent(trace_parent, self.inner.clone().connect(from_js(action)?))
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
     pub fn operator(&self) -> crate::operator_wasm::WasmOperatorClient {
         crate::operator_wasm::WasmOperatorClient::from_client(self.inner.clone())
     }

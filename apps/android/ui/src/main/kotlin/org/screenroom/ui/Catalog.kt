@@ -7,6 +7,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.screenroom.core.*
 
 internal typealias Art = Artwork
@@ -34,7 +36,7 @@ internal data class Title(val record: Item, val cast: List<Person> = emptyList()
     val overview get() = record.overview
     val parent get() = record.parentId
     val progress get() = record.progressPercent?.toInt()
-    val watched get() = record.watched == true
+    val watched get() = record.watched
     val playbackAccessibility get() = listOfNotNull(record.watched?.let { if (it) "Watched" else "Unwatched" }, progress?.let { "Playback progress $it%" }).joinToString(", ")
     fun labels(seasonContext: Boolean = false) = cardLabels(kind, title, meta, year, seasonContext)
     fun accessibility(seasonContext: Boolean = false) = if (kind != "Episode") listOf(title, kind, meta, playbackAccessibility).filter(String::isNotEmpty).joinToString(", ")
@@ -80,10 +82,15 @@ internal fun ProviderReference.presentation(rating: Rating?, score: String): Pro
         else -> true
     } })
 
-internal class CoreStore(endpoint: String, userId: String, private val settingsStore: SettingsStore) {
-    private val config = ClientConfig(endpoint, userId, 3000u)
-    val client = Client(config.copy(timeoutMs = 15_000u))
-    fun profileClient() = Client(config)
+internal class CoreStore(endpoint: String, private val userId: String, private val settingsStore: SettingsStore, private val token: String) {
+    private val config = ClientConfig(endpoint, "", 3000u)
+    private fun scoped(config: ClientConfig): Client {
+        require(userId.isNotBlank() && token.isNotBlank())
+        val base = Client(config)
+        return try { base.withSession(userId, token) } finally { base.close() }
+    }
+    val client = scoped(config.copy(timeoutMs = 15_000u))
+    fun profileClient() = scoped(config)
     var pendingProfileSource by mutableStateOf<String?>(null)
     var homeRows by mutableStateOf(emptyList<HomeSection>())
     val artworkRequests = ArtworkRequests { url: String ->
@@ -119,39 +126,49 @@ internal class CoreStore(endpoint: String, userId: String, private val settingsS
     fun libraryId(selection: String) = selection.takeUnless { it == "all" }.orEmpty()
     fun requestScope(selection: String) = SourceLibraryScope(preferences.scope?.sourceId.orEmpty(), libraryId(selection))
     fun libraryTitle(selection: String) = libraries.resolveLibrary(selection)?.title.orEmpty()
-    suspend fun bootstrap(scope: SourceLibraryScope) = readOperation {
+    suspend fun bootstrap(scope: SourceLibraryScope) = readOperation { coroutineScope {
         val request = bootstrapRequests.next()
-        val caps = coreRequest { client.getSearchCapabilities() }.let { it.copy(types = it.types.map { type -> type.replaceFirstChar(Char::uppercase) }) }
+        val capabilitiesRead = async { coreRequest { client.getSearchCapabilities() } }
+        val homeRead = async {
+            coreRequest { client.getHome(scope) }.map {
+                HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }, it.id)
+            }
+        }
         val libraries = collectPages { token -> coreRequest { client.listLibraries(scope.sourceId, org.screenroom.core.Page(100u, token)) }.let { it.libraries to it.nextPageToken } }
+        val caps = capabilitiesRead.await().let { it.copy(types = it.types.map { type -> type.replaceFirstChar(Char::uppercase) }) }
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
         val source = caps.allowedSource(preferences.source)
         if (source.isNotEmpty() && source != preferences.source) update(source = source)
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
-        capabilities = caps
-        this.libraries = listOf(MediaLibrary("all", "All libraries")) + libraries
-        val rows = coreRequest { client.getHome(scope) }.map { HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }, it.id) }
+        val rows = homeRead.await()
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
+        capabilities = caps
+        this@CoreStore.libraries = listOf(MediaLibrary("all", "All libraries")) + libraries
         homeRows = rows
         homeScope = scope
-    }
-    suspend fun detail(id: String, library: String): TitleDetail = readOperation {
+    } }
+    suspend fun detail(id: String, library: String, parents: Boolean = true): TitleDetail = readOperation { coroutineScope {
         val request = profileRequests.capture()
         val scope = requestScope(library)
         val item = coreRequest { client.getItem(id, scope) }.ui()
-        val ancestors = loadParentChain(item, { it.id }, { it.parent }) { coreRequest { client.getItem(it, scope) }.ui() }
+        val ancestors = async {
+            if (parents) loadParentChain(item, { it.id }, { it.parent }) { coreRequest { client.getItem(it, scope) }.ui() }
+            else emptyList()
+        }
         val credits = collectPages { token ->
             val result = coreRequest { client.listCredits(id, org.screenroom.core.Page(100u, token), scope) }
             result.credits to result.nextPageToken
         }
         val (cast, crew) = credits.partition { it.department.equals("cast", true) }
         val full = item.copy(cast = cast, crew = crew)
+        val chain = ancestors.await()
         currentCoroutineContext().ensureActive()
         if (!profileRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
-        TitleDetail(full, ancestors)
-    }
+        TitleDetail(full, chain)
+    } }
     suspend fun update(types: Set<String>? = null, methods: Methods? = null, source: String? = null, library: String? = null) = preferenceLock.withLock {
         saving = true
         try {

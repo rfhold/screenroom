@@ -299,7 +299,7 @@ SCREENROOM_BACKEND_ATTACH=1 bash scripts/e2e.sh
 Both `SCREENROOM_API_ENDPOINT` and `SCREENROOM_E2E_API_ENDPOINT` must match the descriptor's public origin.
 The default is `http://127.0.0.1:50051`; `SCREENROOM_BACKEND_PORT` selects an explicit alternate port.
 Every family uses the same secret-free descriptor and instance UUID.
-The runner obtains `SCREENROOM_USER_ID` from the installation descriptor, not a fixed demo UUID.
+Set `SCREENROOM_USER_ID` to the UUID of a dedicated local test account. The descriptor identifies the installation. For browser runs, set `SCREENROOM_E2E_USER_NAME` to the same account's unique display name.
 That UUID and unique local-settings namespaces provide selection/isolation, not authentication.
 Android uses same-port ADB reverse. Linux joins the Compose client network through a byte-only loopback forwarder.
 The owner lock rejects concurrent root runs. Cleanup stops only invocation-owned process trees and runtime resources.

@@ -141,6 +141,10 @@ impl UserService {
         let id = local_selector(&request)?;
         self.repository.user(id).await?;
         let revision = self.repository.revision(id).await?;
+        let actor = request
+            .extensions()
+            .get::<screenroom_backend::access::Principal>()
+            .copied();
         let request = request.into_inner();
         bounded(&request.source_id)?;
         bounded(&request.jellyfin_user_id)?;
@@ -159,7 +163,13 @@ impl UserService {
                 _ => Status::unavailable("profile provider unavailable"),
             })?;
         self.repository
-            .set_current_link(id, &request.source_id, &request.jellyfin_user_id, &revision)
+            .set_current_link(
+                id,
+                &request.source_id,
+                &request.jellyfin_user_id,
+                &revision,
+                actor,
+            )
             .await?;
         let link = self
             .repository
@@ -177,9 +187,15 @@ impl UserService {
     ) -> Result<ClearJellyfinLinkResponse, Status> {
         let id = local_selector(&request)?;
         self.repository.user(id).await?;
+        let actor = request
+            .extensions()
+            .get::<screenroom_backend::access::Principal>()
+            .copied();
         let source_id = request.into_inner().source_id;
         bounded(&source_id)?;
-        self.repository.clear_enabled_link(id, &source_id).await?;
+        self.repository
+            .clear_enabled_link(id, &source_id, actor)
+            .await?;
         Ok(ClearJellyfinLinkResponse { source_id })
     }
 }

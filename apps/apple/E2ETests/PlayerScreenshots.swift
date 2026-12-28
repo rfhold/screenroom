@@ -512,11 +512,14 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(app.buttons["playback.session"].exists || app.buttons["Show playback controls"].exists,
                        "Preserve pre-existing playback; coordinator must release it first")
         app.launchEnvironment["SCREENROOM_API_ENDPOINT"] = endpoint
-        app.launchEnvironment["SCREENROOM_USER_ID"] = try XCTUnwrap(env["SCREENROOM_USER_ID"])
+        let fixtureAccount = try XCTUnwrap(env["SCREENROOM_USER_ID"])
         app.launchEnvironment["SCREENROOM_E2E_SETTINGS_NAMESPACE"] = settingsNamespace
         if volumeOnly || preparationOnly || absoluteSeekOnly || remoteFocusOnly { app.launchEnvironment["SCREENROOM_PLAYBACK_DIAGNOSTICS"] = "1" }
         if remoteFocusOnly { app.launchEnvironment["SCREENROOM_E2E_REMOTE_FOCUS_DIAGNOSTIC"] = "1" }
         app.launch()
+        let choice = app.buttons["signin.user.\(fixtureAccount)"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 20))
+        XCTAssertTrue(activate(choice, in: app))
         XCTAssertTrue(app.buttons["sidebar.toggle"].waitForExistence(timeout: 20))
         let card = app.buttons["card.\(item)"]
         if !card.waitForExistence(timeout: 10) {

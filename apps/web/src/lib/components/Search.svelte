@@ -320,16 +320,16 @@
   h1 { font-size: clamp(1.75rem, 4vw, 3rem); }
   .search-toolbar { margin-top: 1.5rem; }
   .query { display: flex; gap: .75rem; }
-  .field { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem; position: relative; flex: 1; min-width: 0; background: #141417; border-radius: .625rem; padding: .5rem 1rem; }
-  .field input[type='search'] { flex: 1 1 9rem; min-height: 48px; background: transparent; border: none; color: var(--text); padding: .5rem 3rem .5rem .25rem; font-size: 1.125rem; }
+  .field { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem; position: relative; flex: 1; min-width: 0; background: var(--panel); border-radius: 8px; padding: 0 .75rem; }
+  .field input[type='search'] { flex: 1 1 7rem; min-height: var(--button-height); background: transparent; border: none; color: var(--text); padding: .5rem 3rem .5rem .25rem; font-size: 1.125rem; }
   .field input::-webkit-search-cancel-button { display: none; }
-  .field .icon-button { position: absolute; right: .25rem; bottom: .625rem; background: transparent; }
+  .field .icon-button { position: absolute; right: .25rem; bottom: 0; background: transparent; }
   .chip { --portrait: 32px; max-width: calc(100% - 36px); background: #293242; color: #e3edff; border-radius: 2rem; padding: .5rem .875rem; }
   .chip span { min-width: 0; }
-  .settings { align-self: start; min-height: 64px; }
+  .settings { align-self: start; }
   .modes { display: flex; gap: .625rem; flex-wrap: wrap; margin-top: .875rem; }
-  .modes button { min-height: 48px; color: var(--soft); }
-  .modes button[aria-pressed='true'] { color: var(--you); background: var(--dots); text-shadow: var(--halo); }
+  .modes button { color: var(--soft); }
+  .modes button[aria-pressed='true']:not(:focus-visible) { color: #19160f; background: var(--selection); }
   .settings[aria-expanded='true'] { border-color: var(--you); }
   .result-status { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; color: var(--muted); margin: 1rem 0; font-size: .9375rem; }
   [role="alert"] { display: flex; align-items: center; gap: .5rem; color: var(--problem); }

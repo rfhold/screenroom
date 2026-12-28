@@ -1,6 +1,8 @@
 config:
   kubernetes:context: pantheon
   screenroom:namespace: screenroom-preview
+  screenroom:authMode: passkey
+  screenroom:generateAdminClaim: "true"
   screenroom:hostname: preview-screenroom.holdenitdown.net
   screenroom:protectData: "false"
   screenroom:jellyfinPodLabels:

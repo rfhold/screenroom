@@ -4,8 +4,12 @@ import java.net.URI
 
 const val DEFAULT_API_ENDPOINT = "https://preview-screenroom.holdenitdown.net"
 
-internal fun userSelector(endpoint: String, explicit: String?): String =
-    explicit ?: if (endpoint == DEFAULT_API_ENDPOINT) "2f0a7280-084b-55e6-7eb5-3fbec79a4075" else ""
+data class LaunchOptions(val endpoint: String = DEFAULT_API_ENDPOINT, val namespace: String = "default")
+
+fun launchOptions(debug: Boolean, extra: (String) -> String?) = if (!debug) LaunchOptions() else LaunchOptions(
+    extra("SCREENROOM_API_ENDPOINT") ?: DEFAULT_API_ENDPOINT,
+    extra("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?: "default",
+)
 
 internal fun endpointError(endpoint: String, debug: Boolean): String? {
     val uri = try { URI(endpoint) } catch (_: Exception) { return "Invalid API endpoint." }

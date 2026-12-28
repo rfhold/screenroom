@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { maintenanceServer, runId, syncJob, syncLog, syncRun, type Options } from './maintenance-server';
 import { isOperatorWrite } from './operator-wire';
+import { chooseUser } from './choose-user.mjs';
+test.beforeEach(async ({ page }) => chooseUser(page, 'Protocol user'));
 
 type Server = Awaited<ReturnType<typeof maintenanceServer>>;
 const count = (server: Server, rpc: string) => server.calls.filter(call => call.rpc === rpc).length;
@@ -116,7 +118,7 @@ scenario('a failed refresh keeps the last known state', {}, async (page, server)
 });
 scenario('an unavailable server is explained and can be tried again', {}, async (page, server) => {
   await page.goto(`${server.origin}/?screen=maintenance`);
-  await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toBeVisible();
   await expect(page.getByRole('alert')).toBeVisible();
   server.state.enabled = true;
   await button(page, 'Try again').click();
@@ -129,7 +131,7 @@ scenario('leaving during a read settles borrowed WASM', { delayedSync: true }, a
   await open(page, server);
   await expect.poll(() => count(server, 'GetSync')).toBe(1);
   await page.getByRole('link', { name: 'Home', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Maintenance', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Libraries', exact: true })).toHaveCount(0);
   server.releaseSync();
   await page.goBack();
   await expect.poll(() => count(server, 'GetSync')).toBe(2);
@@ -140,7 +142,7 @@ scenario('leaving during a read settles borrowed WASM', { delayedSync: true }, a
 scenario('arrow keys reach every control and Back leaves the page', {}, async (page, server) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(server.origin);
-  await page.getByRole('link', { name: 'Maintenance', exact: true }).focus();
+  await page.getByRole('link', { name: 'Libraries', exact: true }).focus();
   await page.keyboard.press('Enter');
   await expect(button(page, 'Sync now')).toBeVisible();
   await page.keyboard.press('ArrowRight');

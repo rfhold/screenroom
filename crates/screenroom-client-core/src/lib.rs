@@ -23,10 +23,11 @@ pub use models::*;
 mod wire {
     pub use screenroom_proto::catalog::v1::*;
     pub use screenroom_proto::user::v1::{
-        ClearJellyfinLinkRequest, ClearJellyfinLinkResponse, GetCurrentUserRequest,
+        ClearJellyfinLinkRequest, ClearJellyfinLinkResponse, ConnectRequest, GetCurrentUserRequest,
         GetCurrentUserResponse, GetJellyfinLinkRequest, GetJellyfinLinkResponse,
-        ListJellyfinProfilesRequest, ListJellyfinSourcesRequest, SetJellyfinLinkRequest,
-        SetJellyfinLinkResponse, SetWatchedRequest, WatchPlanRequest, user_service_client,
+        ListJellyfinProfilesRequest, ListJellyfinSourcesRequest, ManageRequest,
+        SetJellyfinLinkRequest, SetJellyfinLinkResponse, SetWatchedRequest, SignInRequest,
+        WatchPlanRequest, account_service_client, user_service_client,
     };
 }
 use serde::{Serialize, de::DeserializeOwned};
@@ -186,6 +187,7 @@ struct PendingEntry {
     future: Pending,
     abort: AbortHandle,
     waiters: usize,
+    account: bool,
 }
 
 struct PendingWaiter {
@@ -249,10 +251,12 @@ impl Cache {
 #[cfg_attr(not(target_arch = "wasm32"), derive(uniffi::Object))]
 pub struct Client {
     config: ClientConfig,
+    authorization: Option<tonic::metadata::AsciiMetadataValue>,
     http: reqwest::Client,
     #[cfg(not(target_arch = "wasm32"))]
     channel: Arc<tokio::sync::OnceCell<Transport>>,
     generation: AtomicU64,
+    account_generation: AtomicU64,
     cancellation: AtomicU64,
     playback_generation: AtomicU64,
     cache: Mutex<Cache>,
@@ -270,6 +274,69 @@ impl Client {
 
     #[cfg_attr(not(target_arch = "wasm32"), uniffi::constructor)]
     pub fn new(config: ClientConfig) -> Result<Arc<Self>, ClientError> {
+        Self::build(config, None)
+    }
+
+    pub fn with_session(&self, user_id: String, token: String) -> Result<Arc<Self>, ClientError> {
+        if !valid_uuid(&user_id) || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(invalid("invalid session"));
+        }
+        let mut bearer: tonic::metadata::AsciiMetadataValue = format!("Bearer {token}")
+            .parse()
+            .map_err(|_| invalid("invalid session"))?;
+        bearer.set_sensitive(true);
+        Self::build(
+            ClientConfig {
+                user_id,
+                ..self.config.clone()
+            },
+            Some(bearer),
+        )
+    }
+
+    pub async fn sign_in(
+        self: Arc<Self>,
+        action: SignInAction,
+    ) -> Result<SignInResult, ClientError> {
+        self.account("sign_in", action).await
+    }
+
+    pub async fn manage(
+        self: Arc<Self>,
+        action: AccountAction,
+    ) -> Result<AccountView, ClientError> {
+        if action.operation == "history" {
+            return self
+                .mutate("manage", serde_json::json!({"action": action}))
+                .await;
+        }
+        self.account("manage", action).await
+    }
+
+    pub async fn connect(self: Arc<Self>, action: DeviceAction) -> Result<DeviceView, ClientError> {
+        self.account("connect", action).await
+    }
+}
+
+impl Client {
+    async fn account<Q: Serialize, R: DeserializeOwned>(
+        self: Arc<Self>,
+        op: &'static str,
+        action: Q,
+    ) -> Result<R, ClientError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let key = format!("account:{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        bridge(
+            self.dedup(key, op.into(), serde_json::json!({"action": action}), false)
+                .await?,
+        )
+    }
+
+    fn build(
+        config: ClientConfig,
+        authorization: Option<tonic::metadata::AsciiMetadataValue>,
+    ) -> Result<Arc<Self>, ClientError> {
         let url = url::Url::parse(&config.endpoint).map_err(|e| invalid(e.to_string()))?;
         if !["http", "https"].contains(&url.scheme())
             || url.host_str().is_none()
@@ -303,10 +370,12 @@ impl Client {
         let http = reqwest::Client::new();
         Ok(Arc::new(Self {
             config,
+            authorization,
             http,
             #[cfg(not(target_arch = "wasm32"))]
             channel: Arc::new(tokio::sync::OnceCell::new()),
             generation: AtomicU64::new(0),
+            account_generation: AtomicU64::new(0),
             cancellation: AtomicU64::new(0),
             playback_generation: AtomicU64::new(0),
             cache: Mutex::new(Cache::default()),
@@ -316,11 +385,16 @@ impl Client {
             artwork_completion_hook: Mutex::new(None),
         }))
     }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), uniffi::export(async_runtime = "tokio"))]
+impl Client {
     pub fn cancel_all(&self) {
         self.cancellation.fetch_add(1, Ordering::SeqCst);
         let pending = if let Ok(mut c) = self.cache.lock() {
             // Cancellation and cache completion share this linearization point.
             self.generation.fetch_add(1, Ordering::SeqCst);
+            self.account_generation.fetch_add(1, Ordering::SeqCst);
             c.pending
                 .drain()
                 .map(|(_, entry)| entry.abort)
@@ -335,12 +409,22 @@ impl Client {
     /// Invalidates cached nonpersonal reads and pending reads, including personal item reads.
     /// Profile mutations use this boundary; completed item reads are never retained.
     pub fn invalidate_reads(&self) {
+        self.invalidate(false);
+    }
+    fn invalidate(&self, identity_change: bool) {
         if let Ok(mut c) = self.cache.lock() {
             self.generation.fetch_add(1, Ordering::SeqCst);
-            c.values.clear();
-            for (_, entry) in c.pending.drain() {
-                entry.abort.abort();
+            if identity_change {
+                self.account_generation.fetch_add(1, Ordering::SeqCst);
             }
+            c.values.clear();
+            c.pending.retain(|_, entry| {
+                if entry.account && !identity_change {
+                    return true;
+                }
+                entry.abort.abort();
+                false
+            });
         }
     }
     pub async fn list_jellyfin_sources(
@@ -704,8 +788,10 @@ impl Client {
             if self.cancellation.load(Ordering::SeqCst) != generation {
                 return Err(ClientError::Cancelled);
             }
-            self.invalidate_reads();
-            let _barrier = MutationBarrier(self.clone());
+            let identity_change =
+                matches!(op, "manage" | "set_jellyfin_link" | "clear_jellyfin_link");
+            self.invalidate(identity_change);
+            let _barrier = MutationBarrier(self.clone(), identity_change);
             let key = format!("mutation:{}", self.generation.load(Ordering::SeqCst));
             bridge(
                 self.clone()
@@ -758,9 +844,15 @@ impl Client {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = budget;
-            Ok(tonic_web_wasm_client::Client::new(
-                self.config.endpoint.clone(),
-            ))
+            use tonic_web_wasm_client::options::{Cache, Credentials, FetchOptions, Redirect};
+            let mut transport = tonic_web_wasm_client::Client::new(self.config.endpoint.clone());
+            transport.with_options(
+                FetchOptions::new()
+                    .redirect(Redirect::Error)
+                    .credentials(Credentials::Omit)
+                    .cache(Cache::NoStore),
+            );
+            Ok(transport)
         }
     }
     fn request<T>(&self, body: T) -> Result<tonic::Request<T>, ClientError> {
@@ -770,6 +862,9 @@ impl Client {
         #[cfg(target_arch = "wasm32")]
         if let Some(parent) = wasm::trace_parent().and_then(|value| value.parse().ok()) {
             r.metadata_mut().insert("traceparent", parent);
+        }
+        if let Some(bearer) = &self.authorization {
+            r.metadata_mut().insert("authorization", bearer.clone());
         }
         if !self.config.user_id.is_empty() {
             r.metadata_mut().insert(
@@ -816,10 +911,17 @@ impl Client {
         value: Value,
         cache: bool,
     ) -> Result<Value, ClientError> {
-        let generation = self.generation.load(Ordering::SeqCst);
+        // Pulses may already have consumed a command when a playback report refreshes reads.
+        let account = matches!(op.as_str(), "sign_in" | "manage" | "connect");
+        let epoch = if account {
+            &self.account_generation
+        } else {
+            &self.generation
+        };
+        let generation = epoch.load(Ordering::SeqCst);
         let future = {
             let mut c = self.lock()?;
-            if self.generation.load(Ordering::SeqCst) != generation {
+            if epoch.load(Ordering::SeqCst) != generation {
                 return Err(ClientError::Cancelled);
             }
             if let Some(entry) = c.pending.get_mut(&key) {
@@ -834,10 +936,12 @@ impl Client {
                 let (handle, registration) = AbortHandle::new_pair();
                 let client = Self {
                     config: self.config.clone(),
+                    authorization: self.authorization.clone(),
                     http: self.http.clone(),
                     #[cfg(not(target_arch = "wasm32"))]
                     channel: self.channel.clone(),
                     generation: AtomicU64::new(0),
+                    account_generation: AtomicU64::new(0),
                     cancellation: AtomicU64::new(0),
                     playback_generation: AtomicU64::new(0),
                     cache: Mutex::default(),
@@ -863,6 +967,7 @@ impl Client {
                         future: f.clone(),
                         abort: handle,
                         waiters: 1,
+                        account,
                     },
                 );
                 f
@@ -881,7 +986,7 @@ impl Client {
         {
             c.pending.remove(&key);
         }
-        if self.generation.load(Ordering::SeqCst) != generation {
+        if epoch.load(Ordering::SeqCst) != generation {
             return Err(ClientError::Cancelled);
         }
         if cache && let Ok(v) = &result {
@@ -956,9 +1061,9 @@ impl Client {
         if op == "art" {
             let url = value.as_str().ok_or_else(|| invalid("missing art URL"))?;
             #[cfg(target_arch = "wasm32")]
-            return Ok(Value::String(
-                STANDARD.encode(wasm::fetch_artwork(url).await?),
-            ));
+            return Ok(Value::String(STANDARD.encode(
+                wasm::fetch_artwork(url, self.authorization.as_ref()).await?,
+            )));
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let mut headers = reqwest::header::HeaderMap::new();
@@ -969,6 +1074,12 @@ impl Client {
                         headers.insert(key, value);
                     }
                 });
+                if let Some(bearer) = &self.authorization {
+                    let mut header = reqwest::header::HeaderValue::from_bytes(bearer.as_bytes())
+                        .map_err(|_| invalid("invalid session"))?;
+                    header.set_sensitive(true);
+                    headers.insert(reqwest::header::AUTHORIZATION, header);
+                }
                 let response = self
                     .http
                     .get(url)
@@ -1033,7 +1144,23 @@ impl Client {
                 bridge(response.into_inner())
             }};
         }
+        macro_rules! account_rpc {
+            ($method:ident, $req:ty) => {{
+                let body: $req = bridge(value)?;
+                let response = wire::account_service_client::AccountServiceClient::new(transport)
+                    .$method(self.request(body)?)
+                    .await?;
+                bridge(response.into_inner().result.ok_or_else(|| {
+                    ClientError::InvalidResponse {
+                        reason: "missing account result".into(),
+                    }
+                })?)
+            }};
+        }
         match op {
+            "sign_in" => account_rpc!(sign_in, wire::SignInRequest),
+            "manage" => account_rpc!(manage, wire::ManageRequest),
+            "connect" => account_rpc!(connect, wire::ConnectRequest),
             "watch_plan" => rpc!(
                 user_service_client,
                 UserServiceClient,
@@ -1158,7 +1285,7 @@ impl Client {
         }
     }
 }
-struct MutationBarrier(Arc<Client>);
+struct MutationBarrier(Arc<Client>, bool);
 struct MutationAdmission(Arc<Client>);
 impl Drop for MutationAdmission {
     fn drop(&mut self) {
@@ -1167,7 +1294,7 @@ impl Drop for MutationAdmission {
 }
 impl Drop for MutationBarrier {
     fn drop(&mut self) {
-        self.0.invalidate_reads();
+        self.0.invalidate(self.1);
     }
 }
 

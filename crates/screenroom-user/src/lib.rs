@@ -1,13 +1,138 @@
+mod devices;
+mod household;
 mod profiles;
 pub mod progress;
 pub mod repository;
+mod signin;
 mod watch_actions;
 pub mod watched;
 
 use repository::{Repository, uuid};
+use screenroom_backend::access::{self, Principal};
 use screenroom_observability::telemetry::rpc_layer;
 use screenroom_proto::user::{internal::v1 as internal, v1::*};
 use tonic::{Request, Response, Status};
+
+impl UserService {
+    async fn principal<T>(&self, request: &Request<T>) -> Result<Principal, Status> {
+        access::authorize(
+            self.repository.pool(),
+            &request.metadata().clone().into_headers(),
+        )
+        .await
+    }
+
+    async fn personal<T>(
+        &self,
+        mut request: Request<T>,
+        profiles: bool,
+    ) -> Result<Request<T>, Status> {
+        let mut headers = request.metadata().clone().into_headers();
+        let actor = access::bind(self.repository.pool(), &mut headers).await?;
+        if profiles && !actor.admin {
+            return Err(Status::permission_denied(
+                "Ask a server administrator to manage profiles",
+            ));
+        }
+        *request.metadata_mut() = tonic::metadata::MetadataMap::from_headers(headers);
+        request.extensions_mut().insert(actor);
+        Ok(request)
+    }
+}
+
+#[tonic::async_trait]
+impl account_service_server::AccountService for UserService {
+    async fn sign_in(
+        &self,
+        request: Request<SignInRequest>,
+    ) -> Result<Response<SignInResponse>, Status> {
+        let actor = if request.metadata().contains_key("authorization") {
+            Some(self.principal(&request).await?)
+        } else {
+            None
+        };
+        let action = request
+            .into_inner()
+            .action
+            .ok_or_else(|| Status::invalid_argument("Missing action"))?;
+        let result = signin::sign_in(self.repository.pool(), actor.as_ref(), action).await?;
+        Ok(Response::new(SignInResponse {
+            result: Some(result),
+        }))
+    }
+
+    async fn manage(
+        &self,
+        request: Request<ManageRequest>,
+    ) -> Result<Response<ManageResponse>, Status> {
+        let actor = self.principal(&request).await?;
+        let action = request
+            .into_inner()
+            .action
+            .ok_or_else(|| Status::invalid_argument("Missing action"))?;
+        let action = if action.operation == "profile" {
+            if !actor.admin {
+                return Err(Status::permission_denied("Administrator required"));
+            }
+            let target = uuid(&action.target)?;
+            let mode = access::mode().map_err(|_| access::required())?;
+            let valid: bool = screenroom_backend::sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM identity.accounts a JOIN identity.users u ON u.id=a.user_id
+                 WHERE a.user_id=$1 AND a.mode=$2 AND u.state='enabled')"
+            ).bind(target).bind(mode).fetch_one(self.repository.pool()).await
+                .map_err(|_| Status::unavailable("Account storage unavailable"))?;
+            if !valid {
+                return Err(Status::not_found("Account unavailable"));
+            }
+            let mut metadata = tonic::metadata::MetadataMap::new();
+            metadata.insert(
+                screenroom_proto::LOCAL_USER_ID_METADATA_KEY,
+                target.to_string().parse().unwrap(),
+            );
+            if action.profile_id.is_empty() {
+                let mut req = Request::new(ClearJellyfinLinkRequest {
+                    source_id: action.value,
+                });
+                *req.metadata_mut() = metadata;
+                req.extensions_mut().insert(actor);
+                profiles::deadline(self.unlink(req)).await?;
+            } else {
+                let mut req = Request::new(SetJellyfinLinkRequest {
+                    source_id: action.value,
+                    jellyfin_user_id: action.profile_id,
+                });
+                *req.metadata_mut() = metadata;
+                req.extensions_mut().insert(actor);
+                profiles::deadline(self.select_profile(req)).await?;
+            }
+            AccountAction {
+                operation: "view".into(),
+                ..Default::default()
+            }
+        } else {
+            action
+        };
+        let result = household::manage(self.repository.pool(), &actor, action).await?;
+        Ok(Response::new(ManageResponse {
+            result: Some(result),
+        }))
+    }
+
+    async fn connect(
+        &self,
+        request: Request<ConnectRequest>,
+    ) -> Result<Response<ConnectResponse>, Status> {
+        let actor = self.principal(&request).await?;
+        let action = request
+            .into_inner()
+            .action
+            .ok_or_else(|| Status::invalid_argument("Missing action"))?;
+        let result = devices::connect(self.repository.pool(), &actor, action).await?;
+        Ok(Response::new(ConnectResponse {
+            result: Some(result),
+        }))
+    }
+}
 
 #[derive(Clone)]
 pub struct UserService {
@@ -39,6 +164,7 @@ impl user_service_server::UserService for UserService {
         &self,
         request: Request<WatchPlanRequest>,
     ) -> Result<Response<WatchPlanResponse>, Status> {
+        let request = self.personal(request, false).await?;
         let user = local_selector(&request)?;
         let body = request.into_inner();
         let selection = watch_actions::selection(user, body.id, body.scope)?;
@@ -57,12 +183,24 @@ impl user_service_server::UserService for UserService {
         &self,
         request: Request<SetWatchedRequest>,
     ) -> Result<Response<SetWatchedResponse>, Status> {
+        let request = self.personal(request, false).await?;
+        let actor = request
+            .extensions()
+            .get::<Principal>()
+            .copied()
+            .ok_or_else(access::required)?;
         let user = local_selector(&request)?;
         let body = request.into_inner();
         let selection = watch_actions::selection(user, body.id, body.scope)?;
         let (updated, failed) =
             screenroom_backend::watched::WatchedRepository::new(self.repository.pool().clone())
-                .set_watched(&self.connections, &selection, &body.token, body.watched)
+                .set_watched(
+                    &self.connections,
+                    &selection,
+                    &body.token,
+                    body.watched,
+                    actor,
+                )
                 .await
                 .map_err(watch_actions::status)?;
         Ok(Response::new(SetWatchedResponse { updated, failed }))
@@ -71,12 +209,14 @@ impl user_service_server::UserService for UserService {
         &self,
         request: Request<ListJellyfinSourcesRequest>,
     ) -> Result<Response<ListJellyfinSourcesResponse>, Status> {
+        let request = self.personal(request, false).await?;
         self.sources(request).await.map(Response::new)
     }
     async fn list_jellyfin_profiles(
         &self,
         request: Request<ListJellyfinProfilesRequest>,
     ) -> Result<Response<ListJellyfinProfilesResponse>, Status> {
+        let request = self.personal(request, true).await?;
         profiles::deadline(self.profiles(request))
             .await
             .map(Response::new)
@@ -85,12 +225,14 @@ impl user_service_server::UserService for UserService {
         &self,
         request: Request<GetJellyfinLinkRequest>,
     ) -> Result<Response<GetJellyfinLinkResponse>, Status> {
+        let request = self.personal(request, false).await?;
         self.read_link(request).await.map(Response::new)
     }
     async fn set_jellyfin_link(
         &self,
         request: Request<SetJellyfinLinkRequest>,
     ) -> Result<Response<SetJellyfinLinkResponse>, Status> {
+        let request = self.personal(request, true).await?;
         profiles::deadline(self.select_profile(request))
             .await
             .map(Response::new)
@@ -99,13 +241,15 @@ impl user_service_server::UserService for UserService {
         &self,
         request: Request<ClearJellyfinLinkRequest>,
     ) -> Result<Response<ClearJellyfinLinkResponse>, Status> {
+        let request = self.personal(request, true).await?;
         self.unlink(request).await.map(Response::new)
     }
     async fn get_current_user(
         &self,
         request: Request<GetCurrentUserRequest>,
     ) -> Result<Response<GetCurrentUserResponse>, Status> {
-        let user = self.repository.user(local_selector(&request)?).await?;
+        let id = self.principal(&request).await?.user_id;
+        let user = self.repository.user(id).await?;
         Ok(Response::new(GetCurrentUserResponse {
             user: Some(User {
                 id: user.id.to_string(),
@@ -138,6 +282,7 @@ pub async fn serve(
         .allow_headers(
             [
                 "content-type",
+                "authorization",
                 "x-grpc-web",
                 "x-user-agent",
                 "grpc-timeout",
@@ -155,6 +300,10 @@ pub async fn serve(
         .layer(tonic_web::GrpcWebLayer::new())
         .layer(screenroom_observability::telemetry::RpcStatusLayer)
         .layer(rpc_layer())
+        .add_service(
+            account_service_server::AccountServiceServer::new(service.clone())
+                .max_decoding_message_size(64 * 1024),
+        )
         .add_service(user_service_server::UserServiceServer::new(service))
         .serve_with_incoming_shutdown(
             tokio_stream::wrappers::TcpListenerStream::new(listener),

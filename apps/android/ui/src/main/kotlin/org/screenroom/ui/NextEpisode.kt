@@ -82,9 +82,10 @@ internal fun EpisodePlayback(
     val candidate = next
     fun available() = current() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     fun dismiss() { autoplay.cancel(); exit() }
-    LaunchedEffect(loaded) {
+    val automatic = LocalAccount.current.view.effective?.autoplay != "off"
+    LaunchedEffect(loaded, automatic) {
         if (!available() || loaded && candidate == null) exit()
-        else if (candidate != null) autoplay.countdown(::available) { play(candidate) }
+        else if (automatic && candidate != null) autoplay.countdown(::available) { play(candidate) }
     }
     val entry = remember { FocusRequester() }
     val keyboard = keyboardNavigation()
@@ -102,8 +103,10 @@ internal fun EpisodePlayback(
                 candidate != null -> {
                     Heading(candidate.title)
                     Label(candidate.meta, muted = true)
-                    Label("Playing in ${autoplay.remaining} seconds")
-                    DotLevel(autoplay.remaining / 10f)
+                    if (automatic) {
+                        Label("Playing in ${autoplay.remaining} seconds")
+                        DotLevel(autoplay.remaining / 10f)
+                    }
                     Action("Play now", Modifier.focusRequester(entry), icon = Symbol.PLAY, primary = true) {
                         autoplay.start(::available) { play(candidate) }
                     }

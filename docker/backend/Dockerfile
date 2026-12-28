@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.revision=$REVISION
 FROM service-runtime AS catalog
 COPY --from=build-catalog /src/target/release/screenroom-catalog /usr/local/bin/
 FROM service-runtime AS user
-COPY --from=build-user /src/target/release/screenroom-user /src/target/release/screenroom-user-init /usr/local/bin/
+COPY --from=build-user /src/target/release/screenroom-user /usr/local/bin/
 FROM service-runtime AS worker
 COPY --from=build-worker /src/target/release/screenroom-index-worker /usr/local/bin/
 FROM service-runtime AS playback-gateway
@@ -40,4 +40,4 @@ FROM service-runtime AS index-operator
 COPY --from=build-index-operator /src/target/release/screenroom-index-operator /usr/local/bin/
 
 FROM runtime-base AS runtime
-COPY --from=build-local /src/target/release/screenroom-catalog /src/target/release/screenroom-user /src/target/release/screenroom-user-init /src/target/release/screenroom-index-worker /src/target/release/screenroom-index-operator /src/target/release/screenroom-playback-gateway /usr/local/bin/
+COPY --from=build-local /src/target/release/screenroom-catalog /src/target/release/screenroom-user /src/target/release/screenroom-index-worker /src/target/release/screenroom-index-operator /src/target/release/screenroom-playback-gateway /usr/local/bin/

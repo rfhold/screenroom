@@ -1,14 +1,18 @@
 :root {
   color-scheme: dark;
-  --background: #000;
-  --surface: #09090b;
-  --raised: #111114;
-  --hover: #17181b;
-  --border: #1c1d20;
+  --background: #050608;
+  --sidebar: #090a0d;
+  --surface: #111216;
+  --raised: #1d1e23;
+  --hover: #292a30;
+  --border: #2c2d33;
+  --button-height: 46px;
+  --selection: radial-gradient(circle, #39250428 1.25px, transparent 1.7px) 50% / 6px 6px, #fff4de;
+  --panel: linear-gradient(100deg, var(--raised) 10%, transparent 110%), var(--unlit), var(--surface);
   --control: #4a4d55;
-  --text: #f1f3f7;
+  --text: #faf7f1;
   --soft: #c4c7cd;
-  --muted: #9599a2;
+  --muted: #b2b3bd;
   /* Where the person is. */
   --you: #faf5eb;
   /* What the system reports. */
@@ -19,7 +23,7 @@
   --unlit: radial-gradient(circle, rgb(255 255 255 / .07) 1px, transparent 1.4px) 50% / 6px 6px;
   --halo: 0 0 3px #000, 0 0 3px #000, 0 0 5px #000, 0 0 8px #000;
   --gutter: clamp(1.5rem, 3vw, 3.5rem);
-  --gap: clamp(1rem, 1.4vw, 1.5rem);
+  --gap: 18px;
   --card: clamp(8.75rem, 8vw + 4rem, 15rem);
   --bar: 0px;
   font-family: 'Noto Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -38,11 +42,11 @@ button, .button {
   align-items: center;
   justify-content: center;
   gap: .5rem;
-  min-height: 44px;
+  min-height: var(--button-height);
   padding: .625rem 1rem;
   border: 1px solid var(--border);
-  border-radius: .625rem;
-  background: var(--raised);
+  border-radius: 8px;
+  background: var(--panel);
   color: var(--text);
   font-size: .9375rem;
   font-weight: 500;
@@ -59,10 +63,10 @@ button[aria-disabled='true']:focus-visible { opacity: 1; color: var(--muted); }
 input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select {
   min-width: 0;
   max-width: 100%;
-  min-height: 44px;
-  background: var(--surface);
+  min-height: var(--button-height);
+  background: var(--panel);
   border: 1px solid var(--control);
-  border-radius: .625rem;
+  border-radius: 8px;
   padding: .625rem .75rem;
 }
 input::placeholder { color: var(--muted); opacity: 1; }
@@ -80,8 +84,11 @@ summary, label:has(input:enabled) { cursor: pointer; }
 .icon-button:focus-visible { background: radial-gradient(circle, var(--raised) 45%, transparent 85%), var(--dots), var(--raised); }
 :is(.dot-focus, button, .button, summary):focus-visible svg { filter: drop-shadow(0 0 2px #000) drop-shadow(0 0 3px #000); }
 main:focus { outline: none; }
+[data-scroll-buttons] { display: flex; gap: .625rem; }
+[data-scroll-buttons] button { border-radius: 50%; background: var(--raised); border-color: var(--border); }
+[data-scroll-buttons] [aria-disabled="true"]:not(:focus) { opacity: .25; }
 
-.plate { background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; }
+.plate { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 
 /* Rows of dots, lit up to the inner width. */
 .level { --pitch: 5px; position: relative; display: block; height: calc(var(--pitch) * 2); color: var(--system); }
@@ -119,9 +126,9 @@ h2 { font-size: clamp(1.125rem, 1.3vw, 1.5rem); letter-spacing: -.01em; line-hei
 .muted { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A TV at three times scale is read from a sofa. */
-@media (min-width: 60rem) and (min-resolution: 2.5dppx) { :root { font-size: 112.5%; } }
+@media (min-width: 60rem) and (min-resolution: 2.5dppx) { :root { font-size: 112.5%; --gap: 21px; --button-height: 51px; } }
 @media (max-width: 44rem) {
-  :root { --gutter: clamp(1rem, 4.6vw, 1.5rem); --gap: .875rem; --bar: calc(4.5rem + env(safe-area-inset-bottom)); }
+  :root { --gutter: clamp(1rem, 4.6vw, 1.5rem); --gap: 14px; --button-height: 44px; --bar: calc(4.5rem + env(safe-area-inset-bottom)); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(min(8.25rem, 100%), 1fr)); row-gap: 1.375rem; }
 }
 @media (forced-colors: active) {

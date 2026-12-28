@@ -9,6 +9,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerChromeTest {
+    @Test fun videoSizeScalesBothAxesAndFitResets() {
+        val chrome = PlayerChrome()
+        assertEquals(VideoSize.FIT, chrome.videoSize)
+        VideoSize.entries.drop(2).forEachIndexed { i, size ->
+            chrome.videoSize = size
+            assertEquals(192 * (11 + i), size.extent(1920))
+            assertEquals(108 * (11 + i), size.extent(1080))
+        }
+        chrome.videoSize = VideoSize.FIT
+        assertEquals(1920, chrome.videoSize.extent(1920))
+        assertEquals(1080, VideoSize.FILL.extent(1080))
+    }
     @Test fun playingIdleHidesAtThreeSeconds() = runTest {
         val chrome = PlayerChrome()
         val timer = launch { chrome.idle(true, false) }

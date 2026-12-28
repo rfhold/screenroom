@@ -378,4 +378,4 @@ Local code and documentation changes grant no live activation authority.
 Service restarts, migration application, worker activation, and provider acquisition require separate explicit approval for the exact target.
 Destructive commands require separate approval; this guide supplies no reset or volume-removal procedure.
 The shared private edge routes the operator without administrator authentication.
-The [browser security rules](index-maintenance.md#browser-boundary) retain the trusted-local, no-authentication boundary.
+The [browser security rules](index-maintenance.md#browser-boundary) require a server administrator session for operator actions.

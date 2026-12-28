@@ -1,6 +1,10 @@
 import SwiftUI
 
 struct HomeView: View {
+    @Environment(AppleSession.self) private var session
+    @Environment(\.scenePhase) private var phase
+    @State private var remoteItem: CatalogItem?
+    @State private var remoteNotice = ""
     private struct Origin {
         var screen = "Home"
         var library = "all"
@@ -55,14 +59,16 @@ struct HomeView: View {
     @State private var submittingWatch = false
     @State private var watchConfirmation: WatchChange?
     @State private var watchMessage = ""
+    @State private var watchFailed = false
+    @State private var watchRevision = 0
+    @State private var showingSynopsis = false
     @State private var watchTarget: String?
     @State private var watchGeneration = 0
     @FocusState private var navigationFocus: String?
     @State private var searchEntry = 0
     @State private var submittedSearch: CatalogNavigationKey?
 
-    init() {
-        let store = CatalogStore()
+    init(store: CatalogStore) {
         _catalog = State(initialValue: store)
         let saved = store.preferences ?? defaultSettings()
         let types = saved.types ?? SearchTypes(movie: true, series: true, episode: false)
@@ -82,8 +88,18 @@ struct HomeView: View {
             let compact = geometry.size.width < 600
             Group {
                 if screen == "Settings" {
-                    JellyfinProfileView(profile: catalog.jellyfinProfile, width: geometry.size.width) {
+                    JellyfinProfileView(profile: catalog.jellyfinProfile, width: geometry.size.width, back: {
                         restore(profileOrigin)
+                    }) {
+                        Text("Media types for new searches").font(ScreenroomTheme.section)
+                        if catalog.capabilities != nil {
+                            typeChoices
+                        } else if catalog.loading {
+                            CatalogSkeleton(shape: .settings, rows: 3)
+                        } else {
+                            Text(catalog.error.isEmpty ? "Search options unavailable." : catalog.error)
+                            Button("Retry", action: reload)
+                        }
                     }
                 } else if compact {
                     VStack(spacing: 0) {
@@ -91,6 +107,7 @@ struct HomeView: View {
                         if expanded {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 6) {
+                                    browseButtons
                                     libraryButtons
                                     Divider()
                                     refreshButton
@@ -114,7 +131,8 @@ struct HomeView: View {
             .accessibilityHidden(playback != nil)
             .overlay {
                 if let playback, let playing {
-                    EpisodePlayer(playback: playback, item: playing, catalog: catalog, exit: {
+                    EpisodePlayer(playback: playback, item: playing, catalog: catalog,
+                                  autoplay: session.account?.effective?.autoplay != "off", exit: {
                         guard self.playback === playback else { return }
                         self.playback = nil
                         self.playing = nil
@@ -139,6 +157,28 @@ struct HomeView: View {
         .foregroundStyle(ScreenroomTheme.text)
         .tint(ScreenroomTheme.cream)
         .environment(catalog)
+        .sheet(item: $remoteItem) { item in
+            ScrollView {
+                VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
+                    Button("Done") { remoteItem = nil }
+                    Text("Play \(item.title) on…").font(ScreenroomTheme.section)
+                    if !session.message.isEmpty { Text(session.message) }
+                    DevicePane(item: item)
+                }.padding(ScreenroomTheme.inset)
+            }.buttonStyle(DotButtonStyle()).preferredColorScheme(.dark)
+        }
+        .alert("Remote playback", isPresented: Binding(get: { !remoteNotice.isEmpty }, set: { if !$0 { remoteNotice = "" } })) {
+            Button("OK") { remoteNotice = "" }
+        } message: { Text(remoteNotice) }
+        .task(id: phase) {
+            guard phase == .active, session.account != nil else { return }
+            while !Task.isCancelled, session.catalog === catalog {
+                if let command = await session.pulse(presence(), from: catalog) {
+                    await receive(command)
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
         .task(id: episodeCreditRequest) {
             guard let request = episodeCreditRequest else { creditResult = nil; return }
             do {
@@ -151,11 +191,11 @@ struct HomeView: View {
                 creditResult = (request, [], message)
             }
         }
-        .task(id: "\(viewKey)|\(refresh)|\(catalog.jellyfinProfile.revision)") {
+        .task(id: "\(viewKey)|\(refresh)|\(watchRevision)|\(catalog.jellyfinProfile.revision)") {
             let requested = viewKey
             let requestedRefresh = refresh
             let refreshing = requestedRefresh > completedRefresh
-            let previousCount = refreshing && requested.itemID == catalog.detail?.id ? catalog.children.count : 0
+            let previousCount = requested.itemID == catalog.detail?.id ? catalog.children.count : 0
             if refreshing { status = "" }
             if requested.screen == "Search" && requested.itemID.isEmpty { settled = nil }
             let accepted = await catalog.visit(requested, options: options, forceBootstrap: refreshing)
@@ -164,7 +204,7 @@ struct HomeView: View {
                     let selectedEpisode = self.selectedEpisode
                     await catalog.revealEpisode(selectedEpisode, season: season.id, minimumCount: previousCount)
                     guard !Task.isCancelled, requested == viewKey else { return }
-                    if playback == nil && selectedEpisode == self.selectedEpisode { episodeAnchor = selectedEpisode }
+                    if playback == nil && previousCount == 0 && selectedEpisode == self.selectedEpisode { episodeAnchor = selectedEpisode }
                 }
                 if screen == "Search" && path.isEmpty {
                     settled = requested
@@ -308,7 +348,7 @@ struct HomeView: View {
 
     private func go(_ destination: String) {
         if destination == "Settings" && screen != destination { profileOrigin = origin }
-        if destination == "Home" { library = "all" }
+        if destination == "Home" || CatalogItem.browseKinds[destination] != nil { library = "all" }
         expanded = false
         screen = destination
         setPath([])
@@ -317,20 +357,13 @@ struct HomeView: View {
 
     private func open(_ item: CatalogItem, row: String? = nil) {
         if item.isSeasonChild(of: path.last) {
-            if selectedEpisode == item.id { backToParent(); return }
+            if selectedEpisode == item.id { return }
             cancelWatch()
             pageFocus = nil
             selectedEpisode = item.id
             episodeHint = item
-            #if os(tvOS) || os(macOS)
-            if navigationFocus == "card.\(item.id)" {
-                episodeAnchor = nil
-                catalog.navigationMemory.remember(viewKey, focus: navigationFocus)
-                return
-            }
-            #endif
-            catalog.navigationMemory.remember(viewKey, focus: "detail.play")
-            episodeAnchor = item.id
+            episodeAnchor = nil
+            catalog.navigationMemory.remember(viewKey, focus: "card.\(item.id)")
             return
         }
         if failedOpen?.id != item.id || row != nil {
@@ -420,7 +453,7 @@ struct HomeView: View {
     }
 
     private func menuButton(_ title: String, _ icon: String, libraryID: String? = nil, testName: String? = nil, bottom: Bool = false, action: @escaping () -> Void) -> some View {
-        let selected = libraryID.map { screen == "Library" && library == $0 } ?? (screen == title)
+        let selected = libraryID.map { screen == "Library" && library == $0 } ?? (screen == title || (title == "Libraries" && screen == "Library"))
         let identifier = "menu.\(testName ?? title)"
         let horizontal = expanded && !bottom
         return Button(action: action) {
@@ -428,7 +461,6 @@ struct HomeView: View {
                 if horizontal {
                     HStack(spacing: 12) {
                         Image(systemName: icon).frame(width: 24 * ScreenroomTheme.scale)
-                            .opacity(libraryID != nil && libraryID != "all" ? 0 : 1)
                         Text(title).multilineTextAlignment(.leading).lineLimit(2)
                         Spacer(minLength: 0)
                         if selected { SelectionDot() }
@@ -460,6 +492,15 @@ struct HomeView: View {
         #endif
     }
 
+    private var browseButtons: some View {
+        Group {
+            menuButton("Movies", "film.fill") { go("Movies") }
+            menuButton("Shows", "tv.fill") { go("Shows") }
+            menuButton("Collections", "rectangle.stack.fill") { go("Collections") }
+            menuButton("Libraries", "books.vertical.fill") { go("Libraries") }
+        }
+    }
+
     private var libraryButtons: some View {
         Group {
             menuButton("All libraries", "square.grid.2x2.fill", libraryID: "all") { library = "all"; go("Library") }
@@ -482,13 +523,13 @@ struct HomeView: View {
         HStack(spacing: 2) {
             menuButton("Home", "house", bottom: true) { go("Home") }
             menuButton("Search", "magnifyingglass", testName: "Search titles", bottom: true) { startSearch() }
-            menuButton("Libraries", "square.grid.2x2.fill", libraryID: library, bottom: true) { expanded.toggle() }
+            menuButton("Libraries", "books.vertical.fill", bottom: true) { expanded.toggle() }
             .accessibilityLabel(expanded ? "Collapse sidebar" : "Expand sidebar")
-            .accessibilityHint("Libraries and refresh")
+            .accessibilityHint("Movies, shows, collections, libraries and refresh")
             .accessibilityIdentifier("sidebar.toggle")
             menuButton("Settings", "gearshape.fill", bottom: true) { go("Settings") }
         }
-        .padding(6).background(ScreenroomTheme.content)
+        .padding(6).background(ScreenroomTheme.surface)
         .overlay(alignment: .top) { ScreenroomTheme.hairline.frame(height: 1) }
     }
 
@@ -499,23 +540,21 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     menuButton("Home", "house") { go("Home") }
                     menuButton("Search", "magnifyingglass", testName: "Search titles") { startSearch() }
-                    if !expanded {
-                        menuButton("Libraries", "square.grid.2x2.fill", libraryID: library, testName: "All libraries") { expanded = true }
-                    } else {
-                        libraryButtons
-                    }
+                    browseButtons
+                    if expanded && screen != "Libraries" { libraryButtons }
                     ScreenroomTheme.hairline.frame(height: 1).padding(10)
-                    menuButton("Settings", "gearshape.fill") { go("Settings") }
                 }
             }
             if expanded {
                 refreshButton
             }
+            menuButton("Settings", "gearshape.fill") { go("Settings") }
         }
         .padding(.horizontal, 8 * ScreenroomTheme.scale)
         .padding(.vertical, 16 * ScreenroomTheme.scale)
         .frame(width: ScreenroomTheme.railWidth(expanded))
         .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(ScreenroomTheme.surface.ignoresSafeArea())
         .overlay(alignment: .trailing) { ScreenroomTheme.hairline.frame(width: 1) }
         #if os(tvOS) || os(macOS)
         .focusSection()
@@ -580,13 +619,11 @@ struct HomeView: View {
                     LoadingLabel(loadingLabel).accessibilityIdentifier("core.loading")
                 }
                 if catalog.loading && path.isEmpty && screen != "Search" && catalog.rows.isEmpty && catalog.items.isEmpty {
-                    let count = compact ? 3 : 5
-                    HStack(spacing: 14) {
-                        ForEach(0..<count, id: \.self) { _ in
-                            DotActivity(placeholder: true).aspectRatio(2.0 / 3, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: ScreenroomTheme.radius))
-                        }
-                    }.accessibilityHidden(true)
+                    if screen == "Libraries" {
+                        if catalog.libraries.isEmpty { CatalogSkeleton(shape: .settings, rows: 4) }
+                    } else {
+                        CatalogSkeleton(compact: compact, rows: 2)
+                    }
                 }
                 if !path.isEmpty {
                     breadcrumbs
@@ -597,13 +634,10 @@ struct HomeView: View {
                     }
                 } else if screen == "Home" {
                     home(compact: compact)
-                } else if screen == "Library" {
-                    heading(catalog.libraryTitle(library))
-                    grid(catalog.items, compact: compact)
-                    if catalog.items.isEmpty && !catalog.loading && catalog.error.isEmpty {
-                        Text("No titles in this library.").foregroundStyle(.secondary).accessibilityIdentifier("catalog.empty")
-                    }
-                    loadMore(search: false, shown: (catalog.items.count, "title", "titles"))
+                } else if screen == "Libraries" {
+                    libraryOverview
+                } else if screen == "Library" || CatalogItem.browseKinds[screen] != nil {
+                    browseTitles(compact: compact)
                 } else if screen == "Search" {
                     search(compact: compact)
                 }
@@ -615,11 +649,11 @@ struct HomeView: View {
         .overlay(alignment: .top) {
             if let opening {
                 LoadingLabel("Opening \(opening)…").padding()
-                    .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: ScreenroomTheme.radius))
                     .allowsHitTesting(false)
             } else if catalog.loading && !path.isEmpty {
                 LoadingLabel(loadingLabel).padding()
-                    .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: ScreenroomTheme.radius))
                     .accessibilityIdentifier("core.loading").allowsHitTesting(false)
             }
         }
@@ -657,7 +691,6 @@ struct HomeView: View {
             let initialFocus = navigationFocus
             if path.last?.kind == "Season" {
                 episodePosition = id
-                restorationReader.scrollTo("season.episodes", anchor: .top)
             } else { restorationReader.scrollTo(id, anchor: .center) }
             Task { @MainActor in
                 await Task.yield()
@@ -672,6 +705,49 @@ struct HomeView: View {
         #if os(tvOS)
         .focusSection()
         #endif
+        }
+    }
+
+    private var libraryOverview: some View {
+        let libraries = catalog.libraries.filter { $0.id != "all" }
+        return VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
+            heading("Libraries")
+            refreshButton.disabled(catalog.loading)
+            if let account = session.account {
+                ForEach(account.libraries, id: \.id) { library in
+                    Text([library.name, library.status, library.lastSync].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(ScreenroomTheme.caption)
+                }
+            }
+            if libraries.isEmpty && !catalog.loading && catalog.error.isEmpty {
+                Text("No libraries are available.").accessibilityIdentifier("catalog.empty")
+            } else if !libraries.isEmpty {
+                Text("\(libraries.count) available").foregroundStyle(ScreenroomTheme.muted)
+                ForEach(libraries, id: \.id) { value in
+                    Button { library = value.id; go("Library") } label: {
+                        HStack {
+                            Label(value.title, systemImage: "books.vertical.fill")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                    }.accessibilityIdentifier("library.open.\(value.id)")
+                }
+                Button("All libraries") { library = "all"; go("Library") }
+            }
+        }
+    }
+
+    private func browseTitles(compact: Bool) -> some View {
+        let titles = catalog.titles(for: screen)
+        return VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
+            heading(screen == "Library" ? catalog.libraryTitle(library) : screen)
+            grid(titles, compact: compact)
+            if titles.isEmpty && !catalog.loading && !catalog.pageLoading && catalog.error.isEmpty && catalog.pageError.isEmpty {
+                Text(!catalog.itemPage.token.isEmpty ? "No matches on the pages loaded so far." :
+                    screen == "Library" ? "No titles in this library." : "No \(screen.lowercased()) in the catalog.")
+                    .foregroundStyle(.secondary).accessibilityIdentifier("catalog.empty")
+            }
+            loadMore(search: false, shown: (titles.count, "title", "titles"))
         }
     }
 
@@ -692,8 +768,8 @@ struct HomeView: View {
                     }
                     if !row.items.isEmpty {
                         ScrollViewReader { reader in
-                            ScrollView(.horizontal) {
-                                LazyHStack(alignment: .top, spacing: 16 * ScreenroomTheme.scale) {
+                            CatalogRail {
+                                LazyHStack(alignment: .top, spacing: ScreenroomTheme.gap) {
                                     ForEach(row.items.map(CatalogItem.init)) { item in
                                         card(item, width: resume ? (compact ? 252 : ScreenroomTheme.wideWidth) : (compact ? 136 : ScreenroomTheme.posterWidth), row: rowID, resume: resume)
                                     }
@@ -735,7 +811,7 @@ struct HomeView: View {
     }
 
     private var breadcrumbs: some View {
-        ScrollView(.horizontal) {
+        CatalogRail {
             HStack {
                 Button { backToParent() } label: {
                     HStack(spacing: 8) {
@@ -822,7 +898,7 @@ struct HomeView: View {
 
     private func grid(_ items: [CatalogItem], compact: Bool, parent: CatalogItem? = nil) -> some View {
         let minimum = parent?.kind == "Season" ? (compact ? 232 : ScreenroomTheme.wideWidth * 0.84) : (compact ? 130 : ScreenroomTheme.posterWidth)
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 18, alignment: .top)], alignment: .leading, spacing: 26) {
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: ScreenroomTheme.gap, alignment: .top)], alignment: .leading, spacing: 26) {
             ForEach(items) { item in card(item, seasonContext: item.isSeasonChild(of: parent)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -836,9 +912,6 @@ struct HomeView: View {
         let loaded = catalog.detail?.id == item.id
         let displayed = item.detailSelection(selectedEpisode, children: loaded ? catalog.children : [], hint: episodeHint)
         return VStack(alignment: .leading, spacing: 28) {
-            if item.kind == "Season", loaded {
-                episodes(compact: compact)
-            }
             if width >= 640 {
                 HStack(alignment: .top, spacing: 30) {
                     PosterView(item: displayed).id("poster.\(displayed.id)").frame(width: ScreenroomTheme.detailPosterWidth, height: ScreenroomTheme.detailPosterWidth * 1.5)
@@ -856,10 +929,20 @@ struct HomeView: View {
             }
             if loaded {
                 if item.kind == "Series" || item.kind == "Season" {
+                    if item.kind == "Season" { episodes(item, compact: compact) }
                     if item.kind == "Series" {
                         Text("Seasons").font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright)
                             .accessibilityAddTraits(.isHeader)
-                        grid(catalog.children, compact: compact, parent: item)
+                        CatalogRail {
+                            LazyHStack(alignment: .top, spacing: ScreenroomTheme.gap) {
+                                ForEach(catalog.children) { season in
+                                    card(season, width: compact ? 136 : ScreenroomTheme.posterWidth)
+                                }
+                            }.padding(8)
+                        }
+                        #if os(tvOS) || os(macOS)
+                        .focusSection()
+                        #endif
                     }
                     if catalog.children.isEmpty && !catalog.loading && catalog.error.isEmpty {
                         Text(item.kind == "Series" ? "No seasons are available." : "No episodes are available.")
@@ -867,12 +950,18 @@ struct HomeView: View {
                     }
                     if item.kind == "Series" { loadMore(search: false, shown: (catalog.children.count, "season", "seasons")) }
                 }
+                if item.kind == "Season", let record = displayed.record { ProviderRow(record: record).id(displayed.id) }
                 if displayed.isSeasonChild(of: item) {
                     episodeCredits(displayed, compact: compact)
                 } else if !catalog.credits.isEmpty {
                     portraits("Crew", catalog.credits.filter { $0.department.lowercased() != "cast" }, compact: compact)
                     portraits("Cast", catalog.credits.filter { $0.department.lowercased() == "cast" }, compact: compact)
                 }
+            } else if catalog.loading {
+                if item.kind == "Season" || item.kind == "Series" {
+                    CatalogSkeleton(shape: item.kind == "Season" ? .wide : .titles, compact: compact)
+                }
+                CatalogSkeleton(shape: .people, compact: compact)
             }
         }.frame(maxWidth: ScreenroomTheme.detailMaxWidth, alignment: .leading).id(item.id)
     }
@@ -882,23 +971,43 @@ struct HomeView: View {
                    restored: catalog.navigationMemory.focus(for: viewKey), select: pickPerson)
     }
 
-    private func episodes(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func episodes(_ season: CatalogItem, compact: Bool) -> some View {
+        let width = compact ? 146 : ScreenroomTheme.wideWidth * 0.65
+        return VStack(alignment: .leading, spacing: 6) {
             Text("Episodes").font(ScreenroomTheme.section).foregroundStyle(ScreenroomTheme.bright)
                 .accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 16 * ScreenroomTheme.scale) {
+            CatalogRail {
+                LazyHStack(alignment: .top, spacing: ScreenroomTheme.gap) {
+                    Button {
+                        cancelWatch()
+                        selectedEpisode = nil
+                        episodeHint = nil
+                        episodeAnchor = nil
+                        pageFocus = nil
+                        catalog.navigationMemory.remember(viewKey, focus: "season.overview")
+                        navigationFocus = "season.overview"
+                    } label: {
+                        VStack(alignment: .leading, spacing: 9) {
+                            PosterView(item: season).aspectRatio(16.0 / 9, contentMode: .fit)
+                                .artworkFocus(navigationFocus == "season.overview")
+                                .overlay(alignment: .topLeading) { selectionBadge(selectedEpisode == nil) }
+                            Text("Season overview").font(ScreenroomTheme.body.weight(.semibold)).lineLimit(2, reservesSpace: true)
+                        }.frame(width: width, alignment: .leading)
+                    }
+                    .buttonStyle(PosterButtonStyle()).focusEffectDisabled()
+                    .focused($navigationFocus, equals: "season.overview")
+                    .id("season.overview")
+                    .accessibilityLabel("Season overview, \(season.title)")
+                    .accessibilityIdentifier("season.overview")
+                    .accessibilityAddTraits(selectedEpisode == nil ? .isSelected : [])
                     ForEach(catalog.children) { episode in
                         let selected = selectedEpisode == episode.id
-                        card(episode, width: compact ? 146 : ScreenroomTheme.wideWidth * 0.65, seasonContext: true)
+                        card(episode, width: width, seasonContext: true)
                             .overlay(alignment: .topLeading) {
-                                if selected {
-                                    SelectionDot().padding(8).background(.black.opacity(0.9), in: Circle())
-                                        .padding(6).accessibilityHidden(true).allowsHitTesting(false)
-                                }
+                                selectionBadge(selected)
                             }
                             .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityHint(selected ? "Show season details" : "Show episode details")
+                            .accessibilityHint("Show episode details")
                     }
                 }.scrollTargetLayout().padding(8)
             }
@@ -909,6 +1018,13 @@ struct HomeView: View {
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    @ViewBuilder private func selectionBadge(_ selected: Bool) -> some View {
+        if selected {
+            SelectionDot().padding(8).background(.black.opacity(0.9), in: Circle())
+                .padding(6).accessibilityHidden(true).allowsHitTesting(false)
+        }
     }
 
     private var episodeCreditRequest: CatalogStore.EpisodeCreditRequest? {
@@ -928,7 +1044,10 @@ struct HomeView: View {
                         Button("Retry episode credits") { creditAttempt += 1 }
                             .accessibilityIdentifier("episode.credits.retry")
                     }
-                } else { LoadingLabel("Loading episode credits…") }
+                } else {
+                    LoadingLabel("Loading episode credits…")
+                    CatalogSkeleton(shape: .people, compact: compact)
+                }
             }
         }
     }
@@ -942,24 +1061,94 @@ struct HomeView: View {
 
     private func titleInfo(_ item: CatalogItem) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            heading(item.title)
+            let stable = path.last?.kind == "Season"
+            heading(item.title).lineLimit(stable ? 2 : 4, reservesSpace: stable).minimumScaleFactor(0.78)
             Text(item.year > 0 ? "\(item.kind) · \(item.year)" : item.kind)
                 .foregroundStyle(ScreenroomTheme.muted).accessibilityIdentifier("detail.kind")
-            let metadata = [item.value.subtitle, item.duration].filter { !$0.isEmpty }.joined(separator: " · ")
-            if !metadata.isEmpty { Text(metadata).foregroundStyle(ScreenroomTheme.muted) }
-            if item.kind == "Episode", !item.value.releaseDate.isEmpty {
-                Text("Aired \(item.value.releaseDate)").font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
+            let aired = item.kind == "Episode" && !item.value.releaseDate.isEmpty ? "Aired \(item.value.releaseDate)" : ""
+            let metadata = [item.value.subtitle, item.duration, aired].filter { !$0.isEmpty }.joined(separator: " · ")
+            if stable || !metadata.isEmpty {
+                Text(metadata).font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
+                    .lineLimit(2, reservesSpace: stable)
             }
-            if let record = item.record { ProviderRow(record: record) }
+            if !stable, let record = item.record { ProviderRow(record: record) }
         }
     }
 
-    private func play(_ item: CatalogItem, policy: PlaybackStartPolicy) {
+    private func presence() -> DeviceAction {
+        var action = DeviceAction.request("pulse", state: "idle")
+        action.name = AppleSession.platform
+        if let playback, let playing, let current = playback.session, !playback.closed {
+            action.sessionId = current.sessionId
+            action.itemId = playing.id
+            action.title = playing.title
+            action.state = playback.paused ? "paused" : "playing"
+            action.durationMs = UInt32(clamping: playback.duration)
+            action.positionMs = UInt32(clamping: playback.position)
+            if action.durationMs > 0 { action.positionMs = min(action.positionMs, action.durationMs) }
+        }
+        return action
+    }
+
+    private func receive(_ command: DeviceAction) async {
+        guard !Task.isCancelled, phase == .active, session.catalog === catalog else { return }
+        if command.operation == "play" {
+            guard !command.itemId.isEmpty else { return }
+            let revision = catalog.jellyfinProfile.revision
+            let navigation = navigationGeneration
+            let old = playback
+            if let old, old.closed && !old.canReleaseAfterStop { return }
+            let scope = SourceLibraryScope(sourceId: catalog.scope.sourceId, libraryId: "")
+            do {
+                let titles = try await catalog.ancestors(for: command.itemId, in: scope)
+                guard !Task.isCancelled, phase == .active, session.catalog === catalog, revision == catalog.jellyfinProfile.revision,
+                      navigation == navigationGeneration, playback === old, let title = titles.last, title.id == command.itemId,
+                      title.kind == "Movie" || title.kind == "Episode" else { return }
+                if let old {
+                    await old.close(reason: "player_exit")
+                    guard old.canReleaseAfterStop else { return }
+                }
+                guard !Task.isCancelled, phase == .active, session.catalog === catalog, revision == catalog.jellyfinProfile.revision,
+                      playback === old else { return }
+                remoteItem = nil
+                showingSynopsis = false
+                go("Home")
+                if title.isSeasonChild(of: titles.dropLast().last) {
+                    setPath(Array(titles.dropLast()))
+                    selectedEpisode = title.id
+                    episodeHint = title
+                } else { setPath(titles) }
+                play(title, policy: .resume, scope: scope)
+            } catch {
+                if !Task.isCancelled { remoteNotice = "Couldn’t open this title." }
+            }
+            return
+        }
+        guard let player = playback, !player.closed, !command.sessionId.isEmpty,
+              player.session?.sessionId == command.sessionId else { return }
+        switch command.operation {
+        case "stop":
+            await player.close(reason: "player_exit")
+            guard session.catalog === catalog, playback === player else { return }
+            if player.canReleaseAfterStop {
+                playback = nil
+                playing = nil
+                reload()
+            }
+            remoteNotice = command.message.isEmpty ? "Playback stopped remotely." : command.message
+        case "pause", "resume":
+            if player.paused != (command.operation == "pause") { await player.toggle() }
+        case "seek": await player.seek(to: Int64(command.positionMs))
+        default: break
+        }
+    }
+
+    private func play(_ item: CatalogItem, policy: PlaybackStartPolicy, scope: SourceLibraryScope? = nil) {
         guard let client = catalog.client else { return }
         cancelWatch()
         catalog.navigationMemory.remember(viewKey, focus: "detail.play")
         playing = item
-        playback = NativePlayback(client: client, itemID: item.id, scope: catalog.scope, startPolicy: policy,
+        playback = NativePlayback(client: client, itemID: item.id, scope: scope ?? catalog.scope, startPolicy: policy,
             progress: item.progress, runtime: item.value.runtime?.seconds)
     }
 
@@ -978,6 +1167,7 @@ struct HomeView: View {
         watchTarget = nil
         watchConfirmation = nil
         watchMessage = ""
+        watchFailed = false
     }
 
     private func changeWatch(_ item: CatalogItem, watched: Bool, confirmed: WatchChange? = nil) {
@@ -996,7 +1186,7 @@ struct HomeView: View {
                     if profile == catalog.jellyfinProfile.revision, scope.sourceId == catalog.scope.sourceId {
                         episodeHint = nil
                         catalog.invalidate()
-                        refresh += 1
+                        watchRevision += 1
                     }
                 }
             }
@@ -1005,8 +1195,8 @@ struct HomeView: View {
                 if let confirmed { change = confirmed }
                 else { change = try await catalog.watchChange(for: item, watched: watched) }
                 guard operation == watchGeneration, !Task.isCancelled else { return }
-                guard change.plan.count > 0 else { watchMessage = "No linked titles to update."; return }
-                if confirmed == nil && change.needsConfirmation {
+                guard change.plan.count > 0 else { watchFailed = true; watchMessage = "No linked titles to update."; return }
+                if confirmed == nil && (change.needsConfirmation || item.value.watched == nil) {
                     watchConfirmation = change
                     return
                 }
@@ -1014,81 +1204,125 @@ struct HomeView: View {
                 submittingWatch = true
                 let result = try await catalog.apply(change)
                 guard operation == watchGeneration, !Task.isCancelled else { return }
-                watchMessage = result.failed == 0 ? "Updated \(result.updated) in Jellyfin." :
-                    "Updated \(result.updated) in Jellyfin. \(result.failed) failed. Refresh before trying again."
+                watchFailed = result.failed > 0
+                watchMessage = watchFailed ? "\(result.updated) updated, \(result.failed) failed." : "\(result.updated) updated."
             } catch {
                 guard operation == watchGeneration, !Task.isCancelled else { return }
+                watchFailed = true
                 if submitted {
-                    let reason = OperationTimeout.matches(error) ? "The Jellyfin update timed out." : "Couldn’t confirm the Jellyfin update."
-                    watchMessage = "\(reason) Check watched status before trying again."
+                    watchMessage = "Update unconfirmed. Check status before retrying."
                 } else {
-                    watchMessage = OperationTimeout.matches(error) ? "Checking watched status timed out. Try again." :
-                        "Couldn’t check watched status. Check the server and linked profile."
+                    watchMessage = OperationTimeout.matches(error) ? "Status check timed out." : "Couldn’t check watched status."
                 }
             }
         }
     }
 
     private func watchActions(_ item: CatalogItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            let bulk = item.kind == "Series" || item.kind == "Season"
-            ForEach([true, false], id: \.self) { watched in
-                if bulk || item.value.watched != watched {
-                    Button(watched ? "Mark watched" : "Mark unwatched") { changeWatch(item, watched: watched) }
-                        .accessibilityIdentifier("watch.\(item.id).\(watched)")
-                        .disabled(watchTask != nil || catalog.loading || catalog.client == nil)
+        let watched = !item.watched
+        let current = watchTarget == item.id
+        let busy = current && watchTask != nil
+        let message = current ? watchMessage : ""
+        let action = item.value.watched == nil ? "Change watched status" : watched ? "Mark watched" : "Mark unwatched"
+        let icon = message.isEmpty ? (watched ? "eye.fill" : "eye.slash.fill") : watchFailed ? "exclamationmark.circle.fill" : "checkmark"
+        return Button { changeWatch(item, watched: watched) } label: {
+            Group {
+                if busy { ProgressView() }
+                else {
+                    Image(systemName: icon).font(ScreenroomTheme.body.bold())
+                        .foregroundStyle(current && watchFailed ? ScreenroomTheme.error : ScreenroomTheme.cream)
                 }
-            }
-            if watchTarget == item.id {
-                if watchTask != nil { LoadingLabel(submittingWatch ? "Updating Jellyfin…" : "Checking Jellyfin…") }
-                if !watchMessage.isEmpty { Text(watchMessage).accessibilityIdentifier("watch.result") }
-            }
+            }.frame(width: ScreenroomTheme.controlSize)
         }
-        .alert("Sync to Jellyfin", isPresented: Binding(get: { watchConfirmation?.item.id == item.id },
+        .buttonStyle(DotButtonStyle(kind: .tab))
+        .accessibilityLabel(action)
+        .accessibilityValue(busy ? "Updating" : message)
+        .accessibilityIdentifier("watch.\(item.id).\(watched)")
+        .disabled(watchTask != nil || catalog.loading || catalog.client == nil)
+        .task(id: message) {
+            guard !message.isEmpty, !watchFailed else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            if watchTarget == item.id && watchMessage == message { watchMessage = "" }
+        }
+        .alert("Change watched status?", isPresented: Binding(get: { watchConfirmation?.item.id == item.id },
             set: { if !$0 && watchConfirmation?.item.id == item.id { watchConfirmation = nil } }),
             presenting: watchConfirmation) { change in
                 Button(change.watched ? "Mark watched" : "Mark unwatched") {
                     changeWatch(item, watched: change.watched, confirmed: change)
                 }
+                if item.value.watched == nil {
+                    Button("Mark unwatched") { changeWatch(item, watched: false, confirmed: change.setting(false)) }
+                }
                 Button("Cancel", role: .cancel) {}
         } message: { change in
-            Text("This will mark \(change.plan.count) episodes of \(item.title) \(change.watched ? "watched" : "unwatched") in Jellyfin. This may reset playback progress.")
+            Text("\(item.title) · \(change.plan.count) \(change.plan.count == 1 ? "title" : "titles"). This may reset playback progress.")
         }
         #if os(tvOS)
         .tint(nil)
         #endif
     }
 
-    @ViewBuilder private func titleActions(_ item: CatalogItem) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if item.kind == "Movie" || item.kind == "Episode" {
-                let resume = item.progress.map { $0 > 0 && $0 < 100 } ?? false
-                HStack(spacing: 16) {
+    private func titleActions(_ item: CatalogItem) -> some View {
+        let stable = path.last?.kind == "Season"
+        let playable = item.kind == "Movie" || item.kind == "Episode"
+        let resume = item.progress.map { $0 > 0 && $0 < 100 } ?? false
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if playable || item.kind == "Series" || item.kind == "Season" { watchActions(item) }
+                if playable {
                     Button { play(item, policy: .resume) } label: {
                         HStack(spacing: 8) {
                             DotGlyph(symbol: "play.fill", size: 25 * ScreenroomTheme.scale)
-                            Text(resume ? "Resume" : "Play")
-                        }.frame(minHeight: ScreenroomTheme.controlSize + 4)
+                            Text(resume ? "Resume" : "Play").lineLimit(1).minimumScaleFactor(0.75)
+                        }
                     }
                     .buttonStyle(DotButtonStyle(kind: .primary))
                     .accessibilityIdentifier("detail.play")
                     .focused($navigationFocus, equals: "detail.play")
                     .id("detail.play")
                     if resume {
-                        Button("Start over") { play(item, policy: .beginning) }
+                        Button { play(item, policy: .beginning) } label: {
+                            Image(systemName: "arrow.counterclockwise").frame(width: ScreenroomTheme.controlSize)
+                        }.buttonStyle(DotButtonStyle(kind: .tab)).accessibilityLabel("Start over")
                             .focused($navigationFocus, equals: "detail.restart")
                     }
-                }
-                .disabled(catalog.client == nil || watchTask != nil || catalog.loading)
-                if resume, let progress = item.progress {
-                    HStack {
-                        Text("\(Int(progress))% complete").font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
-                        DotLevel(fraction: progress / 100).frame(maxWidth: 180).accessibilityHidden(true)
+                    if session.account != nil {
+                        Button { remoteItem = item } label: {
+                            Image(systemName: "tv").frame(minWidth: 24)
+                        }.buttonStyle(DotButtonStyle(kind: .tab))
+                            .accessibilityLabel("Play on another device")
+                            .accessibilityIdentifier("detail.remote")
                     }
                 }
+            }.disabled(catalog.client == nil || watchTask != nil || catalog.loading)
+            if watchTarget == item.id && !watchMessage.isEmpty {
+                Text(watchMessage).font(ScreenroomTheme.caption)
+                    .foregroundStyle(watchFailed ? ScreenroomTheme.error : ScreenroomTheme.status)
+                    .accessibilityIdentifier("watch.result")
+            } else if resume, let progress = item.progress {
+                HStack {
+                    Text("\(Int(progress))% complete").font(ScreenroomTheme.caption).foregroundStyle(ScreenroomTheme.muted)
+                    DotLevel(fraction: progress / 100).frame(maxWidth: 180).accessibilityHidden(true)
+                }
+            } else if stable { Text(" ").font(ScreenroomTheme.caption).accessibilityHidden(true) }
+            if stable {
+                Button { showingSynopsis = true } label: {
+                    Text(item.overview.isEmpty ? " " : item.overview).lineSpacing(4)
+                        .lineLimit(3, reservesSpace: true).multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(DotButtonStyle(kind: .row))
+                    .disabled(item.overview.isEmpty).accessibilityHidden(item.overview.isEmpty)
+                    .accessibilityHint("Read full synopsis")
+                    .sheet(isPresented: $showingSynopsis) {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Button("Close") { showingSynopsis = false }
+                            heading(item.title)
+                            ScrollView { Text(item.overview).lineSpacing(4).fixedSize(horizontal: false, vertical: true) }
+                        }.padding(ScreenroomTheme.inset)
+                    }
+            } else if !item.overview.isEmpty {
+                Text(item.overview).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
             }
-            if ["Series", "Season", "Episode", "Movie"].contains(item.kind) { watchActions(item) }
-            if !item.overview.isEmpty { Text(item.overview).lineSpacing(4).fixedSize(horizontal: false, vertical: true) }
             if item.kind == "Collection" {
                 Text("The catalog doesn’t list the titles in this collection.").foregroundStyle(ScreenroomTheme.muted)
             }
@@ -1120,6 +1354,7 @@ struct HomeView: View {
                     let count = currentItems.count
                     Task {
                         await catalog.loadMore(search: search)
+                        if key == viewKey && path.isEmpty { await catalog.findTitles(for: screen, after: count) }
                         if key == viewKey && currentItems.count > count {
                             pageFocus = currentItems[count].id
                         }
@@ -1130,13 +1365,16 @@ struct HomeView: View {
                     .accessibilityLabel(catalog.pageError.isEmpty ? "Load more" : "Retry loading more")
                     .accessibilityIdentifier("catalog.loadMore")
             }
-            if catalog.pageLoading { LoadingLabel("Loading more…") }
+            if catalog.pageLoading {
+                LoadingLabel("Loading more…")
+                CatalogSkeleton(shape: path.last?.kind == "Season" ? .wide : .titles)
+            }
         }
     }
 
     private var currentItems: [CatalogItem] {
         if !path.isEmpty { return catalog.children }
-        return screen == "Search" ? catalog.results : catalog.items
+        return screen == "Search" ? catalog.results : catalog.titles(for: screen)
     }
 
     private var searchPrompt: String {
@@ -1181,9 +1419,10 @@ struct HomeView: View {
                     .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 #endif
-                .padding(14).background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 12).frame(minHeight: ScreenroomTheme.controlSize)
+                .background { DotField().opacity(0.25).clipShape(RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius)) }
                 .overlay {
-                    RoundedRectangle(cornerRadius: 16)
+                    RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius)
                         .strokeBorder(navigationFocus == "search.query" ? ScreenroomTheme.cream : ScreenroomTheme.hairline)
                         .allowsHitTesting(false)
                 }
@@ -1238,7 +1477,7 @@ struct HomeView: View {
                         .accessibilityLabel("Clear search").accessibilityIdentifier("search.clear")
                         .focused($navigationFocus, equals: "search.clear")
                 }
-            }.padding(.horizontal, 12).padding(.vertical, 5).background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+            }.padding(.horizontal, 12).background(ScreenroomTheme.raised, in: RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius))
             if person == nil {
                 HStack(spacing: 8) {
                     ForEach(SearchMode.allCases, id: \.self) { choice in
@@ -1281,8 +1520,8 @@ struct HomeView: View {
             if mode != .people { titleSettings }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(ScreenroomTheme.hairline).allowsHitTesting(false))
+        .background(ScreenroomTheme.surface, in: RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius))
+        .overlay(RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius).strokeBorder(ScreenroomTheme.hairline).allowsHitTesting(false))
     }
 
     @ViewBuilder private var titleSettings: some View {
@@ -1334,6 +1573,8 @@ struct HomeView: View {
         } else if catalog.error.isEmpty || failedOpen != nil || !catalog.people.matches.isEmpty {
             if settled != viewKey || catalog.loading {
                 LoadingLabel("Searching…").accessibilityIdentifier("search.status")
+                if mode != .titles { CatalogSkeleton(shape: .people, compact: compact) }
+                if mode != .people { CatalogSkeleton(compact: compact, rows: 2) }
             } else {
                 if !catalog.searchDegradation.isEmpty {
                     Text("Search by meaning is unavailable. Other search methods still work.")
@@ -1380,6 +1621,7 @@ private struct EpisodePlayer: View {
     let playback: NativePlayback
     let item: CatalogItem
     let catalog: CatalogStore
+    let autoplay: Bool
     let exit: () -> Void
     let advance: (CatalogItem, [CatalogItem]?) -> Void
     @Environment(\.scenePhase) private var phase
@@ -1412,7 +1654,7 @@ private struct EpisodePlayer: View {
                         Text("Next episode").font(ScreenroomTheme.section)
                         Text([next.episode.labels().number, next.episode.title].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(ScreenroomTheme.heading).multilineTextAlignment(.center).lineLimit(3)
-                        if !countdown.dismissed {
+                        if autoplay && !countdown.dismissed {
                             Text("Playing in \(countdown.remaining) seconds").monospacedDigit()
                                 .accessibilityIdentifier("next.countdown")
                             DotLevel(fraction: Double(countdown.remaining) / 10).frame(maxWidth: 240).accessibilityHidden(true)
@@ -1421,8 +1663,8 @@ private struct EpisodePlayer: View {
                             .buttonStyle(DotButtonStyle(kind: .primary))
                             .accessibilityIdentifier("next.play")
                             .disabled(phase != .active)
-                            .task {
-                                while !Task.isCancelled && !countdown.dismissed {
+                            .task(id: autoplay) {
+                                while autoplay && !Task.isCancelled && !countdown.dismissed {
                                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                                     guard !Task.isCancelled, !departed else { return }
                                     if countdown.tick(active: phase == .active) { playNext() }
@@ -1524,10 +1766,13 @@ private struct ResumeCard: View {
 private struct WatchedBadge: View {
     let watched: Bool
     var body: some View {
-        Circle().fill(watched ? ScreenroomTheme.cream : Color.clear)
-            .overlay(Circle().strokeBorder(ScreenroomTheme.cream, lineWidth: 2 * ScreenroomTheme.scale))
-            .frame(width: 13 * ScreenroomTheme.scale, height: 13 * ScreenroomTheme.scale).padding(5)
-            .background(.black.opacity(0.84), in: Circle())
+        HStack(spacing: 3 * ScreenroomTheme.scale) {
+            ForEach(0..<3, id: \.self) { _ in
+                Circle().fill(watched ? ScreenroomTheme.cream : Color.clear)
+                    .overlay(Circle().strokeBorder(ScreenroomTheme.cream, lineWidth: ScreenroomTheme.scale))
+                    .frame(width: 7 * ScreenroomTheme.scale, height: 7 * ScreenroomTheme.scale)
+            }
+        }.padding(6).background(.black.opacity(0.84), in: Capsule())
             .padding(8).accessibilityHidden(true)
     }
 }

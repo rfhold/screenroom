@@ -15,13 +15,15 @@ All visible artwork bytes load through the core with explicit loading and failur
 An eight-request FIFO queue shares concurrent URL requests and retains a bounded byte cache. Cancellation releases queued or active work.
 The app bundles app icons, navigation glyphs, and TMDB and IMDb link logos. The core supplies catalog data, media references, and portraits.
 Movie and episode details offer native AVPlayer/AVKit playback through the shared client's public playback API.
-The apps have no authentication or direct native media-provider connection.
-Server-saved Jellyfin profile mappings select progress snapshots for the local user selector; they do not establish sign-in.
+The apps check the server’s sign-in mode before loading personal data. In local mode, select a user or create an account with the administrator claim code or an invitation.
+For passkey or OIDC sign-in, request a device code and approve it in a browser at the displayed address. You can also approve a device in **Settings → Profile**.
+Session tokens stay in memory. Sign out or switch accounts from **Profile**. Closing the app requires a fresh sign-in.
+The app talks to Screenroom through the shared client. Server administrators can assign Jellyfin profiles under **Administration**. With household history selected, the **Profile** link applies to the household.
 
 ## Core and development endpoint
 
 The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
-Immutable UniFFI `ClientConfig` contains endpoint, user UUID selector, and timeout. Source/library scope accompanies each scoped read.
+The app starts with an anonymous UniFFI client for sign-in. Only a server-issued session opens the catalog. Source/library scope accompanies each scoped read.
 
 Run `xcodegen generate` from `apps/apple/`. Its preparation hook builds missing or stale
 bindings and the eight-architecture XCFramework with `scripts/build-client-core.sh apple`
@@ -35,8 +37,8 @@ For manual runs, use an approved persistent instance from the [backend guide](..
 All builds default to `https://preview-screenroom.holdenitdown.net`.
 Set the `SCREENROOM_API_ENDPOINT` environment variable to override the default.
 The launch arguments `--SCREENROOM_API_ENDPOINT <origin>` take precedence over the environment variable.
-`SCREENROOM_USER_ID` (or the matching launch argument) selects an enabled local UUID; it is not authentication.
-The selector defaults to empty. Use the UUID from the configured installation; no demo-user fallback exists. Web setup owns provider credentials and initial connection configuration. Native clients consume the public core only.
+Local sign-in requires choosing a listed account or registering. The app accepts no user ID from launch arguments or environment variables. A sign-in failure keeps the catalog closed.
+Web setup owns provider credentials and initial connection configuration. Native clients consume the public core only.
 `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates local settings files, not backend users.
 The catalog client allows 15 seconds per request. The profile client allows five seconds. Before core construction, Swift validates the endpoint:
 Debug permits HTTP only for localhost, 127.0.0.1, and ::1; Release requires HTTPS.
@@ -49,8 +51,14 @@ without launching the Mac GUI.
 ## Interface
 
 Home presents populated server rows with wide cards for Continue watching. Choose **Menu** or **Libraries** to expand the sidebar. Compact views put Home, Search, Libraries and Settings in a bottom bar.
-On the black background, a warm dot marks the active destination. A fading dot pattern marks focused controls, an outline marks focused artwork, and blue dots show progress.
-Libraries contain movies and series; series open seasons, then episodes.
+Cream dots mark the active destination and focus. An outline marks focused artwork. Blue dots show progress.
+**Movies**, **Shows** and **Collections** filter the top-level catalog by title type. Use **Load more** to check additional pages.
+**Libraries** lists the server libraries and available sync status. Choose a library to browse its titles. Series open seasons, then episodes.
+**Settings → Household** lists members. Administrators can invite members and manage roles. **Profile** switches between personal and shared history. Switching history reloads the catalog.
+**Settings → Playback** applies device preferences first, then personal and household defaults. Leave a field blank to inherit a value.
+**Devices** shows open apps and controls for permitted devices. Use the TV button on a movie or episode to play it elsewhere.
+Playback controls include pause, resume, seek and stop with an optional message. **History** lists recent activity available to your account.
+If a remote stop or title change fails to confirm the final position or server cleanup, the player stays open. Use **Playback settings → Retry Stop**, then request the new title again.
 Detail pages show server artwork, cast/crew roles and portraits, provider references, and rating snapshots.
 Provider identity, status, links, rating scale, vote counts, palette, and metadata dates come from server records.
 Missing vote counts remain distinct from zero votes. Missing colors use a neutral placeholder palette.
@@ -64,17 +72,19 @@ Select a person to see their titles in the same library. Type a title to narrow 
 Remove the person chip to clear the filter. Back returns to the previous search or detail page.
 Episode cards show the series name and muted `S05:E09`, with the episode title below.
 Explicit season children show `E09` instead. Missing numbering context uses Episode without invented numbers.
-Filled and hollow dots indicate watched and unwatched titles. Unknown status leaves the corner empty.
-Selecting an episode replaces the season details and keeps the other episodes available. Playback progress remains separate from watched status.
+Groups of filled or hollow dots indicate watched or unwatched titles. Unknown status leaves the corner empty.
+The eye button changes watched status. For a group, confirm the title count first. The button reports failures and partial updates.
+Season and episode rows appear above the credits. Select an episode to see its details while the other episodes stay available.
+Select **Season overview** at the start of the row to return to the season. Playback progress remains separate from watched status.
 Back and breadcrumb buttons return to the originating library, home, or search context.
 Bounded in-memory restoration retains scroll targets and focus for 64 library/query/filter/hierarchy contexts.
 Entry-owned snapshots retain result prefixes, pagination tokens, continuation errors, and search context for up to 16 entries and 10,000 records.
 Back restores those snapshots before scroll and focus; refresh, profile changes, source changes, and new clients discard stale snapshots.
 
-**Settings** opens a separate page with Back and Profile beside the Jellyfin settings at widths of 860 points or more. Narrower screens stack these sections.
+**Settings** includes Profile, search preferences and Jellyfin settings. Narrow screens stack these sections.
 **Linked** marks the current Jellyfin profile. Selecting another profile reveals **Link profile** without changing the link. **Unlink profile** removes an existing link.
 After one write, the app invalidates reads and checks server state. Retry only reloads that state; it never repeats an ambiguous write.
-Unavailable linked profiles remain distinct from an unlinked selector. Confirmed or reconciled changes refresh Home reads.
+Unavailable linked profiles remain distinct from an unlinked account. A change in the server’s profile revision resets the catalog and device activity on the next account refresh.
 Continue Watching errors show a sanitized row message and Retry; other rows remain available.
 
 Search offers **All**, **Titles**, and **People**. All shows separate pages of people and titles.
@@ -100,13 +110,13 @@ The shared core normalizes a saved `tmdb` provider preference to `all` and prese
 Library IDs are opaque and imply no icon or media type, even for literal `movies` or `tv` values.
 Refresh invalidates core reads and reloads active catalog, search, and artwork tasks.
 The status reports success or failure only after the active catalog/search request completes.
-The app has no Log out, Welcome, or Continue authentication flow.
 On tvOS, sidebar destinations use separate selected and focused
 appearances. Refresh remains below the library navigation, which can scroll. Expansion pushes the content.
 
 ## Native playback
 
 **Play** and **Resume** create an in-memory session with the current source/library scope and live Jellyfin resume policy. For partial progress, **Start over** requests the beginning.
+In **Playback settings → Video size**, choose **Fit** for the entire frame, **Fill** to crop to the screen, or **Zoom** from 1.1× to 1.5× to trim borders encoded into the video. Fit resets the crop. These choices affect only the current player.
 Playback starts as soon as the video is ready. Dots indicate loading. During playback, idle controls fade even after remote navigation.
 tvOS and iOS keep the display awake during active playback. Pause, failure, backgrounding and exit restore the previous idle timer setting.
 Restored catalog navigation never starts playback.
@@ -151,7 +161,7 @@ Install GNU coreutils and jq with `brew install coreutils jq`.
 The runner requires Node.js, Bash 3.2 or newer, and GNU `timeout` or `gtimeout` on `PATH`.
 The runner requires the shared descriptor-backed backend and verifies real readiness and instance identity.
 It never starts or stops an API server. `SCREENROOM_API_ENDPOINT` must match the descriptor origin and endpoint alias.
-Each test injects that endpoint, the explicit local `SCREENROOM_USER_ID`, and an isolated local settings namespace.
+Each test injects that endpoint and an isolated local settings namespace. The runner uses `SCREENROOM_USER_ID` to choose the fixture account through the `signin.user.<account UUID>` button after each launch. Profile tests require an administrator.
 Regression tests request one-item pages
 with `SCREENROOM_API_PAGE_SIZE=1` to exercise continuation handling. Startup, server output,
 readiness, and cleanup logs live in the run directory.

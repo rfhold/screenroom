@@ -72,7 +72,7 @@
   <button data-entry={first ? '' : undefined} bind:this={addServer} class:primary={first} aria-expanded={opened} onclick={openSetup}>Add server</button>
   {#if notice}<p role="status">{notice}</p>{/if}
   {#if opened}<div class="setup plate" role="region" tabindex="-1" bind:this={setup} aria-labelledby="setup-title"><h2 id="setup-title">Add Jellyfin server</h2>
-    {#if !configuredUser}<p role="alert">This installation has no local user, so a server cannot be added. Set VITE_SCREENROOM_USER_ID first.</p>{/if}
+    {#if !configuredUser}<p role="alert">Sign in as a server administrator to add a server.</p>{/if}
     <form onsubmit={e => {e.preventDefault();void connect();}}>
       <label>Server URL<input type="url" autocomplete="off" spellcheck="false" value={url} oninput={e => {url = e.currentTarget.value; invalidate();}} disabled={!!pending} placeholder="https://jellyfin.example.org" required /></label>
       <p>Screenroom’s server must be able to reach this address. In a container, localhost means that container.</p>

@@ -15,7 +15,7 @@ async function renderer(component) {
     bundle: true, write: false, format: 'esm', platform: 'node', conditions: ['node'],
     plugins: [{ name: 'attribution-fixture', setup(build) {
       build.onResolve({ filter: /^\.\.\/core\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }));
-      build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export const artwork = art => art;' }));
+      build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export const artwork = art => art; export const newClient = async () => {};' }));
       build.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
         const source = path.endsWith('/RemoteImage.svelte')
           ? '<script>let { art } = $props();</script><img src={art.url} alt={art.label} />'

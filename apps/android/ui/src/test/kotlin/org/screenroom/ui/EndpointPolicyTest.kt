@@ -4,14 +4,39 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.screenroom.core.AccountView
 
 class EndpointPolicyTest {
-    @Test fun previewSelectorDoesNotApplyToOtherOrigins() {
-        assertEquals("2f0a7280-084b-55e6-7eb5-3fbec79a4075", userSelector(DEFAULT_API_ENDPOINT, null))
-        assertEquals("override", userSelector(DEFAULT_API_ENDPOINT, "override"))
-        assertEquals("", userSelector(DEFAULT_API_ENDPOINT, ""))
-        assertEquals("", userSelector("https://preview-screenroom.holdenitdown.net.example.org", null))
-        assertEquals("", userSelector("https://preview-screenroom.holdenitdown.net:8443", null))
+    @Test fun releaseIgnoresAllLaunchOverrides() {
+        assertEquals(LaunchOptions(), launchOptions(false) { error("Release must not read extras") })
+        val extras = mapOf("SCREENROOM_API_ENDPOINT" to "https://test.example", "SCREENROOM_USER_ID" to "user",
+            "SCREENROOM_E2E_SETTINGS_NAMESPACE" to "test")
+        assertEquals(LaunchOptions("https://test.example", "test"), launchOptions(true) { key ->
+            check(key != "SCREENROOM_USER_ID")
+            extras[key]
+        })
+    }
+
+    @Test fun uncertainSelfChangesRequireFreshSignIn() {
+        for (action in listOf("history", "create")) assertEquals(true, changesOwnScope(action, "", "self"))
+        assertEquals(true, changesOwnScope("move", "self", "self"))
+        assertEquals(false, changesOwnScope("move", "other", "self"))
+        assertEquals(false, changesOwnScope("defaults", "user", "self"))
+    }
+
+    @Test fun profileRevisionInvalidatesPersonalStateWithoutChangingHistoryMode() {
+        val view = AccountView(null, "", emptyList(), emptyList(), "", "device", null, null, null, null,
+            "", false, emptyList(), emptyList(), "first")
+        assertEquals(false, view.scopeChanged(view.copy(invitation = "new")))
+        assertEquals(true, view.scopeChanged(view.copy(profileRevision = "second")))
+        assertEquals(true, view.scopeChanged(view.copy(sharedHistory = true)))
+    }
+
+    @Test fun remoteSeekSaturatesAtSessionBounds() {
+        assertEquals(0u, remotePosition(-2000L, 10000u))
+        assertEquals(10000u, remotePosition(14000L, 10000u))
+        assertEquals(14000u, remotePosition(14000L, 0u))
+        assertEquals(UInt.MAX_VALUE, remotePosition(Long.MAX_VALUE, 0u))
     }
 
     @Test fun defaultEndpointIsAllowedInBothBuildTypes() {

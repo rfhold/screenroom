@@ -45,13 +45,6 @@ case "$*" in
       exec sleep 60
     fi
     exit 9 ;;
-  'run --rm -T --no-deps user screenroom-user-init --create-missing -')
-    cat >"$TEST_RUNTIME/user-input"
-    if [[ -n ${SCREENROOM_TEST_USER_INIT-} ]]; then
-      env -u DATABASE_URL -u SCREENROOM_MIGRATION_DATABASE_URL "$SCREENROOM_TEST_USER_INIT" --create-missing - \
-        <"$TEST_RUNTIME/user-input" >"$TEST_RUNTIME/initializer-output" 2>&1 && exit 7
-      grep -q 'missing environment configuration' "$TEST_RUNTIME/initializer-output"
-    fi ;;
   *) exit 53 ;;
 esac
 SH
@@ -65,12 +58,14 @@ SH
 cat > "$runtime/bin/grpcurl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ $* != *[Uu]ser-[Ii][Dd]* ]]
 case "${@: -1}" in
-  */GetCatalogInfo)
-    if [[ ${TEST_LARGE_RPC-} == yes ]]; then cat "$TEST_RUNTIME/large-rpc"; else printf '{}\n'; fi ;;
-  */GetHome|*/ListLibraries|*/GetSearchCapabilities|*/Health) printf '{}\n' ;;
-  */GetCurrentUser) jq -nc --arg user "$(jq -er '.userID' "$TEST_RUNTIME/local-user.json")" '{user:{id:$user}}' ;;
-  */ObserveQueue) jq -nc '{payloadJson: ({queue:{ready:2,blocked:null,hidden:"private"},other:"private"}|tojson|@base64)}' ;;
+  */SignIn)
+    [[ $* == *'{"action":{"operation":"status"}}'* ]]
+    if [[ ${TEST_LARGE_RPC-} == yes ]]; then cat "$TEST_RUNTIME/large-rpc"
+    else jq -nc --arg mode "${TEST_MODE:-local}" '{result:{mode:$mode,needsAdmin:true}}'; fi ;;
+  */GetCatalogInfo|*/GetHome|*/ListLibraries|*/GetSearchCapabilities|*/Health|*/GetCurrentUser)
+    exit "${TEST_PROTECTED_STATUS:-80}" ;;
   *) exit 53 ;;
 esac
 SH
@@ -80,11 +75,13 @@ set -euo pipefail
 printf '%s\n' 'buf: } (#1) [5 bytes data]' 'buf: < (#1) HTTP/1.1 200 OK' \
   "buf: < (#1) Access-Control-Allow-Origin: ${TEST_CORS:-http://127.0.0.1:4173}" \
   "buf: { (#1) [${TEST_WIRE_BYTES:-25} bytes data]" >&2
+[[ $* != *[Uu]ser-[Ii][Dd]* ]]
 case "${@: -1}" in
-  */GetCurrentUser) jq -nc --arg user "$(jq -er '.userID' "$TEST_RUNTIME/local-user.json")" '{user:{id:$user}}' ;;
-  */GetCatalogInfo)
-    if [[ ${TEST_LARGE_RPC-} == yes ]]; then cat "$TEST_RUNTIME/large-rpc"; else printf '{}\n'; fi ;;
-  *) printf '{}\n' ;;
+  */SignIn)
+    [[ $* == *'{"action":{"operation":"status"}}'* ]]
+    if [[ ${TEST_LARGE_RPC-} == yes ]]; then cat "$TEST_RUNTIME/large-rpc"
+    else jq -nc --arg mode "${TEST_MODE:-local}" '{result:{mode:$mode,needsAdmin:true}}'; fi ;;
+  *) exit 53 ;;
 esac
 exit "${TEST_GRPC_STATUS:-0}"
 SH
@@ -100,16 +97,16 @@ grep -q 'teardown owner mismatch' "$runtime/error"
 cat > "$runtime/identity.json" <<'JSON'
 {"instanceID":"fixture","publicOrigin":"http://127.0.0.1:49611"}
 JSON
-jq -c '. + {ready:true,userID:"fixture-user"}' "$runtime/identity.json" > "$runtime/descriptor.json"
+jq -c '. + {ready:false}' "$runtime/identity.json" > "$runtime/descriptor.json"
 status=$(bash scripts/backend.sh status --live)
 jq -e '.attachment == "unknown" and .current.worker == {process:"stopped",loop:"unknown",degraded:true}' \
   >/dev/null <<< "$status"
 [[ ! -e $runtime/local-user.json && ! -e $runtime/runtime.env ]]
-printf '%s\n' '{"userID":"fixture-user"}' > "$runtime/local-user.json"
+jq -c '. + {ready:true}' "$runtime/identity.json" > "$runtime/descriptor.json"
 before=$(shasum -a 256 "$runtime/"*.json)
 status=$(bash scripts/backend.sh status --live)
-jq -e '.attachment == "last_verified" and .current.edge == "matched" and .current.catalog == "ready"
-       and .current.playback == "ready" and .current.queue == {ready:2,blocked:null}' >/dev/null <<< "$status"
+jq -e '.attachment == "last_verified" and .current.edge == "matched" and .current.catalog == "unauthenticated"
+       and .current.playback == "ready" and .current.queue == null' >/dev/null <<< "$status"
 [[ $(shasum -a 256 "$runtime/"*.json) == "$before" ]]
 [[ $(printf 'select 1;\n' | python3 scripts/backend-process.py --stdin 5 32 cat) == 'select 1;' ]]
 if printf '%064d\n' 0 | python3 scripts/backend-process.py --stdin 5 32 cat \
@@ -147,24 +144,28 @@ owner="$runtime/explicit owner"
 SCREENROOM_BACKEND_BUILD=0 bash scripts/backend.sh up --owner-file "$owner" >"$runtime/wait-output"
 [[ $(cat "$runtime/wait-output") == "$runtime/descriptor.json" && $(cat "$owner") == "$SCREENROOM_BACKEND_PROJECT" ]]
 grep -q 'CREATE ROLE operator_runtime' "$runtime/operator-sql"
-jq -e 'length == 1 and (.[0] | keys == ["display_name","id"])' "$runtime/user-input" >/dev/null
-user=$(jq -er '.[0].id' "$runtime/users.json")
-bash scripts/backend.sh status | jq -e --arg user "$user" '.ready and .userID == $user' >/dev/null
-bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" "$user" |
-  jq -e '.nativeGrpc and .grpcWeb and .privateRoutesAbsent' >/dev/null
-jq -nc '{value:("x"*160000)}' >"$runtime/large-rpc"
-TEST_LARGE_RPC=yes TEST_WIRE_BYTES=160100 bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" "$user" |
+grep -q 'CREATE ROLE screenroom_operator NOLOGIN' "$runtime/operator-sql"
+[[ ! -e $runtime/users.json && ! -e $runtime/local-user.json ]]
+bash scripts/backend.sh status | jq -e '.ready and (has("userID") | not)' >/dev/null
+bash scripts/backend-contract.sh |
+  jq -e '.nativeGrpc and .grpcWeb and .privateRoutesAbsent and .protectedRoutesRequireAuth' >/dev/null
+jq -nc '{result:{mode:"local",value:("x"*160000)}}' >"$runtime/large-rpc"
+TEST_LARGE_RPC=yes TEST_WIRE_BYTES=160100 bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" |
   jq -e '.nativeGrpc and .grpcWeb' >/dev/null
-if TEST_PRIVATE_CODE=200 bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" "$user" >/dev/null 2>&1; then exit 1; fi
-jq '.[0].links=[]' "$runtime/users.json" >"$runtime/legacy"
-mv "$runtime/legacy" "$runtime/users.json"
+for fault in TEST_PRIVATE_CODE=200 TEST_PROTECTED_STATUS=0 TEST_PROTECTED_STATUS=14 TEST_MODE=invalid; do
+  if env "$fault" bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" >/dev/null 2>&1; then exit 1; fi
+done
+for mode in passkey oidc; do
+  TEST_MODE=$mode bash scripts/backend-contract.sh "$SCREENROOM_API_ENDPOINT" >/dev/null
+done
+printf 'ignored\n' > "$runtime/users.json"
+printf 'ignored\n' > "$runtime/local-user.json"
 before=$(shasum -a 256 "$runtime/"*.json)
 SCREENROOM_BACKEND_BUILD=0 bash scripts/backend.sh up --owner-file "$owner" >"$runtime/wait-output"
 [[ $(shasum -a 256 "$runtime/"*.json) == "$before" ]]
-jq -e '.[0] | has("links") | not' "$runtime/user-input" >/dev/null
 bash scripts/backend.sh down --owner-file "$owner"
 [[ ! -e $runtime/descriptor.json && -e $runtime/identity.json && -e $runtime/runtime.env ]]
-for fault in TEST_CORS=http://wrong.example TEST_WIRE_BYTES=2097153 TEST_GRPC_STATUS=24 TEST_PLAYBACK_DOWN=yes; do
+for fault in TEST_CORS=http://wrong.example TEST_WIRE_BYTES=2097153 TEST_GRPC_STATUS=24 TEST_PLAYBACK_DOWN=yes TEST_PROTECTED_STATUS=0; do
   if env "$fault" SCREENROOM_BACKEND_WAIT_SECONDS=2 bash scripts/backend.sh wait >/dev/null 2>&1; then exit 1; fi
   [[ ! -e $runtime/descriptor.json ]]
 done
@@ -201,19 +202,13 @@ with subprocess.Popen(['bash', 'scripts/backend.sh', 'drain'],
 PY
 if TEST_RUNNING=yes bash scripts/backend.sh up --owner-file "$owner" >/dev/null 2>&1; then exit 1; fi
 if bash scripts/backend.sh down --owner-file "$runtime/wrong-owner" >/dev/null 2>&1; then exit 1; fi
-for entry in runtime.env identity.json users.json; do
+for entry in runtime.env identity.json; do
   mv "$runtime/$entry" "$runtime/saved"
   if TEST_EXISTING_VOLUMES=yes bash scripts/backend.sh initialize >/dev/null 2>&1; then exit 1; fi
   [[ ! -e $runtime/$entry ]]
   mv "$runtime/saved" "$runtime/$entry"
 done
 if SCREENROOM_EMBEDDING_MODEL=partial bash scripts/backend.sh initialize >/dev/null 2>&1; then exit 1; fi
-before=$(shasum -a 256 "$runtime/runtime.env" "$runtime/identity.json")
-jq '.[0].links=[{}]' "$runtime/users.json" >"$runtime/legacy"
-mv "$runtime/legacy" "$runtime/users.json"
-if bash scripts/backend.sh up --owner-file "$runtime/new owner" >/dev/null 2>"$runtime/error"; then exit 1; fi
-grep -q 'unsupported links' "$runtime/error"
-[[ ! -e $runtime/new\ owner && $(shasum -a 256 "$runtime/runtime.env" "$runtime/identity.json") == "$before" ]]
 python3 - "$runtime/lifecycle.lock" <<'PY'
 import fcntl, subprocess, sys
 with open(sys.argv[1], 'a') as file:

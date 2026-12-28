@@ -5,6 +5,22 @@ use screenroom_backend::{
     sqlx::{self, PgPool, postgres::PgPoolOptions},
 };
 
+pub async fn account(pool: &PgPool, id: Uuid) {
+    sqlx::query("INSERT INTO identity.accounts(user_id,mode,admin) VALUES($1,'local',true)")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO identity.devices(user_id,token_hash,expires_at)
+        VALUES($1,sha256(convert_to('fixture-' || $1::uuid::text,'UTF8')),now()+interval '1 hour')",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 pub async fn set_link(
     pool: &PgPool,
     user: Uuid,

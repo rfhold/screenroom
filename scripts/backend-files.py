@@ -1,6 +1,5 @@
 """Portable locking and atomic local backend file operations."""
 import fcntl
-import json
 import os
 from pathlib import Path
 import secrets
@@ -48,13 +47,6 @@ def publish(path, data, mode, replace=False):
         Path(temporary).unlink(missing_ok=True)
 
 
-def unique_fields(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError('duplicate JSON field')
-    return fields
-
-
 def main(action, *args):
     if action == 'lock':
         directory, mode, script, *command = args
@@ -82,25 +74,7 @@ def main(action, *args):
         print(uuid.uuid4() if not args else uuid.UUID(args[0]))
         return
     path = Path(args[0])
-    if action == 'project-users':
-        users = json.loads(read(path).decode('utf-8'), object_pairs_hook=unique_fields)
-        if not isinstance(users, list) or not 1 <= len(users) <= 1000:
-            raise ValueError('invalid users.json')
-        ids = set()
-        for user in users:
-            if not isinstance(user, dict) or not isinstance(user.get('display_name'), str):
-                raise ValueError('invalid users.json user')
-            if 'links' in user and user.pop('links') != []:
-                raise ValueError('users.json contains unsupported links; preserve the file and remove the legacy links field explicitly before setup')
-            identity = str(uuid.UUID(user.get('id', '')))
-            if identity in ids:
-                raise ValueError('duplicate existing users.json identity')
-            ids.add(identity)
-        data = json.dumps(users, ensure_ascii=False, separators=(',', ':')).encode()
-        if len(data) > LIMIT:
-            raise ValueError('projected users.json exceeds 1 MiB')
-        sys.stdout.buffer.write(data)
-    elif action in ('read', 'read-private'):
+    if action in ('read', 'read-private'):
         sys.stdout.buffer.write(read(path, action == 'read-private'))
     elif action in ('create', 'replace'):
         content = sys.stdin.buffer.read(LIMIT + 1)
@@ -122,8 +96,5 @@ if __name__ == '__main__':
         main(*sys.argv[1:])
     except BlockingIOError:
         sys.exit('backend: lifecycle lock is busy')
-    except (ValueError, TypeError, AttributeError, OSError, RecursionError) as error:
-        allowed = ('users.json contains unsupported links',)
-        if isinstance(error, ValueError) and str(error).startswith(allowed):
-            sys.exit('backend: ' + str(error))
+    except (ValueError, TypeError, AttributeError, OSError, RecursionError):
         sys.exit('backend: invalid or unavailable runtime file')

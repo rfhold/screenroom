@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { maintenanceServer, userId } from './maintenance-server';
+import { maintenanceServer } from './maintenance-server';
 import { consumerWire, msg, text } from './public-consumer-wire';
 
 type Span = { name: string; traceId: string; spanId: string; parentSpanId?: string };
@@ -34,7 +34,7 @@ test('Faro emits the span carried by the actual WebAssembly Home request', async
     });
     await page.route(`${server.origin}/screenroom-config.js`, route => route.fulfill({
       contentType: 'text/javascript',
-      body: `window.__SCREENROOM_USER_ID__ = "${userId}"; window.__SCREENROOM_TELEMETRY__ = {enabled:true,environment:"preview",version:"test-revision",sampleRate:1,metricsUrl:${JSON.stringify(metricsUrl)}};`,
+      body: `window.__SCREENROOM_TELEMETRY__ = {enabled:true,environment:"preview",version:"test-revision",sampleRate:1,metricsUrl:${JSON.stringify(metricsUrl)}};`,
     }));
     const request = page.waitForRequest('**/screenroom.catalog.v1.BrowseService/GetHome');
     await page.goto(server.origin);

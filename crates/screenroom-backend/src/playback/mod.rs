@@ -309,6 +309,7 @@ pub struct Cleanup {
 pub struct PlaybackRepository {
     pool: PgPool,
     limits: Limits,
+    control_device: Option<Uuid>,
 }
 
 async fn lock_user(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<String> {
@@ -373,8 +374,17 @@ fn lifetime_valid(
         && paused.is_none_or(|t| t + chrono::Duration::seconds(i64::from(PAUSED_SECONDS)) > now)
 }
 
-fn check_control(session: &Session, authority: &Authority<'_>) -> Result<()> {
+fn app_device(capabilities: &Value) -> Result<Uuid> {
+    capabilities
+        .get("app_device")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or(Error::Stale)
+}
+
+fn check_control(session: &Session, authority: &Authority<'_>, device: Option<Uuid>) -> Result<()> {
     if session.user_id != authority.user_id
+        || Some(app_device(&session.capabilities)?) != device
         || !constant_eq(
             &session.control_hash,
             &secrets::capability_hash(authority.control_capability),
@@ -578,11 +588,25 @@ impl PlaybackRepository {
         Ok(())
     }
 
+    pub fn session_pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub fn new(pool: PgPool, limits: Limits) -> Result<Self> {
         if limits.per_profile < 1 || limits.installation < 1 || limits.installation > 1000 {
             return Err(Error::Invalid("playback capacity"));
         }
-        Ok(Self { pool, limits })
+        Ok(Self {
+            pool,
+            limits,
+            control_device: None,
+        })
+    }
+
+    /// Scope only this RPC's repository clone. Media uses its own signed capability.
+    pub fn for_control(mut self, device: Uuid) -> Self {
+        self.control_device = Some(device);
+        self
     }
 
     /// Unlike catalog precedence, ambiguity is rejected: playback never switches sources.
@@ -622,6 +646,9 @@ impl PlaybackRepository {
         input.scope.validate()?;
         bounded_json(input.normalized_body, 65536)?;
         bounded_json(input.capabilities, 16384)?;
+        if Some(app_device(input.capabilities)?) != self.control_device {
+            return Err(Error::NotFound);
+        }
         if input.control_hash.len() != 32 {
             return Err(Error::Invalid("capability hash"));
         }
@@ -643,6 +670,7 @@ impl PlaybackRepository {
             .bind(input.user_id).bind(&revision).bind(input.request_id).fetch_optional(&mut *tx).await? {
             if operation.body != body { return Err(conflict()); }
             let session = locked_session(&mut tx, operation.session_id).await?;
+            require_device(&mut tx, &session).await?;
             tx.commit().await?;
             return Ok(Created { session, operation, replay: true });
         }
@@ -708,7 +736,7 @@ impl PlaybackRepository {
         let mut tx = self.pool.begin().await?;
         let revision = lock_user(&mut tx, authority.user_id).await?;
         let mut session = locked_session(&mut tx, authority.session_id).await?;
-        check_control(&session, authority)?;
+        check_control(&session, authority, self.control_device)?;
         require_binding(&mut tx, &session, &revision).await?;
         if ACTIVE.contains(&session.state.as_str())
             && !lifetime_valid(
@@ -842,7 +870,7 @@ impl PlaybackRepository {
         }
         let revision = lock_user(&mut tx, authority.user_id).await?;
         let session = locked_session(&mut tx, authority.session_id).await?;
-        check_control(&session, authority)?;
+        check_control(&session, authority, self.control_device)?;
         let old: Option<Operation> = if let Some(request) = request {
             sqlx::query_as("SELECT * FROM playback.operations WHERE user_id=$1 AND binding_revision=$2 AND kind=$3 AND request_id=$4")
                 .bind(session.user_id).bind(&session.binding_revision).bind(kind).bind(request).fetch_optional(&mut *tx).await?
@@ -854,6 +882,7 @@ impl PlaybackRepository {
                 .await?
         };
         if let Some(old) = old {
+            require_device(&mut tx, &session).await?;
             if old.session_id != session.id
                 || old.body != *normalized_body
                 || old.transport_revision != i64::from(transport_revision)
@@ -1560,6 +1589,25 @@ async fn resolve_in(
     }
 }
 
+async fn require_device(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Result<()> {
+    let method = crate::access::mode().map_err(|_| Error::Stale)?;
+    let device = app_device(&session.capabilities)?;
+    let generation = session.capabilities["app_generation"]
+        .as_i64()
+        .ok_or(Error::Stale)?;
+    let valid: bool = sqlx::query_scalar("SELECT identity.playback_device_valid($1,$2,$3,$4)")
+        .bind(device)
+        .bind(session.user_id)
+        .bind(method)
+        .bind(generation)
+        .fetch_one(&mut **tx)
+        .await?;
+    if !valid {
+        return Err(Error::Stale);
+    }
+    Ok(())
+}
+
 async fn require_binding(
     tx: &mut Transaction<'_, Postgres>,
     session: &Session,
@@ -1568,6 +1616,7 @@ async fn require_binding(
     if session.binding_revision != revision {
         return Err(Error::Stale);
     }
+    require_device(tx, session).await?;
     let valid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM catalog.sources s JOIN connections.jellyfin c ON c.source_id=s.id JOIN identity.jellyfin_user_links l ON l.source_id=s.source_key AND l.user_id=$1 JOIN catalog.source_items si ON si.id=$2 AND si.source_id=s.id JOIN catalog.items i ON i.id=si.item_id WHERE s.id=$3 AND s.source_key=$10 AND s.provider='jellyfin' AND s.state='enabled' AND si.state='enabled' AND i.kind IN ('movie','episode') AND (jsonb_array_length($9::jsonb->'kinds')=0 OR i.kind IN (SELECT jsonb_array_elements_text($9::jsonb->'kinds'))) AND i.public_id=$4 AND si.external_id=$5 AND c.id=$6 AND c.generation=$7 AND l.jellyfin_user_id=$8 AND s.configuration->>'connection_id'=c.id::text AND s.configuration->>'connection_generation'=c.generation::text AND s.configuration->>'locator_revision'=c.revision AND EXISTS(SELECT FROM catalog.library_items li JOIN catalog.libraries lib ON lib.id=li.library_id AND lib.source_id=s.id WHERE li.source_item_id=si.id AND li.source_id=s.id AND li.state='enabled' AND lib.state='enabled' AND (jsonb_array_length($9::jsonb->'library_ids')=0 OR lib.public_id IN (SELECT jsonb_array_elements_text($9::jsonb->'library_ids')))))")
         .bind(session.user_id).bind(session.source_item_id).bind(session.source_id).bind(&session.public_item_id).bind(&session.external_item_id).bind(session.connection_id).bind(session.connection_generation).bind(&session.remote_profile_id).bind(&session.scope).bind(&session.source_key).fetch_one(&mut **tx).await?;
     if !valid {
@@ -1607,8 +1656,9 @@ async fn insert_operation(
 async fn advance_epoch(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Result<()> {
     // Also invalidate snapshots for other local selectors linked to this same
     // remote personal identity. Binding revisions remain unchanged.
-    sqlx::query("INSERT INTO playback.freshness(user_id,source_id,binding_revision,epoch) SELECT u.id,$1,u.updated_at::text,1 FROM identity.users u JOIN identity.jellyfin_user_links l ON l.user_id=u.id JOIN catalog.sources s ON s.source_key=l.source_id WHERE s.id=$1 AND l.jellyfin_user_id=$2 AND (u.id<>$3 OR u.updated_at::text<>$4) ON CONFLICT(user_id,source_id,binding_revision) DO UPDATE SET epoch=playback.freshness.epoch+1,updated_at=clock_timestamp()")
-        .bind(session.source_id).bind(&session.remote_profile_id).bind(session.user_id).bind(&session.binding_revision).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO playback.freshness(user_id,source_id,binding_revision,epoch) SELECT u.id,$1,u.updated_at::text,1 FROM identity.users u JOIN identity.jellyfin_user_links l ON l.user_id=u.id JOIN catalog.sources s ON s.source_key=l.source_id WHERE s.id=$1 AND l.jellyfin_user_id=$2 AND (u.id<>$3 OR u.updated_at::text<>$4) AND u.state='enabled' AND identity.active_history(u.id,$5) ON CONFLICT(user_id,source_id,binding_revision) DO UPDATE SET epoch=playback.freshness.epoch+1,updated_at=clock_timestamp()")
+        .bind(session.source_id).bind(&session.remote_profile_id).bind(session.user_id).bind(&session.binding_revision)
+        .bind(crate::access::mode().map_err(|_| Error::Stale)?).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO playback.freshness(user_id,source_id,binding_revision,epoch) VALUES($1,$2,$3,1) ON CONFLICT(user_id,source_id,binding_revision) DO UPDATE SET epoch=playback.freshness.epoch+1,updated_at=clock_timestamp()")
         .bind(session.user_id).bind(session.source_id).bind(&session.binding_revision).execute(&mut **tx).await?;
     Ok(())
@@ -1657,6 +1707,20 @@ async fn revoke_in(tx: &mut Transaction<'_, Postgres>, id: Uuid, state: &str) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_and_malformed_devices_are_rejected() {
+        use serde_json::json;
+        assert!(super::app_device(&json!({})).is_err());
+        let device = crate::Uuid::new_v4();
+        assert_eq!(
+            super::app_device(&json!({"app_device":device})).unwrap(),
+            device
+        );
+        for invalid in [json!(null), json!(""), json!("malformed"), json!(1)] {
+            assert!(super::app_device(&json!({"app_device":invalid})).is_err());
+        }
+    }
+
     use super::*;
 
     #[test]

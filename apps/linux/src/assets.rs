@@ -9,6 +9,17 @@ thread_local! {
     static ART: RefCell<crate::cache::Cache<String, Pixels>> = RefCell::new(crate::cache::Cache::new(crate::cache::PIXEL_ENTRIES, crate::cache::PIXEL_BYTES));
     static INCOMING: RefCell<HashMap<String, Pixels>> = RefCell::default();
 }
+pub fn reset() {
+    ART.with(|cache| {
+        cache.replace(crate::cache::Cache::new(
+            crate::cache::PIXEL_ENTRIES,
+            crate::cache::PIXEL_BYTES,
+        ))
+    });
+    INCOMING.with_borrow_mut(HashMap::clear);
+    crate::poster::reset();
+}
+
 pub fn install(art: HashMap<String, Pixels>) {
     merge(art);
 }

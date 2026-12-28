@@ -1,13 +1,13 @@
 # Index maintenance
 
-This guide owns poster repair, complete-generation publication, and the trusted-local operator boundary.
+This guide covers poster repair, complete-generation publication, and administrator access to operator tools.
 The [indexing architecture](indexing.md) owns canonical policies, queue progress, retry, redrive, and HTTP routes.
 The [backend guide](backend.md#local-index-operator) owns lifecycle procedures.
 The [Jellyfin guide](jellyfin.md) owns managed connection setup and private credentials.
 
-## Web Maintenance
+## Libraries
 
-Web Maintenance lists each connected server with its libraries, poster counts, sync state, next run, and recent runs.
+All clients show library sync status. Web Libraries also lists each connected server with its libraries, poster counts, next run and recent runs for administrators.
 [Background sync](indexing.md#background-sync) starts, resumes, and retries work by itself; **Sync now** starts a run early.
 Each run opens a log that can show everything, only problems, or only errors.
 [Jellyfin setup](jellyfin.md#web-setup) adds a server. Policies, pause, resume, redrive, and queue diagnostics are available through the operator API only.
@@ -85,14 +85,14 @@ Connection-specific safe codes appear in the [Jellyfin guide](jellyfin.md#errors
 
 ### Web configuration
 
-Catalog and `/maintenance` use the same configured backend. Maintenance needs no separate enable flag, listener, or proxy.
+Catalog and Libraries use the same configured backend.
 Pantheon serves the Web app and RPCs on one HTTPS origin.
 For local development use the [Web configuration](../apps/web/README.md) and the intended instance descriptor.
 Leaving the route unmounts setup and index controls, clearing keys, retry bodies, and polling.
 
 ### Browser boundary
 
-Any caller that can reach the trusted private API can administer the instance. CORS and local user UUIDs do not authenticate callers.
+Operator calls require a server administrator. [Local account selection](backend.md#accounts-and-households) trusts anyone who can reach the API.
 Do not expose the API to an untrusted network.
 WASM uses gRPC-Web, rejects redirects, and omits browser credentials. Domain payloads stay in Rust so wide integers retain precision.
 Request payloads allow 65,536 bytes and response payloads allow 2 MiB.

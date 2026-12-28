@@ -105,10 +105,10 @@ export SCREENROOM_BACKEND_DESCRIPTOR=${SCREENROOM_BACKEND_DESCRIPTOR:-$repo/buil
 export SCREENROOM_BACKEND_ATTACH=1
 bash "$repo/scripts/backend.sh" status
 bash "$repo/scripts/backend.sh" wait
-read -r network upstream instance origin user < <(python3 - "$SCREENROOM_BACKEND_DESCRIPTOR" <<'PY'
+read -r network upstream instance origin < <(python3 - "$SCREENROOM_BACKEND_DESCRIPTOR" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1])); assert d['ready']
-print(d['clientNetwork'],d['clientUpstream'],d['instanceID'],d['publicOrigin'],d['userID'])
+print(d['clientNetwork'],d['clientUpstream'],d['instanceID'],d['publicOrigin'])
 PY
 )
 for alias in SCREENROOM_API_ENDPOINT SCREENROOM_ENDPOINT SCREENROOM_E2E_API_ENDPOINT; do
@@ -118,6 +118,7 @@ SCREENROOM_API_ENDPOINT="$origin" python3 "$root/tests/e2e/origin.py" >/dev/null
 if [[ -n ${SCREENROOM_BACKEND_INSTANCE_ID:-} && $SCREENROOM_BACKEND_INSTANCE_ID != "$instance" ]]; then printf 'Backend instance mismatch\n' >&2; exit 2; fi
 namespace=${SCREENROOM_E2E_SETTINGS_NAMESPACE:-${E2E_PROFILE_PREFIX:-linux-$(date +%s)-$$}}
 if [[ ! $namespace =~ ^[a-zA-Z0-9_-]+$ ]]; then printf 'Invalid local settings namespace\n' >&2; exit 2; fi
+: "${SCREENROOM_USER_ID:?Set SCREENROOM_USER_ID to an existing local test account UUID}"
 DOCKER_BUILDKIT=1 docker build --progress=plain -f "$root/tests/e2e/Dockerfile" -t "$image" "$root/../.." >"$output/build.log" 2>&1 || {
     cat "$output/build.log"
     exit 1
@@ -133,7 +134,7 @@ for scenario in "${scenarios[@]}"; do
         mkdir -p "$destination"
     fi
     container=$(docker create --network "$network" --cap-drop ALL --security-opt no-new-privileges \
-        -e SCREENROOM_API_ENDPOINT="$origin" -e SCREENROOM_USER_ID="${SCREENROOM_USER_ID:-$user}" \
+        -e SCREENROOM_API_ENDPOINT="$origin" -e SCREENROOM_USER_ID \
         -e SCREENROOM_BACKEND_INSTANCE_ID="$instance" -e SCREENROOM_BACKEND_UPSTREAM="$upstream" \
         -e SCREENROOM_E2E_SETTINGS_NAMESPACE="$namespace-$scenario" \
         -e SCREENROOM_E2E_JOURNEY="$journey" \

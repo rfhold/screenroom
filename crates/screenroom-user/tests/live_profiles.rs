@@ -21,8 +21,8 @@ use tonic::{Code, Request};
 fn selected<T>(body: T, id: Uuid) -> Request<T> {
     let mut request = Request::new(body);
     request.metadata_mut().insert(
-        screenroom_proto::LOCAL_USER_ID_METADATA_KEY,
-        id.to_string().parse().unwrap(),
+        "authorization",
+        format!("Bearer fixture-{id}").parse().unwrap(),
     );
     request
 }
@@ -169,7 +169,7 @@ impl Double {
 
 #[tokio::test]
 #[ignore = "requires task-owned SCREENROOM_TEST_DATABASE_URL"]
-async fn trusted_local_profile_selection_and_live_progress_over_transport() {
+async fn administrator_profile_selection_and_live_progress_over_transport() {
     let fixture = support::Fixture::new().await;
     let pool = fixture.user.clone();
     let admin = fixture.pool.clone();
@@ -185,6 +185,7 @@ async fn trusted_local_profile_selection_and_live_progress_over_transport() {
     let disabled = Uuid::new_v4();
     for id in [alice, bob, disabled] {
         repository.init_user(id, "Test user").await.unwrap();
+        support::account(&fixture.pool, id).await;
     }
     sqlx::query("UPDATE identity.users SET state='disabled' WHERE id=$1")
         .bind(disabled)
@@ -248,7 +249,7 @@ async fn trusted_local_profile_selection_and_live_progress_over_transport() {
             .await
             .unwrap_err()
             .code(),
-        Code::InvalidArgument
+        Code::Unauthenticated
     );
     assert_eq!(
         client
@@ -256,7 +257,7 @@ async fn trusted_local_profile_selection_and_live_progress_over_transport() {
             .await
             .unwrap_err()
             .code(),
-        Code::FailedPrecondition
+        Code::Unauthenticated
     );
     let sources = client
         .list_jellyfin_sources(selected(ListJellyfinSourcesRequest::default(), alice))

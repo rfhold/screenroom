@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Observation
 
 struct MetadataRecord {
@@ -69,6 +70,8 @@ func searchType(_ value: String) -> String {
 }
 
 struct CatalogItem: Identifiable, Hashable {
+    static let browseKinds = ["Movies": "Movie", "Shows": "Series", "Collections": "Collection"]
+    private static let episodePattern = try? NSRegularExpression(pattern: #"^(?:(.+) · )?S(\d+)\s*E(\d+)(?: · .*)?$"#)
     let value: Item
     var id: String { value.id }
     var title: String { value.title }
@@ -85,9 +88,8 @@ struct CatalogItem: Identifiable, Hashable {
     var cardAccessibility: String { [title, kind, meta, playbackAccessibility].filter { !$0.isEmpty }.joined(separator: ", ") }
     func labels(seasonContext: Bool = false) -> CardLabels {
         guard kind == "Episode" else { return CardLabels(primary: title, number: "", subtitle: kind == "Movie" && year > 0 ? String(year) : meta) }
-        let pattern = #"^(?:(.+) · )?S(\d+)\s*E(\d+)(?: · .*)?$"#
         let trimmed = meta.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = Self.episodePattern,
               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) else {
             return CardLabels(primary: "Episode", number: "", subtitle: title)
         }
@@ -547,6 +549,19 @@ private struct SettingsFile {
     }
 }
 
+enum AccountPolicy {
+    static func settingsNamespace(_ namespace: String, user: String, effective: String) -> String {
+        SHA256.hash(data: Data("\(namespace):\(user):\(effective)".utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func accepts(_ command: DeviceAction, device: String, session: String?) -> Bool {
+        guard !device.isEmpty, device == command.target else { return false }
+        if command.operation == "play" { return !command.itemId.isEmpty && command.sessionId.isEmpty }
+        return ["pause", "resume", "seek", "stop"].contains(command.operation)
+            && !command.sessionId.isEmpty && command.sessionId == session
+    }
+}
+
 struct WatchChange {
     let item: CatalogItem
     let watched: Bool
@@ -555,6 +570,9 @@ struct WatchChange {
     let profile: Int
     let epoch: Int
     var needsConfirmation: Bool { item.kind == "Series" || item.kind == "Season" || plan.count > 1 }
+    func setting(_ watched: Bool) -> Self {
+        Self(item: item, watched: watched, plan: plan, scope: scope, profile: profile, epoch: epoch)
+    }
 }
 
 @MainActor @Observable
@@ -567,6 +585,21 @@ final class CatalogStore {
     var libraries: [MediaLibrary] = []
     var rows: [HomeRow] = []
     var items: [CatalogItem] = []
+    func titles(for screen: String) -> [CatalogItem] {
+        guard let kind = CatalogItem.browseKinds[screen] else { return items }
+        return items.filter { $0.kind == kind }
+    }
+
+    func findTitles(for screen: String, after count: Int) async {
+        guard CatalogItem.browseKinds[screen] != nil else { return }
+        let current = visitGeneration
+        for _ in 0..<4 {
+            guard current == visitGeneration, !Task.isCancelled, loadContext?.screen == screen,
+                  loadContext?.itemID == nil, error.isEmpty, pageError.isEmpty, !pageLoading,
+                  !itemPage.token.isEmpty, titles(for: screen).count == count else { return }
+            await loadMore()
+        }
+    }
     var children: [CatalogItem] = []
     var credits: [Credit] = []
     var results: [CatalogItem] = []
@@ -790,6 +823,7 @@ final class CatalogStore {
             return true
         }
         await load(screen: key.screen, library: key.library, itemID: key.itemID.isEmpty ? nil : key.itemID, forceBootstrap: forceBootstrap)
+        if current == visitGeneration && key.itemID.isEmpty { await findTitles(for: key.screen, after: 0) }
         guard !Task.isCancelled, current == visitGeneration, epoch == entryEpoch,
               profile == jellyfinProfile.revision, key.sourceID == scope.sourceId else { return false }
         if key.screen == "Search" && key.itemID.isEmpty && error.isEmpty {
@@ -814,7 +848,8 @@ final class CatalogStore {
         throw NSError(domain: "ScreenroomConfiguration", code: 2, userInfo: [NSLocalizedDescriptionKey: "API endpoint requires HTTPS; debug builds allow HTTP only on loopback."])
     }
 
-    init(settingsURL: URL? = nil, settingsWriter: ((Data, URL) throws -> Void)? = nil) {
+    init(settingsURL: URL? = nil, settingsWriter: ((Data, URL) throws -> Void)? = nil,
+         account: (user: String, token: String, effective: String)? = nil, signInOnly: Bool = false) {
         operationTimeout = .seconds(120)
         let env = ProcessInfo.processInfo.environment
         let args = ProcessInfo.processInfo.arguments
@@ -827,17 +862,25 @@ final class CatalogStore {
             let previewEndpoint = "https://preview-screenroom.holdenitdown.net"
             let endpoint = config("SCREENROOM_API_ENDPOINT", previewEndpoint)
             try Self.validateEndpoint(endpoint)
-            let defaultUser = endpoint == previewEndpoint ? "2f0a7280-084b-55e6-7eb5-3fbec79a4075" : ""
-            var context = ClientConfig(endpoint: endpoint, userId: config("SCREENROOM_USER_ID", defaultUser), timeoutMs: 15000)
+            var context = ClientConfig(endpoint: endpoint, userId: "", timeoutMs: 15000)
             let reads = try Client(config: context)
             // Core mutation settlement invalidates reads on its owning client.
             context.timeoutMs = 5000
             let profiles = try Client(config: context)
-            client = reads
-            profileClient = profiles
+            if let account {
+                let signedReads = try reads.withSession(userId: account.user, token: account.token)
+                let signedProfiles = try profiles.withSession(userId: account.user, token: account.token)
+                client = signedReads
+                profileClient = signedProfiles
+            } else {
+                client = reads
+                profileClient = profiles
+            }
         } catch { client = nil; profileClient = nil; configurationError = "Screenroom couldn’t connect. Check the app’s server configuration."; self.error = configurationError }
         preferences = defaultSettings()
-        let namespace = config("SCREENROOM_E2E_SETTINGS_NAMESPACE", "default")
+        if signInOnly { return }
+        let base = config("SCREENROOM_E2E_SETTINGS_NAMESPACE", "default")
+        let namespace = account.map { AccountPolicy.settingsNamespace(base, user: $0.user, effective: $0.effective) } ?? base
         do {
             let file = try SettingsFile(namespace: namespace, url: settingsURL, write: settingsWriter)
             settingsFile = file
@@ -913,7 +956,7 @@ final class CatalogStore {
         scope = requestedScope
         guard let client else { error = configurationError; loading = false; return }
         do {
-            if libraries.isEmpty || forceBootstrap {
+            if (libraries.isEmpty && capabilities == nil) || forceBootstrap {
                 let values = try await collect(budget) { page in
                     let result = try await client.listLibraries(sourceId: requestedScope.sourceId, page: page)
                     return (result.libraries, result.nextPageToken)
@@ -929,11 +972,12 @@ final class CatalogStore {
             if let itemID {
                 let item = try await budget.run { try await client.getItem(id: itemID, scope: requestedScope) }
                 try Task.checkCancellation()
-                let people = try await collect(budget) { page in
+                async let people = collect(budget) { page in
                     let result = try await client.listCredits(itemId: itemID, page: page, scope: requestedScope)
                     return (result.credits, result.nextPageToken)
                 }
                 let descendants = try await budget.run { try await client.listChildren(parentId: itemID, page: Page(size: self.pageSize, token: ""), scope: requestedScope) }
+                let loadedCredits = try await people
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 let mapped = try itemPage.append(descendants.items, next: descendants.nextPageToken, to: [])
@@ -949,7 +993,7 @@ final class CatalogStore {
                     }
                 }
                 let result = CatalogItem(value: title)
-                detail = result; credits = people
+                detail = result; credits = loadedCredits
                 children = descendants.nextPageToken.isEmpty ? result.orderedChildren(mapped) : mapped
             } else if screen == "Home" {
                 let profileRevision = jellyfinProfile.revision
@@ -959,7 +1003,7 @@ final class CatalogStore {
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 rows = values
                 homeProfileRevision = profileRevision
-            } else if screen == "Library" {
+            } else if screen == "Library" || CatalogItem.browseKinds[screen] != nil {
                 let values = try await budget.run { try await client.listLibraryItems(scope: requestedScope, page: Page(size: self.pageSize, token: "")) }
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
@@ -1136,10 +1180,10 @@ final class CatalogStore {
         } catch { persistenceWarning = "Couldn’t save your settings. Your choices still apply until you close Screenroom." }
     }
 
-    func ancestors(for id: String) async throws -> [CatalogItem] {
+    func ancestors(for id: String, in requested: SourceLibraryScope? = nil) async throws -> [CatalogItem] {
         let budget = OperationBudget(operationTimeout)
         guard let client else { throw CocoaError(.fileReadUnknown) }
-        let requestedScope = scope
+        let requestedScope = requested ?? scope
         var value = try await budget.run { try await client.getItem(id: id, scope: requestedScope) }
         var values = [CatalogItem(value: value)]
         var seen: Set<String> = [value.id]

@@ -12,7 +12,11 @@ fn searching(mode: SearchMode) -> gtk::Box {
             "Searching titles…"
         },
     ));
-    waiting.append(&crate::dots::Loading::new(crate::dots::Shape::Grid));
+    waiting.append(&crate::dots::Loading::new(if mode == SearchMode::People {
+        crate::dots::Shape::People
+    } else {
+        crate::dots::Shape::Grid
+    }));
     waiting
 }
 

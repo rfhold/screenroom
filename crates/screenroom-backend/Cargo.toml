@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+tonic.workspace = true
 screenroom-observability = { path = "../screenroom-observability" }
 tracing.workspace = true
 screenroom-queue = { path = "../screenroom-queue" }

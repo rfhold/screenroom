@@ -23,7 +23,7 @@ The website remains separate from the Web SPA; historical showcase images are st
 | [Playback](docs/playback.md) | Web player, public control API, gateway media, personal identity, and security limits. |
 | [Client API and core](docs/client-api.md) | Public reads, separate operator capability, bindings, and toolchains. |
 | [Indexing architecture](docs/indexing.md) | Shared queue, policies, retry/redrive, durable progress, and incremental acquisition. |
-| [Index maintenance](docs/index-maintenance.md) | Canonical repair, publication, and trusted-local operator security. |
+| [Index maintenance](docs/index-maintenance.md) | Canonical repair, publication, and administrator access to operator tools. |
 | [Testing](docs/testing.md) | Isolated fault tests, real-source acceptance, E2E commands, and platform limits. |
 | [Build and release](docs/build-release.md) | Local builds, native packages, and private artifact storage. |
 | [Component outline](docs/components.md) | Implemented boundaries and intended product scope. |

@@ -3,24 +3,25 @@
 A native GTK4/libadwaita catalog interface, independent of the root Rust workspace.
 The Rust client core retrieves configured real catalog data, search results, and artwork through the persistent backend.
 The shell embeds a GStreamer player and uses gateway media URLs only.
-It has no media files, authentication, provider credentials, or direct provider HTTP.
+The shared core handles account RPCs. The app keeps session credentials in memory and never contacts providers directly.
 The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
-Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Scoped requests preserve source/library context through details and continuation pages.
+The app starts with an endpoint and timeout. The shared core binds a fresh client to each signed-in account. Scoped requests preserve source/library context through details and continuation pages.
 
 ## Interface
 
 - Home shows populated server rows and uses wide cards for Continue watching. Mapped local users receive provider progress or explicit read errors.
 - If a Home row fails, **Retry Home** reloads all Home rows. The other rows stay usable.
-- Open Settings from either sidebar layout. Choose a Jellyfin profile, then select Link profile to save viewing progress without signing in. Left focuses Back. Back or Escape returns to the catalog.
+- Open Settings from either sidebar layout. Server administrators can choose a Jellyfin profile for their current history or assign a profile to another account. Left focuses Back. Back or Escape returns to the catalog.
 - If the profile list fails to load, choose **Retry loading profiles**.
 - If Screenroom cannot confirm a change, **Check linked profile** reads the current link without a new write. Confirmed or reconciled changes refresh Home.
 - Profile tasks end when the panel departs. Later reads reconcile uncertain writes; profile reads never invalidate the catalog client's requests.
 - The sidebar expands within the layout and stays available across Home, libraries, search, and details.
-- Libraries contain responsive poster grids; series open seasons, and seasons open episodes.
+- Movies, Shows and Collections filter catalog pages by server-supplied kinds. Collection membership is unavailable in this API. Libraries lists the available libraries and their reported sync status.
+- Season and episode rows precede cast and crew. Selecting an episode keeps its siblings in place. The first card returns to the season overview. Use the watched button to change status; multi-item updates require confirmation.
 - Title details place the poster beside the summary and synopsis. Below 600 logical content pixels, the header stacks. Valid TMDB and IMDb links open in the system browser. If the browser cannot open the link, scan the locally generated QR code on your phone. Ratings and release dates appear inline when available.
 - Scroll Crew and Cast separately. Select a portrait to see titles with that person in the current library. Initials stand in for missing portraits.
 - Movie and episode details show **Resume** for partial progress, or **Play** otherwise. Both request the current resume position. **Start over** appears beside **Resume** and starts at zero.
-- General episode cards show the series, a muted season/episode number, and the episode title. Season grids show the episode number and title.
+- General episode cards show the series, a muted season/episode number, and the episode title. Season rows show the episode number and title.
 - Portrait rows show names and roles and identify character stills.
 - The provider row uses server identities, statuses and URLs. Rating and snapshot information appears inline.
 - Clickable breadcrumbs return to libraries, series, seasons, or search results.
@@ -36,7 +37,15 @@ Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Sc
 - Inline settings offer PostgreSQL full-text search, title similarity, and exact vector Semantic search with explicit lexical degradation.
 - Title only disables Semantic. Its later removal does not restore Semantic automatically.
 - Search settings persist in validated version-1 private XDG JSON through atomic file replacement.
-- **Refresh** in the expanded sidebar aborts prior loads and searches, invalidates core reads, and reloads server data. Loading, completion, and errors reflect actual reads; there is no mock refresh counter or authentication flow.
+- **Refresh** in the expanded sidebar aborts prior loads and searches, invalidates core reads, and reloads server data.
+
+## Accounts and devices
+
+On trusted local servers, pick an account or enter a display name and an invitation. The first administrator needs the server claim code. On passkey and OIDC servers, choose **Get device code**, visit the displayed address in your browser and approve the code. Settings also accepts a code from another device. Sign out before handing the app to another person. Closing the app discards the local session.
+
+Settings lets you create a household, switch between personal and household history, and set playback defaults. Device overrides take priority over user and household defaults. Leave a field blank to inherit its value. Set autoplay to `off` to skip the next-episode countdown. Administrators can invite members, manage roles and review the activity their role allows.
+
+While the window is active the app reports playback approximately every five seconds. Use **Play on…** on a movie or episode to send it to an open device. In Settings, refresh devices to see recent activity, change sharing and control permissions, sign out another device, pause, resume, seek or stop with a message. Available controls depend on the permissions the server returns.
 
 The app uses native GTK widgets and server artwork without a web view. A missing poster shows the title over a faint dot pattern.
 `src/theme.css` holds the dot theme: a black background, near-black plates, warm white for the person's place, blue for status and progress, and coral for problems.
@@ -120,8 +129,7 @@ The native run needs a desktop session and the persistent backend.
 All builds default to `https://preview-screenroom.holdenitdown.net`.
 Set `SCREENROOM_API_ENDPOINT` to override the default.
 If you set `SCREENROOM_ENDPOINT` or `SCREENROOM_E2E_API_ENDPOINT`, it must match the selected endpoint.
-`SCREENROOM_USER_ID` selects an enabled local UUID, not an account credential or authentication.
-The selector defaults to empty; use the configured installation UUID. Web setup owns provider credentials and initial connection configuration. The native shell consumes the public core only.
+Every server must support account sign-in. Local mode requires an explicit choice from the accounts the server returns. Web setup owns provider credentials and initial connection configuration.
 The catalog client allows 15 seconds per request. The separate profile client allows three seconds.
 `src/main.rs` owns application setup; `src/home.rs` owns navigation, the sidebar, grids, and details.
 `src/backend.rs` loads core metadata pages and decodes artwork.
@@ -155,7 +163,9 @@ WebVTT uses gateway subtitle URLs, and GTK draws the captions; burn-in remains a
 Software decoders count up to 1920×1080. HDR counts from GTK 4.16 with GTK sink 0.14; otherwise the server converts HDR titles.
 Decoded frames stay in GPU buffers up to the screen. The diagnostics line and the measuring command show the memory type.
 
-**Quality** in the player settings offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts until the app exits.
+**Video size** starts at Fit, which keeps the full frame. Fill crops the center to cover the screen. Zoom 1.1× through 1.5× enlarges the fitted frame to trim bars encoded in the picture. Choose Fit to reset without restarting playback. Controls and app captions stay inside the window.
+
+**Quality** in Settings and the player offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts for this session.
 A server without this feature shows a short note instead.
 If the original fails or shows no picture within 20 seconds, the player requests one conversion and preserves the position.
 Screen readers announce this attempt.
@@ -172,7 +182,7 @@ screenroom-linux --measure "Title" --quality original --seconds 30
 screenroom-linux --measure /path/to/file.mkv --seconds 30
 ```
 
-The first argument is an exact title, an item ID, or a local file. A title needs a desktop session, opens a real playback session, and closes it at the end; it can change watch progress.
+The first argument is an exact title, an item ID, or a local file. A title or item ID opens the same sign-in screen as the app. It opens a real playback session and closes it at the end; it can change watch progress. Local file measurements need no server.
 `--quality` takes `auto`, `original`, `4k`, `1080p` or `720p`. `--at SECONDS` sets the start, and `--sound` turns sound on.
 The command prints mode, codec, resolution, decoder, memory type, average frame rate, dropped frames and waiting time, then the same numbers as one JSON line. It prints no URLs or tokens.
 Hardware decoding without copies shows a decoder marked `hardware` and memory `DMABuf`.
@@ -196,7 +206,7 @@ The seek slider spans zero through the logical duration.
 A target before the current transport offset requests a new gateway timeline at that exact logical position.
 The player preserves that target for exact retries and final stop reports.
 
-Native playback requires a gateway media endpoint and a current personal Jellyfin profile link.
+Native playback requires a gateway media endpoint and a Jellyfin profile link for the active personal or household history. When the server reports a changed profile revision, the app stops playback and discards personal views, artwork and navigation history.
 Source support does not prove Linux runtime, codec, subtitle synchronization, or live-provider acceptance.
 The compositor harness declares the same GStreamer development and runtime packages.
 
@@ -237,6 +247,8 @@ Every scenario uses WayDriver `Session` and XPath locators over AT-SPI on a priv
 `happy-path` runs one short native journey through the five canonical capture states, requiring real catalog, search, and artwork readiness.
 `retry` runs unavailable-server recovery and artwork-stream fault checks against the configured backend.
 `regression` runs two independent scenarios: catalog/preferences and search/history.
+Set `SCREENROOM_USER_ID` to a dedicated local test account UUID. The harness checks that the account has a unique display name before selecting it on the sign-in screen.
+
 Real-data journeys discover a library and movie with published artwork through the public core and fail explicitly when that prerequisite is absent. They assert server-defined Home membership and watched/progress labels, native artwork decoding, settings persistence/save failure recovery, pending search and real Refresh. Unit tests retain profile-generation, episode artwork, pagination/cache and explicit watched-state boundaries. No fixed title, source/library ID or result count is required. Each locator has a ten-second deadline; the runner bounds the test process.
 WayDriver manages Mutter, PipeWire, WirePlumber, application startup, and subprocess cleanup.
 Its Mutter backend captures the compositor output through PipeWire.
@@ -295,7 +307,7 @@ Legacy `E2E_TEST=fault_recovery` remains an alias for `retry`; `E2E_TEST=home` m
 
 These E2E tests cover one 1280×800 software-rendered Linux environment.
 They do not exhaust keyboard paths, narrow-window layouts, assistive technologies, GPU drivers, or other clients.
-Home expectations come from the configured server's current profile-linked progress; local UUIDs are selectors, not authentication.
+Home expectations come from the test account’s current profile-linked progress. Both the app and the test client sign in before reading personal data.
 The backend executes Semantic through exact vectors and reports lexical degradation explicitly. Every nonblank search uses a core RPC.
 The screenshots support human inspection; the test does not compare pixels against a baseline.
 The default app wrapper captures application output in `app.log`. WayDriver suppresses PipeWire/WirePlumber output.

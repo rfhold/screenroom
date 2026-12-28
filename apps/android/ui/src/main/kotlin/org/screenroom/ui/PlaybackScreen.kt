@@ -5,6 +5,9 @@ package org.screenroom.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -141,6 +144,9 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
             }
         }) {
         // This slot and its allocation never depend on chrome, menus or fullscreen.
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val density = LocalDensity.current
+        val direction = LocalLayoutDirection.current
         if (playback.active) AndroidView(
             factory = { context -> PlayerView(context).apply {
                 useController = false
@@ -148,14 +154,26 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
                 isFocusableInTouchMode = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 player = playback.player
-                subtitleView?.setBottomPaddingFraction(.04f)
+                subtitleView?.let { captions ->
+                    (captions.parent as ViewGroup).removeView(captions)
+                    addView(captions, FrameLayout.LayoutParams(-1, -1))
+                    captions.setBottomPaddingFraction(.04f)
+                }
+                addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                    (view as PlayerView).sizeVideo(chrome.videoSize)
+                }
                 keepScreenOn = true
             } },
             modifier = Modifier.fillMaxSize(),
             update = {
                 it.player = playback.player
+                it.sizeVideo(chrome.videoSize)
                 it.keepScreenOn = !playback.paused && playback.active
-                it.subtitleView?.apply { setPadding(paddingLeft, paddingTop, paddingRight, if (chrome.visible) toolbarHeight else 0) }
+                it.subtitleView?.apply { with(density) {
+                    setPadding(safe.calculateLeftPadding(direction).roundToPx(), safe.calculateTopPadding().roundToPx(),
+                        safe.calculateRightPadding(direction).roundToPx(),
+                        maxOf(safe.calculateBottomPadding().roundToPx(), if (chrome.visible) toolbarHeight else 0))
+                } }
             },
             onRelease = { it.player = null; it.keepScreenOn = false })
         AnimatedVisibility(chrome.visible, Modifier.fillMaxSize(), enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
@@ -343,6 +361,13 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
                 }
                 PlayerMenu.TRACKS -> Unit
                 PlayerMenu.SETTINGS -> {
+                    Box(Modifier.padding(12.dp).semantics { heading() }) { PlayerText("Video size") }
+                    VideoSize.entries.forEach { size ->
+                        MenuChoice(size.label, selected = chrome.videoSize == size) {
+                            chrome.videoSize = size
+                            chrome.dismiss()
+                        }
+                    }
                     if (playback.canRetryCreate) MenuChoice("Retry playback") { playback.retryCreate() }
                     if (playback.active && playback.session != null) MenuChoice("Check playback status", enabled = !playback.busy) { playback.checkSession() }
                     if (playback.canRetryTransport) MenuChoice("Retry playback change") { playback.retryTransport() }
@@ -362,6 +387,18 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
             MenuChoice("Close menu") { chrome.dismiss() }
         }
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun PlayerView.sizeVideo(size: VideoSize) {
+    if (width == 0 || height == 0) return
+    val frame = findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)
+    val mode = if (size == VideoSize.FILL) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+    if (resizeMode != mode) resizeMode = mode
+    val w = size.extent(width)
+    val h = size.extent(height)
+    if (frame.layoutParams.width != w || frame.layoutParams.height != h)
+        frame.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

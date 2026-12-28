@@ -129,6 +129,104 @@ export interface SourceLibraryScope {
   source_id: string;
   library_id: string;
 }
+export interface SignInAction {
+  operation: string;
+  name: string;
+  code: string;
+  transaction: string;
+  credential: string;
+}
+export interface SignInResult {
+  mode: string;
+  needs_admin: boolean;
+  users: Array<User>;
+  transaction: string;
+  code: string;
+  url: string;
+  options: string;
+  token: string;
+  user_id: string;
+  expires_in: number;
+}
+export interface AccountAction {
+  operation: string;
+  target: string;
+  value: string;
+  enabled: boolean;
+  settings: PlaybackDefaults | null;
+  profile_id: string;
+}
+export interface PlaybackDefaults {
+  audio: string;
+  subtitles: string;
+  autoplay: string;
+  bitrate_kbps: number;
+}
+export interface AccountMember {
+  id: string;
+  name: string;
+  admin: boolean;
+  manager: boolean;
+  enabled: boolean;
+  household_id: string;
+}
+export interface AccountView {
+  me: AccountMember | null;
+  household: string;
+  members: Array<AccountMember>;
+  users: Array<AccountMember>;
+  invitation: string;
+  device_id: string;
+  household_defaults: PlaybackDefaults | null;
+  user_defaults: PlaybackDefaults | null;
+  device_defaults: PlaybackDefaults | null;
+  effective: PlaybackDefaults | null;
+  shared_user_id: string;
+  shared_history: boolean;
+  libraries: Array<LibraryStatus>;
+  households: Array<User>;
+  profile_revision: string;
+}
+export interface LibraryStatus {
+  id: string;
+  name: string;
+  status: string;
+  last_sync: string;
+}
+export interface DeviceAction {
+  operation: string;
+  target: string;
+  name: string;
+  item_id: string;
+  title: string;
+  state: string;
+  position_ms: number;
+  duration_ms: number;
+  message: string;
+  session_id: string;
+}
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  user_id: string;
+  user_name: string;
+  shared: boolean;
+  allow_control: boolean;
+  can_control: boolean;
+  can_stop: boolean;
+  item_id: string;
+  title: string;
+  state: string;
+  position_ms: number;
+  duration_ms: number;
+  updated: string;
+  session_id: string;
+}
+export interface DeviceView {
+  devices: Array<DeviceInfo>;
+  history: Array<DeviceInfo>;
+  command: DeviceAction | null;
+}
 export interface WatchPlan {
   count: number;
   token: string;

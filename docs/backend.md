@@ -12,14 +12,24 @@ Implemented source does not establish active runtime capabilities or authorize l
 | Executable | Registered services | Business behavior |
 | --- | --- | --- |
 | `screenroom-catalog` | `screenroom.catalog.v1.BrowseService`, `screenroom.catalog.v1.CatalogService`, and `screenroom.catalog.v1.SearchService` | Persistent scoped catalog, search, artwork credits, and artwork HTTP transport. |
-| `screenroom-user` | `screenroom.user.v1.UserService` | Local user reads and validated Jellyfin profile links through UUID metadata. |
+| `screenroom-user` | `screenroom.user.v1.UserService` and `AccountService` | Sign-in, sessions, households, device commands, library status and Jellyfin profile links. |
 | `screenroom-playback-gateway` | `screenroom.playback_gateway.v1.PlaybackService` and `/playback/v1/media/` | Durable Jellyfin sessions, private device authorization, media transport, personal reports, and cleanup. |
 | `screenroom-index-operator` | `screenroom.operator.v1.OperatorService` | Managed Jellyfin discovery/save and canonical policies, diagnostics, history, redrive, and run controls; no frontend hosting. |
 
 The catalog, user, and playback gateway accept HTTP/2 gRPC and HTTP/1 gRPC-Web through `tonic-web` on one listener.
 Envoy routes catalog, user, playback, and operator RPCs through one loopback edge.
 It does not expose internal playback-state RPCs.
-No service implements authentication or JWT verification.
+## Accounts and households
+
+Set `SCREENROOM_AUTH_MODE` consistently on user, catalog, operator and playback services. Each resolves bearer sessions against the database. A session identifies a device and an enabled account in the configured mode. The server derives the history identity from the account's personal or shared profile choice. Account management and device permissions always use the individual account.
+
+- `local` (default) trusts everyone with network access. Anyone can select an enabled account, including an administrator. Selection issues a device session. Use this mode only on trusted networks.
+- `passkey` uses WebAuthn in the browser. Use this mode for an invitation-only installation with verified sign-in.
+- `oidc` uses the configured issuer and subject. After the first administrator registers, the provider controls admission. Register the exact callback `<public origin>/signin` with the provider.
+
+Set `SCREENROOM_PUBLIC_URL` to the browser origin, using HTTPS outside localhost. Supply a random `SCREENROOM_ADMIN_CLAIM` privately to the user service and the first administrator. The first account in each mode requires this claim. Remove the secret after enrollment. Subsequent local and passkey registrations require a single-use invitation. For OIDC also set `SCREENROOM_OIDC_ISSUER`, `SCREENROOM_OIDC_CLIENT_ID` and, for a confidential client, `SCREENROOM_OIDC_CLIENT_SECRET`. Keep credentials out of client configuration and logs.
+
+All modes require fresh accounts. Existing user records, provider links and history remain in storage and cannot be claimed. Choosing the same Jellyfin profile can expose that profile's existing progress. Server administrators assign profiles, promote administrators and manage membership. A household has its own history identity. Members choose whether to use it. Changing membership clears sharing and control grants. Upgrade clients and services together. Older clients cannot sign in.
 
 Local user UUIDs select state; they are not credentials. Private listeners provide network separation, not authentication or administrator validation.
 Do not expose the local stack to an untrusted network.
@@ -39,13 +49,8 @@ bash scripts/backend.sh down
 ```
 
 These commands mutate local runtime state; they are not prose-validation commands.
-`up` initializes missing installation files, private Garage keys, private credential volumes, and a local user before service startup.
-Its create-only user initialization preserves operator names, disabled users, cleared links, and remapped links.
-Local setup omits legacy empty `links` arrays from the initializer input without changing `users.json`.
-If a legacy file has any other `links` value, preserve a copy and remove the field explicitly before retrying setup.
-Use the supported user service to manage profile links; setup never imports file-based links.
-The explicit user initializer supports ordinary local user updates, not provider-link imports; service startup itself does not create users.
-`wait` compares native/browser catalog information and user RPCs with persisted installation identity.
+`up` initializes missing installation files, private Garage keys and private credential volumes. It leaves old user files untouched. Claim the first administrator through sign-in.
+`wait` checks the persisted installation identity and compares native and browser sign-in status.
 It also checks the private playback `/ready` endpoint before it writes `checks.playback=true` in the descriptor.
 Readiness does not require provider content, artwork, complete semantic coverage, or an embedding endpoint.
 HTTP 200 alone does not establish readiness. `status` checks the live instance identity against its descriptor.
@@ -70,10 +75,9 @@ The index operator shares the loopback edge and has no separate published port.
 
 Runtime files live under `build/backend-runtime/<project>/`. Preserve `runtime.env` and `identity.json` with the associated volumes.
 The helper refuses implicit identity or key rotation when volumes already exist.
-`descriptor.json` contains the secret-free instance ID, public origin, client network, local user selector, and native/browser readiness flags.
+`descriptor.json` contains the secret-free instance ID, public origin, client network and native/browser readiness flags.
 The instance ID is not an authentication token.
-A new installation creates one random UUID named `Local user` and persists its selector in `local-user.json`.
-Create-once initialization preserves current users and links; it does not seed demo identities, catalog fixtures, or provider content.
+For client journeys, supply `SCREENROOM_USER_ID` for a dedicated test account in local mode. Tests must select that account through sign-in.
 
 Standalone client suites attach to this instance; they never start an alternate fixture API.
 The root E2E runner owns startup and teardown unless `SCREENROOM_BACKEND_ATTACH=1` explicitly selects attachment.
@@ -87,19 +91,19 @@ The [index maintenance guide](index-maintenance.md) owns canonical poster repair
 The [canonical API](indexing.md#canonical-operator-api) adds backend policy, queue diagnostics, progress, attempts, and terminal redrive routes.
 The operator supports managed connection discovery/save and canonical indexing; connection operations contact Jellyfin and write private credential files.
 The [Jellyfin guide](jellyfin.md) defines those operations, private ownership, and unsupported edit/rotation paths.
-The Web Maintenance screen uses shared client RPCs for managed setup.
+The Web Libraries screen uses shared client RPCs for managed setup.
 The listener serves no frontend files and requires no frontend build.
 The operator starts no worker and needs no embedding credentials or private object-store keys.
 Older maintenance HTTP routes and browser operation-journal recovery have no supported compatibility interface.
 
-The normal `backend.sh up` flow starts the operator and checks its database-backed `Health` RPC through the local edge.
+`backend.sh up` checks account status through both transports and expects the catalog and operator to reject unauthenticated calls.
 Compose does not publish a separate operator port. The operator retains its restricted `operator_runtime` login and its private credential volume.
 Existing local runtimes need an approved backend rebuild and restart to adopt the new route.
 Provider work remains separate from startup. Any client that can reach the private edge can call the operator.
 
 ### Database startup and migrations
 
-Every database-backed service and the local user initializer construct `ServiceDatabaseConfig` and call `db::connect_service` before listeners, work, or readiness.
+Every database-backed service constructs `ServiceDatabaseConfig` and calls `db::connect_service` before listeners, work, or readiness.
 The shared [database module](../crates/screenroom-backend/src/db.rs) applies ordered root [migrations](../migrations/) through SQLx's advisory lock.
 A short-lived DDL pool closes before the restricted runtime pool opens. Migration or runtime-connection failure prevents startup.
 `DATABASE_URL` selects runtime credentials. `SCREENROOM_MIGRATION_DATABASE_URL` optionally selects separate credentials for the same database target.

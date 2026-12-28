@@ -24,7 +24,7 @@ fakes = tests[tests.index("private final class InvalidationProbe"):
               tests.index("private final class ProfileClient:")]
 home_start = source.index('            } else if screen == "Home" {')
 home_body = source[home_start + len('            } else if screen == "Home" {'):
-                   source.index('            } else if screen == "Library" {', home_start)]
+                   source.index('            } else if screen == "Library"', home_start)]
 home = r'''
 @MainActor final class HomeReadHarness {
     let client: Client

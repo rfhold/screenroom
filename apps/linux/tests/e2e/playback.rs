@@ -2750,7 +2750,8 @@ async fn exact_selection() -> Result<(MediaLibrary, Item)> {
     let id = std::env::var("SCREENROOM_SHOWCASE_ITEM_ID")?;
     let title = std::env::var("SCREENROOM_SHOWCASE_TITLE")?;
     let year: u32 = std::env::var("SCREENROOM_SHOWCASE_YEAR")?.parse()?;
-    let libraries = client()?
+    let libraries = client()
+        .await?
         .list_libraries(
             String::new(),
             Page {
@@ -2760,7 +2761,8 @@ async fn exact_selection() -> Result<(MediaLibrary, Item)> {
         )
         .await?;
     for library in libraries.libraries {
-        let page = client()?
+        let page = client()
+            .await?
             .search(exact_search_request(&title, &library.id))
             .await?;
         let selected = exact_item_index(

@@ -25,6 +25,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -46,6 +47,8 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -67,7 +70,7 @@ import org.screenroom.core.SearchTypes
 import org.screenroom.core.SearchMethods
 import org.screenroom.core.PlaybackStartPolicy
 
-private data class Page(val screen: String = "home", val library: String = "", val id: String? = null,
+private data class Page(val screen: String = "home", val library: String = "", val id: String? = null, val category: Destination? = null,
     val search: SearchState = SearchState(), val entry: String = java.util.UUID.randomUUID().toString(), val episode: String? = null)
 private class FocusReturn(
     target: String?, val record: (String) -> Unit, val menuOpen: () -> Boolean, val sidebar: FocusRequester,
@@ -112,7 +115,7 @@ private class NearestVisibleFocus(val margin: Float) : BringIntoViewSpec {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPOINT, userId: String? = null, settingsNamespace: String = "default", debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {}) {
+fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPOINT, settingsNamespace: String = "default", debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {}) {
     val configurationError = remember(endpoint, debug) { endpointError(endpoint, debug) }
     if (configurationError != null) {
         Column(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -122,10 +125,20 @@ fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPO
         return
     }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val settingsStore = remember(context, settingsNamespace, settings) { settings ?: SettingsStore(context, settingsNamespace) }
-    val store = remember(endpoint, userId, settingsStore) { CoreStore(endpoint, userSelector(endpoint, userId), settingsStore) }
-    DisposableEffect(store) { onDispose { store.artworkRequests.close(); store.client.cancelAll(); store.client.close() } }
-    key(store) { CompositionLocalProvider(LocalCore provides store, LocalTelevision provides television) { CoreHomeScreen(television, registerBack) } }
+    key(endpoint, settingsNamespace, settings) {
+        CompositionLocalProvider(LocalTelevision provides television) {
+            SessionGate(endpoint, registerBack) { id, token ->
+                val account = LocalAccount.current
+                val namespace = "$settingsNamespace-${endpoint.hashCode()}-$id-${account.view.sharedHistory}"
+                val settingsStore = remember(namespace) { settings ?: SettingsStore(context, namespace) }
+                val store = remember(settingsStore) { CoreStore(endpoint, id, settingsStore, token) }
+                DisposableEffect(store) { onDispose { store.artworkRequests.close(); store.client.cancelAll(); store.client.close() } }
+                CompositionLocalProvider(LocalCore provides store, LocalWatchJobs provides rememberCoroutineScope()) {
+                    CoreHomeScreen(television, registerBack)
+                }
+            }
+        }
+    }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -186,7 +199,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     val profile = recovery.capture()
     val details = remember(profile) { mutableStateMapOf<String, TitleDetail>() }
     val detail = details[page.entry]?.takeIf { it.item.id == page.id }
-    val episodes = remember(profile, page.entry, page.id) { EpisodeListState() }
+    val episodeStates = remember(profile, page.entry) { mutableMapOf<String, EpisodeListState>() }
     val watch = remember(profile, page.entry, page.id) { WatchAction() }
     var detailError by remember(page.entry, readEpoch) { mutableStateOf(false) }
     val detailRequests = remember { RequestGeneration() }
@@ -200,6 +213,10 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                 if (detailRequests.current(request) && page.entry == current.entry && page.id == current.id && recovery.current(profile)) {
                     val parent = response.ancestors.firstOrNull()
                     if (response.item.kind == "Episode" && parent?.kind == "Season") {
+                        episodeStates[parent.id] = EpisodeListState().apply {
+                            this.detail = response.item
+                            detailEpoch = readEpoch
+                        }
                         details[current.entry] = TitleDetail(parent, response.ancestors.drop(1))
                         page = current.copy(id = parent.id, episode = response.item.id)
                     } else details[current.entry] = response
@@ -272,6 +289,50 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             else -> false }
     }
     SideEffect { registerBack(back) }
+    var remoteNotice by remember { mutableStateOf("") }
+    DevicePulse(playback, playingItem) { command ->
+        val current = playback
+        val owner = recovery.capture()
+        val entry = page.entry
+        if (command.operation == "play") {
+            try {
+                val target = store.detail(command.itemId, "all", parents = false).item
+                if (current === playback && recovery.current(owner) && page.entry == entry &&
+                    target.id == command.itemId && target.kind in setOf("Movie", "Episode")) {
+                    if (current != null) {
+                        current.stop("remote_play")
+                        withTimeoutOrNull(8000) { snapshotFlow { current.stopOutcome }.first { it == StopOutcome.CONFIRMED } }
+                        if (current === playback) exitPlayer(current, playbackOwner)
+                    }
+                    if (playback == null && page.entry == entry && recovery.current(owner) && recovery.visible?.cleanupOpen != true) {
+                        navigate(Page("detail", "all", target.id))
+                        play(target, "all", PlaybackStartPolicy.RESUME)
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { remoteNotice = "Could not open the requested title." }
+        } else if (current != null && command.sessionId.isNotBlank() && command.sessionId == current.session?.sessionId) {
+            current.finishPreview(false)
+            when (command.operation) {
+                "pause" -> current.changePlaying(false)
+                "resume" -> current.changePlaying(true)
+                "seek" -> current.seekTo(command.positionMs.toLong())
+                "stop" -> {
+                    current.stop("remote_stop")
+                    exitPlayer(current, playbackOwner)
+                    remoteNotice = command.message.ifBlank { "Playback stopped remotely." }
+                }
+                else -> Unit
+            }
+        }
+    }
+    if (remoteNotice.isNotBlank()) androidx.compose.ui.window.Dialog(onDismissRequest = { remoteNotice = "" }) {
+        AccountCard {
+            Heading("Remote playback", small = true)
+            Label(remoteNotice)
+            Action("Dismiss") { remoteNotice = "" }
+        }
+    }
     if (playback != null) {
         val currentPlayback = playback!!
         val currentOwner = playbackOwner
@@ -291,7 +352,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
         }
         return
     }
-    val destination = when (if (page.screen == "detail") history.lastOrNull()?.screen else page.screen) {
+    val destination = page.category ?: when (if (page.screen == "detail") history.lastOrNull()?.screen else page.screen) {
         "home" -> Destination.HOME
         "search" -> Destination.SEARCH
         "profile" -> Destination.SETTINGS
@@ -309,6 +370,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             when (target) {
                 Destination.HOME -> { history.clear().forEach(::forget); forget(page); changePage(Page()) }
                 Destination.SEARCH -> openSearch()
+                Destination.MOVIES, Destination.SHOWS, Destination.COLLECTIONS -> navigate(Page("category", "all", category = target))
                 Destination.SETTINGS -> navigate(Page("profile", page.library))
                 Destination.LIBRARIES -> navigate(Page("browse"))
             }
@@ -341,13 +403,13 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                 }
             }
             if (page.screen == "detail") Breadcrumbs(page,
-                listOfNotNull(detail?.item?.takeIf { page.episode != null }) + detail?.ancestors.orEmpty(),
+                listOfNotNull(detail?.item?.takeIf { it.kind == "Season" }) + detail?.ancestors.orEmpty(),
                 page.episode == null && history.lastOrNull()?.screen == "search", { back() }) {
-                if (it.id == page.id && page.episode != null) selectEpisode(null) else navigate(it)
+                if (it.id == page.id) selectEpisode(null) else navigate(it)
             }
             if (loadingHome) {
                 StatusLabel("Loading catalog…", Modifier.testTag("data-loading"), busy = true)
-                LoadingPosters()
+                repeat(2) { LoadingPosters() }
             }
             else if (needsCatalog && error != null && store.homeScope != homeScope) PageReadError(error!!, "Retry") { reload++ }
             else when (page.screen) {
@@ -373,7 +435,8 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                     }
                     rows.forEachIndexed { index, (name, items, rowError, id) -> key(id) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.padding(start = 6.dp)) { Heading(name, small = true) }
+                            val rowScroll = rememberScrollState()
+                            RailHeading(name, rowScroll)
                             if (rowError != null) PageReadError(rowError, "Retry", actionDescription = "Retry $name", retry = refreshCatalog)
                             if (items.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
                                 val wide = id == "continue-watching"
@@ -383,7 +446,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                                     television -> 114.dp
                                     else -> 136.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
                                 }
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rowScroll), horizontalArrangement = Arrangement.spacedBy(cardGap())) {
                                     items.forEachIndexed { position, item -> key(item.id) {
                                         PosterCard(item, width, wide = wide, focusKey = "$id:${item.id}",
                                             initial = index == first && position == 0,
@@ -408,12 +471,33 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                             if (next.source != previous.source) persist { store.update(source = next.source) }
                         }, pick = { openSearch(it) }) { navigate(Page("detail", page.library, it.id)) }
                 }
+                "category" -> {
+                    val target = requireNotNull(page.category)
+                    Heading(target.title)
+                    LibraryGrid(page.library, television, reload, target.kind) { navigate(Page("detail", page.library, it.id, target)) }
+                }
                 "browse", "detail" -> {
                     val detailItem = detail?.item
                     when {
                         detailError && page.screen == "detail" && detailItem == null -> PageReadError("Could not load title details.", "Retry", refresh)
                         page.screen == "browse" && page.library.isEmpty() -> {
                             Heading("Libraries")
+                            val count = store.libraries.count { it.id != "all" }
+                            Label(when (count) {
+                                0 -> "No libraries available."
+                                1 -> "1 library available"
+                                else -> "$count libraries available"
+                            }, muted = true)
+                            val account = LocalAccount.current
+                            account.view.libraries.forEach {
+                                Label(listOf(it.name, it.status, it.lastSync).filter(String::isNotBlank).joinToString(" · "), muted = true)
+                            }
+                            Action("Refresh libraries", icon = Symbol.REFRESH, initial = count == 0) {
+                                account.manage(accountAction("view"))
+                                refreshCatalog()
+                            }
+                            if (status.isNotBlank()) StatusLabel(status)
+                            else if (error != null) PageReadError(error!!, "Retry", refreshCatalog)
                             BoxWithConstraints(Modifier.fillMaxWidth()) {
                                 val width = (maxWidth + 16.dp) / maxOf(1, ((maxWidth.value + 16) / 264).toInt()) - 16.dp
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -428,7 +512,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                             Heading(store.libraryTitle(page.library).ifBlank { "Libraries" })
                             LibraryGrid(page.library, television, reload) { navigate(Page("detail", page.library, it.id)) }
                         }
-                        detailItem == null -> StatusLabel("Loading details…", busy = true)
+                        detailItem == null -> DetailSkeleton()
                         else -> {
                             if (detailError) PageReadError("Could not refresh title details.", "Retry", refresh)
                             val progress = if (store.requestScope(page.library) == store.homeScope)
@@ -436,19 +520,19 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                             else null
                             val item = if (detailItem.progress == null && progress != null)
                                 detailItem.copy(record = detailItem.record.copy(progressPercent = progress)) else detailItem
-                            if (page.episode == null || item.kind != "Season") {
+                            if (item.kind != "Season") {
                                 Detail(item, television, page.library, watch, refresh) { policy ->
                                     play(item, page.library, policy)
                                 }
-                                People("Crew", item.crew, television) { openSearch(it) }
+                                if (item.kind == "Series") {
+                                    ChildrenGrid(item, page.library, television, reload) { navigate(Page("detail", page.library, it.id, page.category)) }
+                                }
                                 People("Cast", item.cast, television) { openSearch(it) }
-                            }
-                            if (item.kind == "Season") {
-                                EpisodeList(item, page.library, page.episode, episodes, scroll, readEpoch, television, refresh,
+                                People("Crew", item.crew, television) { openSearch(it) }
+                            } else {
+                                EpisodeList(item, page.library, page.episode, episodeStates.getOrPut(item.id) { EpisodeListState() }, scroll, readEpoch, television, refresh,
                                     select = ::selectEpisode, person = { openSearch(it) },
                                     play = { episode, policy -> play(episode, page.library, policy) })
-                            } else if (item.kind == "Series") {
-                                ChildrenGrid(item, page.library, television, reload) { navigate(Page("detail", page.library, it.id)) }
                             }
                         }
                     }
@@ -510,19 +594,22 @@ internal fun Action(label: String, modifier: Modifier = Modifier, selected: Bool
     val active = selected == true || checked == true
     val ink = when {
         !enabled -> colors.secondary
-        primary || active || showFocus -> colors.cream
+        primary -> colors.background
+        active || showFocus -> colors.cream
         quiet -> colors.secondary
         else -> colors.bright
     }
     Row(modifier.returnableFocus("action:$focusKey", enabled, initial).onFocusChanged { focus = it.isFocused }
-        .dotControl(showFocus, outlined = true, plated = !quiet, primary = primary)
+        .padding(vertical = if (LocalTelevision.current) 0.dp else 2.dp)
+        .dotControl(showFocus, outlined = true, plated = !quiet || active, primary = primary)
         .semantics {
             contentDescription = label
             if (checked != null) toggleableState = if (checked) androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off
             else if (selected != null) this.selected = selected
         }
         .clickable(enabled = enabled, role = if (checked == null) Role.Button else Role.Checkbox, onClick = click)
-        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = if (primary) 24.dp else 12.dp, vertical = 10.dp),
+        .sizeIn(minWidth = 48.dp, minHeight = if (LocalTelevision.current) 51.dp else 44.dp)
+        .padding(horizontal = if (primary) 18.dp else 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, ink, Modifier.size(if (primary) 26.dp else 20.dp))
         val text = when {
@@ -543,10 +630,12 @@ private fun Breadcrumbs(page: Page, ancestors: List<Title>, returnSearch: Boolea
     Row(Modifier.fillMaxWidth().testTag("breadcrumbs").horizontalScroll(rememberScrollState()).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Action(if (returnSearch) "Search results" else "Back", quiet = true, icon = Symbol.BACK, click = back)
         BreadcrumbSeparator()
-        Action(LocalCore.current.libraryTitle(page.library).ifBlank { "Libraries" }, quiet = true) { navigate(Page("browse", page.library)) }
+        Action(page.category?.title ?: LocalCore.current.libraryTitle(page.library).ifBlank { "Libraries" }, quiet = true) {
+            navigate(Page(if (page.category == null) "browse" else "category", page.library, category = page.category))
+        }
         ancestors.asReversed().forEach { ancestor ->
             BreadcrumbSeparator()
-            Action(ancestor.title, quiet = true, focusKey = ancestor.id) { navigate(Page("detail", page.library, ancestor.id)) }
+            Action(ancestor.title, quiet = true, focusKey = ancestor.id) { navigate(Page("detail", page.library, ancestor.id, page.category)) }
         }
     }
 }
@@ -565,18 +654,29 @@ private fun Poster(item: Title, width: Dp, decorative: Boolean = false, landscap
         item.progress?.let { progress ->
             DotLevel(progress / 100f, Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .72f)).padding(6.dp))
         }
-        item.record.watched?.let { WatchedBadge(it) }
+        item.record.watched?.let { WatchedBadge(it, item.progress) }
     }
 }
 
 @Composable
-private fun BoxScope.WatchedBadge(watched: Boolean) {
+private fun BoxScope.WatchedBadge(watched: Boolean, progress: Int?) {
     val ink = LocalScreenroomColors.current.cream
-    Canvas(Modifier.align(Alignment.TopEnd).padding(8.dp).size(22.dp)) {
-        drawCircle(Color(0xee101113))
-        if (watched) drawCircle(ink, 7.dp.toPx())
-        else drawCircle(ink, 6.dp.toPx(), style = Stroke(2.dp.toPx()))
+    val orange = LocalScreenroomColors.current.orange
+    val lit = watchDots(watched, progress)
+    Canvas(Modifier.align(Alignment.TopEnd).padding(7.dp).background(Color(0xee101113), CircleShape).size(42.dp, 20.dp)) {
+        repeat(3) { i ->
+            val center = Offset((11 + i * 10).dp.toPx(), size.height / 2)
+            if (i < lit) drawCircle(if (watched) ink else orange, 3.4.dp.toPx(), center)
+            else drawCircle(ink, 2.8.dp.toPx(), center, style = Stroke(1.2.dp.toPx()))
+        }
     }
+}
+
+internal fun watchDots(watched: Boolean, progress: Int?) = when {
+    watched -> 3
+    progress == null || progress <= 0 -> 0
+    progress < 50 -> 1
+    else -> 2
 }
 
 private fun catalogItemTestTag(id: String): String = "screenroom_item_" +
@@ -620,13 +720,13 @@ private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, in
 private fun ContinueCard(item: Title, title: String, subtitle: String, width: Dp, modifier: Modifier) {
     val colors = LocalScreenroomColors.current
     val tv = LocalTelevision.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Box(modifier.clip(shape).background(colors.surface).border(1.dp, colors.line, shape)) {
         Box(Modifier.matchParentSize().clearAndSetSemantics {}) {
             if (item.artwork != null) {
                 ArtImage(item.artwork, Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.35f), "")
             }
-            item.record.watched?.let { WatchedBadge(it) }
+            item.record.watched?.let { WatchedBadge(it, item.progress) }
         }
         Column(Modifier.fillMaxWidth(if (item.artwork == null) 1f else .65f).heightIn(min = width * .525f)
             .padding(if (tv) 10.dp else 14.dp).clearAndSetSemantics {},
@@ -649,7 +749,7 @@ private fun ContinueCard(item: Title, title: String, subtitle: String, width: Dp
 
 @Composable
 private fun gridWidth(available: Int, cell: Int) = with(LocalDensity.current) {
-    val gap = 4.dp.roundToPx()
+    val gap = cardGap().roundToPx()
     val columns = maxOf(1, (available + gap) / cell.dp.roundToPx())
     ((available + gap) / columns - 2 * 6.dp.roundToPx() - gap).coerceAtLeast(1).toDp()
 }
@@ -663,7 +763,7 @@ private fun PosterGrid(items: List<Title>, tv: Boolean, entryFocus: Boolean = tr
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = if (season?.kind == "Season") gridWidth(constraints.maxWidth, if (tv) 220 else 192)
             else minOf(188.dp, gridWidth(constraints.maxWidth, if (tv) 134 else 138))
-        FlowRow(grid.testTag("poster-grid"), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(grid.testTag("poster-grid"), horizontalArrangement = Arrangement.spacedBy(cardGap()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items.forEachIndexed { index, item -> key(item.id) {
                 val shortEpisode = episodeSeasonContext(item.kind, item.parent, season?.kind, season?.id)
                 PosterCard(item, width, initial = entryFocus && index == 0, seasonContext = shortEpisode) { open(item) }
@@ -673,8 +773,41 @@ private fun PosterGrid(items: List<Title>, tv: Boolean, entryFocus: Boolean = tr
 }
 
 @Composable
+private fun cardGap() = if (LocalTelevision.current) 9.dp else 2.dp
+
+@Composable
+private fun RailHeading(title: String, scroll: ScrollState) {
+    val jobs = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).padding(start = 6.dp)) { Heading(title, small = true) }
+        for (forward in listOf(false, true)) {
+            val available = if (forward) scroll.canScrollForward else scroll.canScrollBackward
+            if (available) Action(if (forward) "More $title" else "Previous $title",
+                visible = "", icon = if (forward) Symbol.RIGHT else Symbol.LEFT, quiet = true) {
+                jobs.launch { scroll.animateScrollBy(scroll.viewportSize * if (forward) .8f else -.8f) }
+            } else Spacer(Modifier.size(if (LocalTelevision.current) 51.dp else 48.dp))
+        }
+    }
+}
+
+@Composable
+private fun DetailSkeleton() {
+    val tv = LocalTelevision.current
+    Column(Modifier.fillMaxWidth().testTag("detail-loading"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        StatusLabel("Loading details…", busy = true)
+        DotField(Modifier.fillMaxWidth().height(if (tv) 210.dp else 260.dp)
+            .background(LocalScreenroomColors.current.surface, RoundedCornerShape(10.dp)), true)
+        DotField(Modifier.fillMaxWidth(.45f).height(48.dp), true)
+    }
+}
+
+@Composable
 private fun Detail(item: Title, tv: Boolean, library: String, watch: WatchAction, refresh: () -> Unit,
     initial: Boolean = true, play: (PlaybackStartPolicy) -> Unit) {
+    if (item.kind == "Season" || item.kind == "Episode") {
+        EpisodeHeader(item, tv, library, watch, refresh, play)
+        return
+    }
     val playable = item.kind in setOf("Movie", "Episode")
     val summary: @Composable (Boolean) -> Unit = { compact ->
         Column(Modifier.testTag("title-details"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -689,15 +822,18 @@ private fun Detail(item: Title, tv: Boolean, library: String, watch: WatchAction
     }
     val info: @Composable () -> Unit = {
         val resume = item.progress?.takeIf { it in 1..99 }
-        if (playable) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            val width = if (!tv && resume == null) Modifier.fillMaxWidth() else Modifier.widthIn(min = 144.dp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (playable) {
+            val width = Modifier.widthIn(min = 128.dp)
             Action(if (resume == null) "Play" else "Resume", width.testTag("play-title").semantics {
                 if (resume != null) stateDescription = "$resume% complete"
             },
                 icon = Symbol.PLAY, primary = true, initial = true, focusKey = "play") { play(PlaybackStartPolicy.RESUME) }
             if (resume != null) Action("Start over") { play(PlaybackStartPolicy.BEGINNING) }
+            SendToDevice(item)
+            }
+            WatchActions(item, library, watch, refresh)
         }
-        WatchActions(item, library, watch, refresh)
         if (item.overview.isNotBlank()) Label(item.overview, Modifier.readingFocus("overview:${item.id}", initial = initial && !playable).padding(4.dp))
         if (item.kind == "Collection") {
             Label("The catalog doesn’t list the titles in this collection.",
@@ -728,7 +864,54 @@ private fun Detail(item: Title, tv: Boolean, library: String, watch: WatchAction
 }
 
 @Composable
-private fun Modifier.readingFocus(key: String, initial: Boolean = false): Modifier {
+private fun EpisodeHeader(item: Title, tv: Boolean, library: String, watch: WatchAction, refresh: () -> Unit,
+    play: (PlaybackStartPolicy) -> Unit) {
+    val colors = LocalScreenroomColors.current
+    val episode = item.kind == "Episode"
+    val resume = item.progress?.takeIf { it in 1..99 }
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("detail-header")) {
+        val wide = maxWidth >= 640.dp
+        val height = if (wide) 252.dp else 196.dp
+        val art = if (wide) Modifier.align(Alignment.TopEnd).fillMaxWidth(.58f) else Modifier.fillMaxWidth()
+        Box(art.height(height).testTag("detail-poster").clip(RoundedCornerShape(10.dp))) {
+            ArtImage(item.artwork, Modifier.fillMaxSize(), "")
+            if (wide) Spacer(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(colors.background, Color.Transparent))))
+            Spacer(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, colors.background))))
+        }
+        Column(Modifier.fillMaxWidth(if (wide) .71f else 1f).padding(top = if (wide) 8.dp else 112.dp)
+            .testTag("title-details"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BasicText(item.meta.ifBlank { item.kind }, style = BodyStyle.copy(color = colors.orange,
+                fontWeight = FontWeight.SemiBold, fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(item.title, Modifier.semantics { heading() }, style = BodyStyle.copy(color = colors.bright,
+                fontSize = if (tv) 26.sp else 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Label(listOfNotNull(item.kind, item.year.takeIf { it > 0u }?.toString(), item.runtime).joinToString(" · "), muted = true, size = 14)
+            BasicText(item.overview, style = BodyStyle.copy(color = colors.text), minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (episode) Action(if (resume == null) "Play" else "Resume", Modifier.testTag("play-title").semantics {
+                    if (resume != null) stateDescription = "$resume% complete"
+                }, icon = Symbol.PLAY, primary = true, initial = true, focusKey = "play") { play(PlaybackStartPolicy.RESUME) }
+                if (episode && resume != null) Action("Start over", visible = "", icon = Symbol.REFRESH) { play(PlaybackStartPolicy.BEGINNING) }
+                if (episode) SendToDevice(item)
+                WatchActions(item, library, watch, refresh)
+                Action(if (expanded) "Less information" else "More information", visible = "", initial = !episode,
+                    icon = if (expanded) Symbol.UP else Symbol.DOWN, focusKey = "information") { expanded = !expanded }
+            }
+            if (expanded) {
+                Heading(item.title, small = true)
+                if (item.meta.isNotBlank()) Label(item.meta, muted = true)
+                if (item.overview.isNotBlank()) Label(item.overview, Modifier.readingFocus("overview:${item.id}"))
+                if (episode && item.date.isNotBlank()) Label("Aired ${item.date}", muted = true)
+                item.record.runtime?.note?.takeIf { it.isNotBlank() }?.let { Label(it, muted = true) }
+                ProviderLinks(item, initial = false)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.readingFocus(key: String, initial: Boolean = false): Modifier {
     if (!keyboardNavigation()) return this
     var focused by remember { mutableStateOf(false) }
     return returnableFocus(key, initial = initial).onFocusChanged { focused = it.isFocused }.focusRing(focused).focusable()
@@ -817,7 +1000,7 @@ private fun SearchPanel(library: String, search: SearchState, tv: Boolean, setLi
                 Glyph(Symbol.CLOSE, colors.cream)
             }
         }
-        BasicTextField(query, { update(it.take(capabilities?.maximumQueryLength?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt() ?: 0)) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        BasicTextField(query, { update(it.take(capabilities?.maximumQueryLength?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt() ?: 0)) }, Modifier.fillMaxWidth().heightIn(min = if (tv) 51.dp else 44.dp)
             .focusRequester(fieldFocus).returnableFocus("search", initial = true).onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent {
                 when {
@@ -830,8 +1013,8 @@ private fun SearchPanel(library: String, search: SearchState, tv: Boolean, setLi
                     else -> false
                 }
             }
-            .border(1.dp, if (focused) colors.cream else colors.line, RoundedCornerShape(16.dp))
-            .background(colors.surface, RoundedCornerShape(16.dp)).padding(14.dp).semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,
+            .dotControl(focused, outlined = true, plated = true).padding(horizontal = 14.dp, vertical = 10.dp)
+            .semantics { contentDescription = "Search $libraryName" }.testTag("search-query"), singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); if (tv && person == null) settingsFocus.requestFocus() }),
             textStyle = BodyStyle.copy(color = colors.bright), cursorBrush = SolidColor(colors.cream),
@@ -937,6 +1120,8 @@ private fun Choice(name: String, checked: Boolean, enabled: Boolean = true, clic
 @Composable
 private fun ProfileSettings(back: () -> Unit, onReplacing: () -> Unit, onChanged: () -> Unit) {
     val backFocus = remember { FocusRequester() }
+    val account = LocalAccount.current
+    var tab by remember { mutableStateOf("Profile") }
     val panel = remember {
         movableContentOf { replacing: () -> Unit, changed: () -> Unit -> JellyfinSettings(replacing, changed) }
     }
@@ -946,14 +1131,18 @@ private fun ProfileSettings(back: () -> Unit, onReplacing: () -> Unit, onChanged
             Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Heading("Settings")
                 SettingsRow("Back", Symbol.BACK, Modifier.focusRequester(backFocus), initial = true, click = back)
-                SettingsRow("Profile", Symbol.PROFILE, chosen = true)
+                val tabs = listOf("Profile" to Symbol.PROFILE, "Household" to Symbol.HOME,
+                    "Playback" to Symbol.PLAY, "Devices" to Symbol.SERVER) +
+                    if (account.view.me?.admin == true) listOf("Administration" to Symbol.SETTINGS) else emptyList()
+                tabs.forEach { (title, icon) -> SettingsRow(title, icon, chosen = tab == title) { tab = title } }
             }
         }
         val profile: @Composable (Modifier) -> Unit = { modifier ->
-            Column(modifier.onPreviewKeyEvent {
-                split && it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft && backFocus.requestFocus()
-            }.focusGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                panel(onReplacing, onChanged)
+            Column(modifier.focusGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                key(tab) {
+                    AccountSettings(account, tab)
+                    if (tab == "Profile" && account.view.me?.admin == true) panel(onReplacing, onChanged)
+                }
             }
         }
         if (split) {
@@ -1075,6 +1264,8 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
     LaunchedEffect(store) { load() }
     val inset = Modifier.padding(horizontal = 12.dp)
     Box(inset) { Heading("Jellyfin profile", small = true) }
+    val account = LocalAccount.current
+    Label(if (account.view.sharedHistory) "Household history" else "Personal history", inset)
     Label("Link a profile to resume across devices. This doesn’t sign you in.", inset, muted = true, size = 14)
     if (busy) StatusLabel(if (changing) "Updating profile…" else "Loading Jellyfin profiles…", inset, busy = true)
     if (error.isNotEmpty()) {
@@ -1111,6 +1302,7 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
                 Spacer(inset.fillMaxWidth().height(1.dp).background(LocalScreenroomColors.current.line))
                 SettingsRow("Unlink profile", Symbol.CLOSE, enabled = !busy) { change(null) }
             }
+            AssignProfile(account, source, profiles.firstOrNull { it.id == selected })
         }
     } else if (!busy && error.isEmpty()) Label("No Jellyfin servers are available.", inset)
 }
@@ -1200,17 +1392,19 @@ private fun People(title: String, people: List<Person>, tv: Boolean,
 }
 
 @Composable
-private fun LibraryGrid(library: String, tv: Boolean, reload: Int, open: (Title) -> Unit) {
+private fun LibraryGrid(library: String, tv: Boolean, reload: Int, kind: String? = null, open: (Title) -> Unit) {
     val store = LocalCore.current
-    ItemPages(listOf("library", store.requestScope(library)), reload, tv, read = { token ->
-        coreRequest { store.client.listLibraryItems(store.requestScope(library), org.screenroom.core.Page(100u, token)) }.let { it.items.map { item -> item.ui() } to it.nextPageToken }
+    val scope = store.requestScope(library)
+    ItemPages(listOf("library", scope, kind), reload, tv, read = { token ->
+        coreRequest { store.client.listLibraryItems(scope, org.screenroom.core.Page(100u, token)) }.let {
+            it.items.map { item -> item.ui() }.filter { item -> kind == null || item.kind == kind } to it.nextPageToken
+        }
     }, open = open)
 }
 
 @Composable
 private fun ChildrenGrid(item: Title, library: String, tv: Boolean, reload: Int, open: (Title) -> Unit) {
     val store = LocalCore.current
-    Heading(if (item.kind == "Series") "Seasons" else "Episodes", small = true)
     val initial = item.overview.isBlank() && item.record.providerReferences.none { it.presentation(null, "").url != null }
     ItemPages(listOf("children", item.id, store.requestScope(library)), reload, tv, entryFocus = initial, season = item, read = { token ->
         val result = coreRequest { store.client.listChildren(item.id, org.screenroom.core.Page(100u, token), store.requestScope(library)) }
@@ -1225,6 +1419,7 @@ private class EpisodeListState {
     var epoch = -1
     var priorScroll: Int? = null
     var detail by mutableStateOf<Title?>(null)
+    var detailEpoch = -1
 }
 
 @Composable
@@ -1233,7 +1428,7 @@ private fun EpisodeList(season: Title, library: String, selected: String?, state
     play: (Title, PlaybackStartPolicy) -> Unit) {
     val store = LocalCore.current
     val scope = store.requestScope(library)
-    val watch = remember(selected) { WatchAction() }
+    val watch = remember(state, selected) { WatchAction() }
     val physical = keyboardNavigation()
     LaunchedEffect(selected) {
         if (selected == null) {
@@ -1246,18 +1441,18 @@ private fun EpisodeList(season: Title, library: String, selected: String?, state
         val result = coreRequest { store.client.listChildren(season.id, org.screenroom.core.Page(100u, token), scope) }
         result.items.map { it.ui() } to result.nextPageToken
     }
-    LaunchedEffect(selected, epoch) {
-        state.detail = null
-        if (selected == null) return@LaunchedEffect
+    LaunchedEffect(state, selected, epoch) {
+        if (selected == null || state.detail?.id == selected && state.detailEpoch == epoch) return@LaunchedEffect
         try {
-            val detail = store.detail(selected, library).item
+            val detail = store.detail(selected, library, parents = false).item
             check(episodeSeasonContext(detail.kind, detail.parent, season.kind, season.id))
             state.detail = detail
+            state.detailEpoch = epoch
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { detailError = true }
     }
     val pages = state.pages
-    LaunchedEffect(epoch, selected, pages.failure, pages.token) {
+    LaunchedEffect(state, epoch, selected, pages.failure, pages.token) {
         if (pages.failure != null && state.epoch == epoch) return@LaunchedEffect
         val count = pages.records.size
         val fresh = if (state.epoch != epoch) IncrementalPages<Title> { it.id } else pages
@@ -1269,37 +1464,58 @@ private fun EpisodeList(season: Title, library: String, selected: String?, state
         state.pages = fresh
     }
     val items = if (pages.token.isEmpty() && pages.records.size <= 100) pages.records.bySeasonOrEpisodeNumber(season) else pages.records
-    if (selected != null) key(selected) {
-        val full = state.detail?.takeIf { it.id == selected } ?: items.firstOrNull { it.id == selected }
-        Column(Modifier.fillMaxWidth().testTag("inline-episode"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val full = if (selected == null) season else state.detail?.takeIf { it.id == selected } ?: items.firstOrNull { it.id == selected }
+    key(selected) {
+        Column(Modifier.fillMaxWidth().then(if (selected != null) Modifier.testTag("inline-episode") else Modifier),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (full != null) {
                 val progress = if (scope == store.homeScope) store.homeRows.firstOrNull { it.id == "continue-watching" }
                     ?.items?.firstOrNull { it.id == selected }?.record?.progressPercent else null
                 val item = if (full.progress == null && progress != null) full.copy(record = full.record.copy(progressPercent = progress)) else full
                 Detail(item, tv, library, watch, refresh) { play(item, it) }
-                People("Crew", item.crew, tv, pick = person)
-                People("Cast", item.cast, tv, pick = person)
-            } else if (!detailError) StatusLabel("Loading details…", busy = true)
+            } else if (!detailError) DetailSkeleton()
             if (detailError) PageReadError("Could not load episode details.", "Retry", refresh)
-            Action("Season details", icon = Symbol.UP) { select(null) }
         }
     }
-    Heading("Episodes", small = true)
+    val rail = rememberScrollState()
+    RailHeading("Episodes", rail)
     if (items.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val width = gridWidth(constraints.maxWidth, if (tv) 220 else 192)
+        val width = minOf(if (tv) 212.dp else 174.dp, maxWidth * .8f)
         val sidebar = LocalFocusReturn.current?.sidebar
-        val grid = if (tv && sidebar != null) Modifier.focusProperties {
-            onExit = { if (requestedFocusDirection == FocusDirection.Left) sidebar.requestFocus() }
-        }.focusGroup() else Modifier
-        FlowRow(grid.fillMaxWidth().testTag("poster-grid"), horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items.forEachIndexed { index, row -> key(row.id) {
+        val colors = LocalScreenroomColors.current
+        val shape = RoundedCornerShape(10.dp)
+        val selectedIndex = items.indexOfFirst { it.id == selected }
+        val stride = with(LocalDensity.current) { (width + 12.dp + cardGap()).roundToPx() }
+        LaunchedEffect(selectedIndex, stride) {
+            if (selectedIndex >= 0) {
+                val start = (selectedIndex + 1) * stride
+                if (start < rail.value || start + stride > rail.value + rail.viewportSize)
+                    rail.scrollTo((start - (rail.viewportSize - stride) / 2).coerceAtLeast(0))
+            }
+        }
+        Row(Modifier.fillMaxWidth().testTag("poster-grid").horizontalScroll(rail).focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(cardGap())) {
+            var focused by remember { mutableStateOf(false) }
+            Column(Modifier.padding(6.dp).width(width).testTag("season-overview")
+                .then(if (tv && sidebar != null) Modifier.focusProperties { left = sidebar } else Modifier)
+                .returnableFocus("season:${season.id}").onFocusChanged { focused = it.isFocused }
+                .semantics { this.selected = selected == null; contentDescription = "${season.title}, season overview" }
+                .clickable(role = Role.Button) { select(null) }, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.focusRing(focused && keyboardNavigation()).width(width).height(width * 9 / 16)
+                    .clip(shape).border(if (selected == null) 2.dp else 1.dp,
+                        if (selected == null) colors.cream else colors.line, shape).clearAndSetSemantics {}) {
+                    ArtImage(season.artwork, Modifier.fillMaxSize(), fallback = "")
+                    Spacer(Modifier.matchParentSize().background(Color.Black.copy(alpha = .55f)))
+                    Glyph(Symbol.LIBRARIES, colors.cream, Modifier.align(Alignment.Center).size(32.dp))
+                }
+                Label("Season overview", Modifier.clearAndSetSemantics {}, size = 15)
+            }
+            items.forEach { row -> key(row.id) {
                 val active = row.id == selected
-                val marker = if (active) Modifier.border(2.dp, LocalScreenroomColors.current.cream, RoundedCornerShape(12.dp)) else Modifier
-                PosterCard(row, width, marker.semantics { this.selected = active },
-                    initial = selected == null && index == 0 && season.overview.isBlank(), seasonContext = true) {
+                val marker = if (active) Modifier.border(2.dp, colors.cream, shape) else Modifier
+                PosterCard(row, width, marker.semantics { this.selected = active }, seasonContext = true) {
                     if (selected == null) state.priorScroll = scroll.value
-                    select(if (active) null else row.id)
+                    select(row.id)
                 }
             } }
         }
@@ -1308,6 +1524,12 @@ private fun EpisodeList(season: Title, library: String, selected: String?, state
         PageReadError("Episode unavailable in this season.", "Retry", refresh)
     }
     PageContinuation(pages, "episodes", "No episodes found.", nextFocus = { _, title -> "item:${title.id}" }, read = read)
+    if (selected != null && state.detail?.id != selected && !detailError) {
+        LoadingPosters()
+    } else if (full != null) key(full.id) {
+        People("Cast", full.cast, tv, pick = person)
+        People("Crew", full.crew, tv, pick = person)
+    }
 }
 
 @Composable
@@ -1316,7 +1538,18 @@ private fun ItemPages(identity: Any, reload: Int, tv: Boolean, entryFocus: Boole
     val owner = LocalEntryRead.current
     val state = owner.pages.get(owner.entry, listOf(identity, owner.epoch, reload))
     LaunchedEffect(state) { if (!state.loaded) state.load(reset = true, read = read) }
-    PosterGrid(state.records, tv, entryFocus = entryFocus, season = season, open = open)
+    if (season?.kind == "Series") {
+        val rail = rememberScrollState()
+        RailHeading("Seasons", rail)
+        val sidebar = LocalFocusReturn.current?.sidebar
+        Row(Modifier.fillMaxWidth().horizontalScroll(rail).focusGroup().testTag("poster-grid"),
+            horizontalArrangement = Arrangement.spacedBy(cardGap())) {
+            state.records.forEachIndexed { index, child -> key(child.id) {
+                val modifier = if (index == 0 && tv && sidebar != null) Modifier.focusProperties { left = sidebar } else Modifier
+                PosterCard(child, if (tv) 114.dp else 136.dp, modifier, initial = entryFocus && index == 0) { open(child) }
+            } }
+        }
+    } else PosterGrid(state.records, tv, entryFocus = entryFocus, season = season, open = open)
     val noun = when (season?.kind) { "Series" -> "seasons"; "Season" -> "episodes"; else -> "titles" }
     PageContinuation(state, noun, emptyMessage = "No $noun found.", nextFocus = { _, title -> "item:${title.id}" }, read = read)
 }
@@ -1333,11 +1566,13 @@ private fun <T> PageContinuation(state: IncrementalPages<T>, noun: String, empty
         state.failure != null -> if (state.records.isEmpty()) "Could not load $noun." else "Could not load more $noun."
         !state.loaded -> firstLoading
         state.busy -> "Loading more $noun…"
+        state.records.isEmpty() && state.token.isNotEmpty() -> "No matching $noun on this page. Load more to keep looking."
         state.records.isEmpty() -> emptyMessage
         state.token.isNotEmpty() && noun != "results" -> "${state.records.size} $noun loaded"
         else -> null
     }
     message?.let { StatusLabel(it, muted = state.failure == null, busy = state.failure == null && (!state.loaded || state.busy)) }
+    if (state.failure == null && !state.loaded) LoadingPosters()
     if (continuing || state.failure != null || state.token.isNotEmpty()) Action(
         if (state.failure != null) "Retry loading $noun" else if (noun == "people") "Load more people" else "Load more",
         visible = if (state.failure == null) "Load more" else "Retry",

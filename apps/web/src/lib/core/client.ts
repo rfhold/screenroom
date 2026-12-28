@@ -5,17 +5,42 @@ import { collectPages } from './pagination';
 import { writable } from 'svelte/store';
 import { MetadataOperation } from './operation.mjs';
 import { createArtworkLoader } from './artwork';
-import { webConfig } from './config';
+import { webConfig, setPrincipal } from './config';
+import { clearViews } from './view-history';
+import { revokePlayback } from './playback-lifecycle';
 import { observeOperation } from './telemetry';
 
 let initialized: Promise<unknown> | undefined;
 let instance: Promise<Client> | undefined;
+let bearer = '';
+let identity = '';
+let epoch = 0;
+export function changeSession(id = '', token = '', shared = '') {
+  epoch++;
+  revokePlayback();
+  clearViews();
+  records.clear();
+  settingsCache.clear();
+  settingsWarning.set('');
+  libraries = [];
+  capabilities = undefined;
+  for (const prior of [instance, artworkClient]) void prior?.then(c => c.cancel_all(), () => {});
+  instance = artworkClient = undefined;
+  setPrincipal(id);
+  bearer = token;
+  identity = shared;
+  acquireArtwork = artworkLoader();
+}
 export function client(): Promise<Client> {
   return instance ??= newClient();
 }
 export async function newClient(timeout = 15_000): Promise<Client> {
+    const config = webConfig(), token = bearer;
     await (initialized ??= init({ module_or_path: wasmUrl }));
-    return new Client({ ...webConfig(), timeout_ms: timeout });
+    const base = new Client({ ...config, timeout_ms: timeout });
+    if (!token) return base;
+    try { return base.withSession(config.user_id, token); }
+    finally { base.free(); }
 }
 export let libraries: MediaLibrary[] = [];
 export let capabilities: SearchCapabilities | undefined;
@@ -56,7 +81,7 @@ function settingsKey() {
   try { namespace = localStorage.getItem('screenroom.settingsNamespace') || namespace; }
   catch { settingsWarning.set(persistenceWarning); }
   const { endpoint, user_id } = webConfig();
-  return `screenroom.settings.v1:${JSON.stringify([location.origin, endpoint, user_id, namespace])}`;
+  return `screenroom.settings.v1:${JSON.stringify([location.origin, endpoint, user_id, namespace, ...(bearer ? [identity] : [])])}`;
 }
 export async function loadSettings(operation = new MetadataOperation()): Promise<ClientSettings> {
   await operation.read(client);
@@ -77,12 +102,13 @@ export async function loadSettings(operation = new MetadataOperation()): Promise
 }
 let settingsWrites = Promise.resolve();
 export function saveSettings(change: Partial<ClientSettings>, active = () => true, budget = new MetadataOperation()): Promise<void> {
+  const session = epoch;
   const write = settingsWrites.then(async () => {
     budget.check();
-    if (!active()) return;
+    if (session !== epoch || !active()) return;
     const current = await loadSettings(budget);
     const next = validate_settings({ ...current, ...change });
-    if (!active()) return;
+    if (session !== epoch || !active()) return;
     budget.check();
     const key = settingsKey();
     settingsCache.set(key, next);
@@ -94,4 +120,13 @@ export function saveSettings(change: Partial<ClientSettings>, active = () => tru
 }
 
 let artworkClient: Promise<Client> | undefined;
-export const acquireArtwork = createArtworkLoader(url => (artworkClient ??= newClient()).then(c => c.load_artwork(url)));
+function artworkLoader() {
+  const session = epoch;
+  return createArtworkLoader(async url => {
+    if (session !== epoch) throw new Error('Artwork request expired');
+    const api = await (artworkClient ??= newClient());
+    if (session !== epoch) throw new Error('Artwork request expired');
+    return api.load_artwork(url);
+  });
+}
+export let acquireArtwork = artworkLoader();

@@ -18,7 +18,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
       contents: `import { mount } from 'svelte'; import Screen from './src/lib/components/PlaybackScreen.svelte';
         window.starts = [];
         window.events = [];
-        mount(Screen, { target: document.body, props: { itemId:'isolated', title:'A very long title '.repeat(30), context:{source_id:'source',library_id:'library'},
+        window.screenPlayer = mount(Screen, { target: document.body, props: { itemId:'isolated', title:'A very long title '.repeat(30), context:{source_id:'source',library_id:'library'},
           hint:{kind:'Episode',progress:50,runtimeSeconds:600}, onNext: next => window.starts.push(next.id), onClose:()=>window.closedPlayer=true } });`,
       resolveDir: root,
     },
@@ -26,7 +26,6 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     define: {
       'import.meta.env.VITE_SCREENROOM_SAME_ORIGIN': '""',
       'import.meta.env.VITE_SCREENROOM_API_ENDPOINT': '""',
-      'import.meta.env.VITE_SCREENROOM_USER_ID': '""'
     },
     plugins: [{ name: 'isolated-player', setup(build) {
       build.onResolve({ filter: /\/core\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }));
@@ -45,7 +44,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
             constructor(client,media,view){this.media=media;this.view=view;window.owner=this;}
             create(){ window.readyPlayer=()=>{
               this.busy=false;
-              this.session={transport:{timeline_offset_ms:'10000',duration_ms:'600000'},tracks:[
+              this.session={session_id:'session',transport:{timeline_offset_ms:'10000',duration_ms:'600000'},tracks:[
                 {id:'audio',kind:'audio',display_name:'A very long audio track '.repeat(20),available:true,selected:true},
                 {id:'sub',kind:'subtitle',display_name:'English',available:true,selected:true,subtitle_mode:'webvtt'}]};
               this.view();const video=document.querySelector('video');video.dispatchEvent(new Event('loadeddata'));video.play();
@@ -99,7 +98,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     await dots.waitFor();
     assert.equal(await page.locator('.state .sr-only').textContent(), 'Buffering');
     await video.dispatchEvent('playing');
-    assert.equal(await page.locator('.transport .play circle').count(), 78);
+    assert.equal(await page.locator('.transport .play path').count(), 1);
     assert.deepEqual(await video.boundingBox(), geometry);
     if (previews) await page.screenshot({ path: `${previews}/player-polish-preview-desktop.png` });
     await page.mouse.move(700, 400);
@@ -153,6 +152,21 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
     assert.deepEqual(await video.boundingBox(), geometry);
     assert.equal(await video.evaluate(node => node === window.originalVideo), true);
+    const sizing = page.getByRole('combobox', { name: 'Video size' });
+    assert.equal(await sizing.inputValue(), 'fit');
+    await sizing.selectOption('fill');
+    assert.equal(await video.evaluate(node => getComputedStyle(node).objectFit), 'cover');
+    for (const zoom of ['1.1', '1.2', '1.3', '1.4', '1.5']) {
+      await sizing.selectOption(zoom);
+      const box = await video.boundingBox();
+      assert.ok(Math.abs(box.width - geometry.width * Number(zoom)) < 1);
+      assert.ok(Math.abs(box.height - geometry.height * Number(zoom)) < 1);
+      assert.ok(Math.abs(box.x + box.width / 2 - geometry.x - geometry.width / 2) < 1);
+      assert.equal(await video.evaluate(node => getComputedStyle(node).objectFit), 'contain');
+    }
+    await sizing.selectOption('fit');
+    assert.deepEqual(await video.boundingBox(), geometry);
+    assert.equal(await video.evaluate(node => node === window.originalVideo && !node.paused), true);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#player-settings').count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Playback settings' }).evaluate(node => node === document.activeElement), true);
@@ -166,7 +180,7 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     assert.equal(await video.evaluate(node => node.currentTime), 10);
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
     assert.equal(await page.locator('.transport .play circle').count(), 15);
-    assert.equal(await page.locator('.transport .play circle[fill="#ff7a69"]').count(), 1);
+    assert.equal(await page.locator('.transport .play circle[fill="#ff855f"]').count(), 1);
     await page.getByRole('button', { name: 'Subtitle tracks' }).click();
     await page.getByRole('button', { name: 'Off', exact: true }).click();
     assert.equal(await page.evaluate(() => window.trackUpdate.subtitles_off), true);
@@ -175,6 +189,41 @@ test('isolated player keeps geometry, dismisses menus and hides idle controls af
     await page.clock.runFor(4000);
     assert.equal(await page.locator('.controls').evaluate(node => node.inert), false);
     const play = page.getByRole('button', { name: 'Play', exact: true });
+    async function delayedAttach(paused, operation) {
+      await video.evaluate(async (node, { paused, operation }) => {
+        Object.defineProperty(node, 'readyState', { value: 1, configurable: true });
+        Object.defineProperty(node, 'src', { writable: true, configurable: true });
+        const { media, session } = window.owner;
+        media.detach();
+        await media.attach({ ...session.transport, mime_type: 'video/mp4' }, session, { paused, position_ms: '40000' });
+        window.screenPlayer.control('seek', 50000);
+        window.screenPlayer.control('seek', 70000);
+        window.screenPlayer.control(operation, 0);
+      }, { paused, operation });
+    }
+    const state = () => video.evaluate(node => [node.paused, node.currentTime]);
+    await delayedAttach(false, 'pause');
+    await video.dispatchEvent('loadedmetadata');
+    assert.deepEqual(await state(), [true, 60], 'attach honors pause and latest seek with timeline offset');
+    await delayedAttach(true, 'resume');
+    await video.dispatchEvent('loadedmetadata');
+    assert.deepEqual(await state(), [false, 60], 'resume overrides a paused restore');
+    assert.equal(await page.locator('button[aria-label="Pause"] svg path[d="M7 4v16M17 4v16"][stroke-width="4"]').count(), 1);
+    for (const reason of ['hidden', 'replaced', 'expired']) {
+      await delayedAttach(true, 'resume');
+      if (reason === 'expired') await page.clock.runFor(16000);
+      if (reason === 'hidden') await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden;
+      });
+      if (reason === 'replaced') await page.evaluate(() => {
+        window.owner.session = { ...window.owner.session, session_id: 'replacement' };
+        window.owner.view();
+      });
+      await video.dispatchEvent('loadedmetadata');
+      assert.deepEqual(await state(), [true, 30], `ignore ${reason} commands`);
+    }
     await video.evaluate(async node => {
       Object.defineProperty(node, 'readyState', { value: 1, configurable: true });
       Object.defineProperty(node, 'src', { writable: true, configurable: true });

@@ -26,7 +26,7 @@ export function operatorError(cause: unknown): string {
     invalid_selection:'Choose a profile and supported libraries.', profile_unavailable:'This profile is no longer available. Connect again.',
     library_unavailable:'A selected library is no longer available. Connect again.', unsupported_library:'This library type is not supported.',
     unsupported_library_scope:'Choose at most one collections library.', selection_capacity:'Choose between 1 and 32 libraries.',
-    local_user_unavailable:'The configured local user is unavailable. Check this installation’s user selector.', request_conflict:'This request conflicts with another change. Reload this page and check.',
+    local_user_unavailable:'This account is unavailable. Sign in again.', request_conflict:'This request conflicts with another change. Reload this page and check.',
     request_expired:'This request can no longer be retried. Reload this page and check.', server_already_connected:'This Jellyfin server is already connected.',
     connection_unavailable:'This connection is unavailable.', credential_store_unavailable:'The server could not securely store the key. Check the backend configuration.',
     discovery_unavailable:'Could not reach Jellyfin. Check the URL and network access from the backend.',

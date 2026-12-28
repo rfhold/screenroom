@@ -58,6 +58,10 @@ fn main() -> gtk::glib::ExitCode {
         .build();
 
     app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+            return;
+        }
         load_theme();
         // Opening decoders takes a moment, so it is done before anyone presses Play.
         std::thread::spawn(|| media::init().map(|()| media::capabilities()));
@@ -66,7 +70,7 @@ fn main() -> gtk::glib::ExitCode {
             .title("Screenroom")
             .default_width(1100)
             .default_height(720)
-            .content(&home::view())
+            .content(&home::account::start())
             .build();
         window.present();
         window.maximize();

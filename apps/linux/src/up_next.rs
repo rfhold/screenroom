@@ -27,11 +27,16 @@ pub(super) struct Next {
 }
 
 impl Next {
-    pub fn new(id: String, scope: core::SourceLibraryScope, play: Box<dyn Fn(core::Item)>) -> Self {
+    pub fn new(
+        client: Arc<core::Client>,
+        id: String,
+        scope: core::SourceLibraryScope,
+        play: Box<dyn Fn(core::Item)>,
+    ) -> Self {
         // Playback reports invalidate their client's pending reads.
-        let client = crate::backend::catalog_client();
+
         let lookup = crate::backend::runtime().spawn(crate::backend::operation(async move {
-            client?.next_episode(id, scope).await
+            client.next_episode(id, scope).await
         }));
         let panel = crate::home::column(18);
         panel.set_valign(gtk::Align::Center);

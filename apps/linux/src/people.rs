@@ -115,6 +115,16 @@ impl App {
         scroll.add_css_class("shelf");
         accessible_label(&scroll, heading);
         self.watch_viewport(&scroll.hadjustment());
+        let section = column(6);
+        section.append(&self.shelf_heading(heading, &scroll));
+        section.append(&scroll);
+        Some(section)
+    }
+    pub(super) fn shelf_heading(
+        self: &Rc<Self>,
+        heading: &str,
+        scroll: &gtk::ScrolledWindow,
+    ) -> gtk::Box {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = label(heading, "row-heading");
         title.set_hexpand(true);
@@ -129,16 +139,22 @@ impl App {
             step.add_css_class("row-step");
             accessible_label(&step, &format!("{action} {heading}"));
             let weak = step.downgrade();
-            scroll.hadjustment().connect_changed(move |a| {
+            let update = move |a: &gtk::Adjustment| {
                 if let Some(step) = weak.upgrade() {
-                    step.set_visible(a.upper() > a.page_size() + 1.);
+                    let limit = a.upper() - a.page_size();
+                    step.set_visible(limit > a.lower() + 1.);
+                    step.set_sensitive(if direction < 0. {
+                        a.value() > a.lower() + 1.
+                    } else {
+                        a.value() < limit - 1.
+                    });
                 }
-            });
+            };
+            update(&scroll.hadjustment());
+            scroll.hadjustment().connect_changed(update.clone());
+            scroll.hadjustment().connect_value_changed(update);
             bar.append(&step);
         }
-        let section = column(6);
-        section.append(&bar);
-        section.append(&scroll);
-        Some(section)
+        bar
     }
 }

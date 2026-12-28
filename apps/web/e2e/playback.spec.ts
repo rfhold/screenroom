@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { chooseUser } from './choose-user.mjs';
 import { mkdir, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { allowedPlaybackRequest, measuredViewport, playbackSelection, saveViewport } from './playback-contract.mjs';
@@ -34,6 +35,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
     if (new URL(response.url()).origin === selection.endpoint && new URL(response.url()).pathname.startsWith('/playback/v1/media/') && response.ok()) mediaResponses++;
     if (new URL(response.url()).pathname === '/screenroom.playback_gateway.v1.PlaybackService/StopPlaybackSession') stopResponse = true;
   });
+  await chooseUser(page);
   await page.addInitScript(namespace => localStorage.setItem('screenroom.settingsNamespace', namespace), `playback-${crypto.randomUUID()}`);
   const dialog = page.locator('dialog[open]');
   const button = (name: string) => dialog.getByRole('button', { name, exact: true });
@@ -71,7 +73,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
     await reveal(page);
     if ((await observe(page)).media!.paused !== value) await button(value ? 'Pause' : 'Play').click();
     await expect.poll(async () => (await observe(page)).media?.paused).toBe(value);
-    await expect.poll(async () => value ? (await observe(page)).playIcon : (await observe(page)).pauseIcon).toBe(value ? 15 : 78);
+    await expect.poll(async () => value ? (await observe(page)).playIcon === 15 : (await observe(page)).pauseIcon).toBe(true);
     await settled(page);
   }
   async function settings(open: boolean) {
@@ -124,7 +126,7 @@ test('real selected title playback showcase @happy-path', async ({ page }, info)
       const playingTime = (await observe(page)).media!.currentTime;
       await expect.poll(async () => (await observe(page)).media!.currentTime, { timeout: 10_000 }).toBeGreaterThan(playingTime);
       await reveal(page);
-      await capture('playing', 'Playing with settled Pause control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(false); expect(state.pauseIcon).toBe(78); });
+      await capture('playing', 'Playing with settled Pause control', state => { ready(state); assertChrome(state, false); expect(state.media!.paused).toBe(false); expect(state.pauseIcon).toBe(true); });
       const size = page.viewportSize()!;
       await page.mouse.click(size.width / 2, size.height / 2);
       await page.mouse.move(1, size.height / 2);

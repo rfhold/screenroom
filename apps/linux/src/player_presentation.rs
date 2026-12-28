@@ -168,7 +168,15 @@ mod tests {
     #[test]
     fn chrome_is_unmeasured_and_media_identity_does_not_depend_on_visibility() {
         let source = include_str!("playback.rs");
-        assert_eq!(source.matches("stage.set_child(Some(&picture))").count(), 1);
+        assert_eq!(
+            source
+                .matches("stage.set_child(Some(&video_size.0))")
+                .count(),
+            1
+        );
+        assert_eq!(source.matches("viewport.add_overlay(video)").count(), 1);
+        assert!(source.contains("viewport.set_clip_overlay(video, true)"));
+        assert!(source.contains("stage.add_overlay(&media.captions)"));
         for overlay in ["header", "footer", "feedback"] {
             assert!(source.contains(&format!("stage.set_measure_overlay(&{overlay}, false)")));
         }

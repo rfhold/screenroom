@@ -69,6 +69,9 @@ assert.ok(!journey.includes('if play.label == "Play" { activate(play, in: app) }
 assert.ok(journey.indexOf("label == 'Pause' AND enabled == true") < journey.indexOf('activate(play, in: app)'));
 assert.ok(!nativeSource.includes('Preparing playback…') && !nativeSource.includes('Text("Buffering")'));
 assert.ok(nativeSource.includes('DotActivity().accessibilityRepresentation { ProgressView("Loading") }'));
+assert.ok(!journey.includes('app.launchEnvironment["SCREENROOM_USER_ID"]'));
+assert.ok(journey.includes('let choice = app.buttons["signin.user.\\(fixtureAccount)"]'));
+assert.ok(journey.indexOf('XCTAssertTrue(activate(choice, in: app))') > journey.indexOf('app.launch()'));
 const autoplayJourney = journey
     .replace('        if remoteFocusOnly { app.launchEnvironment["SCREENROOM_E2E_REMOTE_FOCUS_DIAGNOSTIC"] = "1" }\n', '')
     .replace(', remoteFocusOnly: Bool = false', '')
@@ -91,7 +94,7 @@ const autoplayJourney = journey
         'let progress = app.progressIndicators["Contacting playback gateway"]')
     .replace('Focused actual volume/mute reproduction', 'Focused actual volume/seek/mute reproduction');
 assert.equal(createHash('sha256').update(autoplayJourney).digest('hex'),
-    'a377867cec64106fa62892c5be3e3f7eadd02a249e49c221a95e08c02f8c790e',
+    '24aeeb1504a181e8acadf4c594ff67ac4ba10c63d5e416a2ca84a4e4a8234258',
     'The normalized journey must match the single-press autoplay flow byte-for-byte');
 for (const label of ['Forward 10 seconds', 'Back 10 seconds']) {
     assert.ok(nativeSource.includes(label) && source.includes(label));
@@ -356,7 +359,7 @@ try {
         if (/^\s*#endif/.test(line)) { tvActive = tvParents.pop(); return false; }
         return tvActive;
     }).join('\n');
-    writeFileSync(file, 'import Foundation\nimport CoreGraphics\n' + nativePolicies + source.slice(start, end) + `
+    writeFileSync(file, 'import Foundation\nimport CoreGraphics\nimport AVFoundation\n' + nativePolicies + source.slice(start, end) + `
  func check(_ value: Bool, _ message: String) { precondition(value, message) }
  var menuReturn = NativePlayerMenuReturn()
  var chrome = NativePlayerChromeState()

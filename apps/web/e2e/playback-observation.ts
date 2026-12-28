@@ -10,7 +10,6 @@ export async function observe(page: Page) {
       const style = getComputedStyle(node);
       return { opacity: Number(style.opacity), visibility: style.visibility, display: style.display, animations: node.getAnimations().filter(a => a.pending || a.playState === 'running').length };
     };
-    const icon = (name: string) => controls?.querySelector(`button[aria-label="${name}"] svg`)?.querySelectorAll('circle').length ?? null;
     const position = document.querySelector<HTMLInputElement>('[aria-label="Playback position"]');
     return {
       viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
@@ -34,7 +33,8 @@ export async function observe(page: Page) {
       uncertain: [...document.querySelectorAll('dialog[open] .state, #player-settings details [role="status"]')].some(node => /could not (?:be confirmed|confirm|check playback status)|has not confirmed|was not confirmed|checking whether Jellyfin saved/i.test(node.textContent || '')),
       muteControl: controls?.querySelector('button[aria-label="Mute"], button[aria-label="Unmute"]')?.getAttribute('aria-label') ?? null,
       volumeValues: [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Volume"]')].filter(node => node.checkVisibility()).map(node => Number(node.value)),
-      pauseIcon: icon('Pause'), playIcon: icon('Play'),
+      pauseIcon: !!controls?.querySelector('button[aria-label="Pause"] svg path[d="M7 4v16M17 4v16"][stroke-width="4"]'),
+      playIcon: controls?.querySelectorAll('button[aria-label="Play"] svg circle').length ?? 0,
       detailTitle: [...document.querySelectorAll('article h1')].find(node => node.checkVisibility())?.textContent?.trim() ?? null,
       detailPlayVisible: [...document.querySelectorAll('article button')].some(node => node.textContent?.trim() === 'Play' && node.checkVisibility()),
       loadingVisible: [...document.querySelectorAll('[role="status"]')].some(node => node.textContent?.includes('Loading Screenroom') && node.checkVisibility()),

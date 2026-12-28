@@ -31,13 +31,23 @@ impl Drop for Abort {
 }
 
 // Fetch's redirect:error is required: validating response.url would be too late.
-pub(crate) async fn fetch_artwork(url: &str) -> Result<Vec<u8>, ClientError> {
+pub(crate) async fn fetch_artwork(
+    url: &str,
+    authorization: Option<&tonic::metadata::AsciiMetadataValue>,
+) -> Result<Vec<u8>, ClientError> {
     let global = js_sys::global();
     let constructor = get(&global, "AbortController")?
         .dyn_into::<Function>()
         .map_err(failure)?;
     let abort = Abort(Reflect::construct(&constructor, &Array::new()).map_err(failure)?);
     let init = Object::new();
+    if let Some(bearer) = authorization {
+        let headers = Object::new();
+        let value = bearer.to_str().map_err(|_| invalid("invalid session"))?;
+        Reflect::set(&headers, &"authorization".into(), &value.into()).map_err(failure)?;
+        Reflect::set(&init, &"headers".into(), &headers).map_err(failure)?;
+        Reflect::set(&init, &"cache".into(), &"no-store".into()).map_err(failure)?;
+    }
     for (name, value) in [
         ("redirect", JsValue::from_str("error")),
         ("credentials", JsValue::from_str("omit")),

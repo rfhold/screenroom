@@ -8,7 +8,22 @@
   import { changeJellyfinLink } from '../core/jellyfin.mjs';
   import { revokePlayback } from '../core/playback-lifecycle';
   import type { Client, JellyfinSource, JellyfinProfile, JellyfinLink } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { open, onChanged, onClose }: { open: boolean; onChanged: () => void; onClose: () => void } = $props();
+  import { manage, type Account } from '../core/account';
+  let { open, account, onChanged, onClose }: { open: boolean; account?: Account; onChanged: () => void; onClose: () => void } = $props();
+  let target = $state('');
+  async function assign(profile_id: string) {
+    if (!connection || !account || busy || !target || !source) return;
+    const member = account.view.users.find(user => user.id === target);
+    if (!member || !confirm(`Change the personal Jellyfin profile for ${member.name}?`)) return;
+    const op = begin();
+    try {
+      const view = await op.read(() => manage(connection!, 'profile', { target, value: source, profile_id }));
+      op.check();
+      account.update(view);
+      success = profile_id ? 'Profile assigned.' : 'Profile unlinked.';
+    } catch { if (op === operation) error = 'change'; }
+    finally { if (op === operation) busy = false; }
+  }
   function show(dialog: HTMLDialogElement) {
     dialog.showModal();
     return { destroy: () => dialog.close() };
@@ -103,6 +118,7 @@
     <button class="icon-button" aria-label="Close profile" onclick={onClose}><Icon name="close" /></button>
   </header>
   <p>Choose whose watch history and playback settings to use. This does not sign you in.</p>
+  {#if account}<p>Editing {account.view.shared_history ? `${account.view.household} household profile` : 'your personal profile'}.</p>{/if}
   {#if busy}<p role="status" class="busy"><Activity />Checking Jellyfin profile…</p>{/if}
   {#if error}<p role="alert">{errors[error]}</p><button disabled={busy} onclick={() => load()}>Check current profile</button>{/if}
   {#if success}<p role="status">{success}</p>{/if}
@@ -115,6 +131,18 @@
       <button class="primary" disabled={busy || !known || !profiles.some(entry => entry.id === selected)} onclick={() => change(selected)}>Save Jellyfin profile</button>
       <button disabled={busy || !known || !link} onclick={() => change(null)}>Unlink Jellyfin profile</button>
     </div>
+    {#if account?.view.me?.admin}
+      <label>Assign a personal profile<select bind:value={target} disabled={busy}>
+        <option value="">Choose an account</option>
+        {#each account.view.users.filter(user => user.id !== account?.view.me?.id) as user}
+          <option value={user.id}>{user.name}</option>
+        {/each}
+      </select></label>
+      <div class="actions">
+        <button disabled={busy || !known || !target || !profiles.some(entry => entry.id === selected)} onclick={() => assign(selected)}>Assign selected profile</button>
+        <button disabled={busy || !known || !target} onclick={() => assign('')}>Unlink account profile</button>
+      </div>
+    {/if}
   {:else if !busy && !error}<p>No Jellyfin server is connected.</p>{/if}
 </dialog>
 {/if}

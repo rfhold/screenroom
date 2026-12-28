@@ -7,13 +7,19 @@
   import { moveFocus, remoteKey, selectControl } from '../core/remote';
   import type { Item } from '../core/models';
   import type { SourceLibraryScope, Item as CoreItem } from '../../../../../target/client-core/wasm/screenroom_client_core';
-  let { itemId, title, context, onClose, onNext, hint, beginning = false, advanced = false }: {
+  let { itemId, title, context, onClose, onNext, hint, beginning = false, advanced = false, autoplay = true }: {
+    autoplay?: boolean;
     itemId: string; title: string; context: SourceLibraryScope; onClose: () => void; beginning?: boolean;
     hint?: Item; onNext?: (next: CoreItem) => void; advanced?: boolean;
   } = $props();
   let screen: HTMLDialogElement;
   let viewport: HTMLDivElement;
   let player = $state<ReturnType<typeof Player>>();
+  export function report() { return closing || ended ? undefined : player?.report(); }
+  export function control(operation: string, position: number) {
+    if (operation === 'stop') close();
+    else player?.control(operation, position);
+  }
   let closing = false;
   let revoked = false;
   let finishing = false;
@@ -60,9 +66,10 @@
     await tick();
     if (closing) return;
     viewport.querySelector<HTMLButtonElement>('[data-next-action]')?.focus({ preventScroll: true });
-    if (!next || backgrounded || document.hidden || timer) return;
+    if (!next || backgrounded || document.hidden || timer || !autoplay) return;
     timer = setInterval(() => {
       if (document.hidden) hide();
+      else if (!autoplay) stopTimer();
       else if (--remaining <= 0) startNext();
     }, 1000);
   }
@@ -143,7 +150,7 @@
       {#if next}
         <h1>{next.title}</h1>
         <p>{next.subtitle}</p>
-        {#if remaining}<div>Playing in <DotText text={String(remaining)} height={1.25}/> seconds</div>{/if}
+        {#if autoplay && remaining}<div>Playing in <DotText text={String(remaining)} height={1.25}/> seconds</div>{/if}
         <button class="primary" data-next-action onclick={startNext}>Play now</button>
       {:else if failure}
         <p role="alert">Could not load the next episode.</p>

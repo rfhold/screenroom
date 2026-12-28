@@ -12,6 +12,9 @@ class ComposeTests(unittest.TestCase):
         compose = yaml.safe_load((ROOT / 'compose.yaml').read_text())
         services = compose['services']
         self.assertFalse(services['catalog'].get('volumes'))
+        self.assertFalse(any('users.json' in mount for mount in services['user']['volumes']))
+        for role in ('catalog', 'user', 'index-operator', 'playback-gateway'):
+            self.assertEqual(services[role]['environment']['SCREENROOM_AUTH_MODE'], '${SCREENROOM_AUTH_MODE:-local}')
         for role in ('catalog', 'worker'):
             env = services[role]['environment']
             self.assertTrue(all(v is None for k, v in env.items() if k.startswith('SCREENROOM_EMBEDDING_')))
@@ -80,7 +83,8 @@ class ComposeTests(unittest.TestCase):
         self.assertNotIn('%REQ(:PATH)%', json.dumps(hcm))
         self.assertNotIn('%REQ(X-ENVOY-ORIGINAL-PATH', json.dumps(hcm))
         self.assertFalse(any(r['match'].get('path') == '/ready' for r in routes))
-        for prefix in ('/screenroom.catalog.v1.', '/artwork/', '/screenroom.user.v1.UserService/'):
+        for prefix in ('/screenroom.catalog.v1.', '/artwork/', '/screenroom.user.v1.UserService/',
+                       '/screenroom.user.v1.AccountService/'):
             self.assertIn(prefix, prefixes)
         cluster = next(c for c in config['static_resources']['clusters'] if c['name'] == 'playback')
         endpoint = cluster['load_assignment']['endpoints'][0]['lb_endpoints'][0]['endpoint']['address']['socket_address']

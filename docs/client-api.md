@@ -1,8 +1,8 @@
 # Client API and core
 
-Screenroom's client boundary supports a persistent local backend, typed provider adapters, local user selectors, and device-local settings.
+Screenroom's client boundary supports a persistent backend, typed provider adapters, account sessions and device-local settings.
 Clients own no provider connections.
-The backend supports managed Jellyfin connections and gateway playback for Web and native clients; it provides no authentication.
+The backend supports [accounts and households](backend.md#accounts-and-households), managed Jellyfin connections and gateway playback for Web and native clients.
 The wire contract separates service ownership:
 
 | Package | Schema and ownership |
@@ -14,7 +14,7 @@ The wire contract separates service ownership:
 
 This wire namespace cutover breaks old clients. The server provides no legacy namespace aliases.
 Native UniFFI and WASM transport retain their roles; immutable configuration now uses `user_id`, not a mock profile.
-The intended backend [public deployment contract](components.md#intended-public-deployment) does not add authentication to the local stack.
+See the [public deployment contract](components.md#intended-public-deployment) for network boundaries.
 
 ## Responsibilities
 
@@ -47,7 +47,9 @@ Shells use server records for libraries, provider presence and status, search ca
 They render generic records rather than fixture identifiers, title-specific branches, or client-authored provider and legal notices.
 Application icons, system glyphs, themes, protocol-control labels, and generic image placeholders remain UI concerns.
 
-The local API provides no account workflow. Shells must not simulate authentication through Welcome, Continue, or logout screens.
+Call `AccountService.SignIn` with `status` before personal reads. A device can request `pair`, show the returned code and URL, then `poll` with its private transaction while the user approves the code in a signed-in browser. Never put the polling secret or session token in a URL. Use `with_session` to construct a fresh client. Send its bearer token only to the configured origin, including artwork requests. Clear personal views, pending commands and caches on account changes. Revoke the session with `logout`.
+
+`Manage` returns role-scoped membership, playback defaults and library sync status. `Connect` publishes foreground device activity and returns pending commands. Use the current session ID for transport controls. Household managers can review household history and stop a session with a message. Other members can control shared devices or personal devices that explicitly allow control. Delivery requires an open app.
 Refresh invalidates core reads and requests fresh data. Shells report actual request outcomes, not synthetic counters or library-sync success.
 
 ## Use the local backend
@@ -98,14 +100,10 @@ Create one core `Client` with an explicit `ClientConfig`:
 | Field | Contract |
 | --- | --- |
 | `endpoint` | Required HTTP(S) origin without credentials, path, query, fragment, or trailing slash. Native HTTPS RPCs verify the server certificate against WebPKI roots. |
-| `user_id` | Empty for anonymous catalog reads, otherwise a trusted-local UUID selector. |
+| `user_id` | Empty before sign-in. `with_session` sets the account UUID after sign-in. |
 | `timeout_ms` | Required deadline from 1 through 120000 milliseconds per network operation. |
 
-The core sends a nonempty `user_id` as `x-screenroom-user-id` on RPCs.
-It selects an enabled local user; it is not authentication, a token, or a security boundary.
-While preview lacks sign-in, the apps use a shared preview user by default only at `https://preview-screenroom.holdenitdown.net`.
-An explicit selector, including an empty selector for anonymous use, takes priority. Web uses the runtime selector for deployed Web and the build selector for standalone Web.
-Preview downloads share the linked Jellyfin profile and watch progress. Before preview requires sign-in, remove the app default and enforce authentication for personal operations on the server so old downloads cannot use the selector alone.
+All personal and catalog requests require a bearer session, including in local mode. The server overwrites `x-screenroom-user-id` with the session's effective history identity. A change in `AccountView.profile_revision` tells clients to discard personal data and reload the current profile.
 Construct another client when endpoint or user changes. Configuration remains immutable.
 The shared `Client` exposes catalog, common, user, and playback operations. It does not expose internal RPC bindings or backend SQLx dependencies.
 The bindings also expose the separate, explicit [operator capability](#operator-capability).
@@ -126,7 +124,7 @@ The wire field is `optional bool watched = 21`.
 Progress remains independent. A progress value of 100 does not imply watched, and absent progress does not imply unwatched.
 Catalog reads hydrate watched state from persisted snapshots for the selected local user and each item's chosen source item.
 They do not merge watched observations across providers or request provider state for this overlay.
-Anonymous reads, absent observations, expired snapshots, and invalid user/source links return unknown.
+Absent observations, expired snapshots, and invalid user/source links return unknown. Anonymous catalog reads are rejected.
 The [backend acquisition boundary](backend.md#watched-snapshots) defines snapshot publication and expiry.
 The separate Home Continue Watching path can still read provider state; this overlay does not make every Home operation provider-independent.
 
@@ -156,7 +154,7 @@ The ordinary `Client` exposes these methods on Rust, native UniFFI, and WASM:
 | `stop_playback_session` | `StopPlaybackSessionRequest` / `StopPlaybackSessionResponse`. |
 
 The [playback contract](playback.md) owns states, sequences, revisions, receipts, personal identity, and HTTP media rules.
-These methods require an enabled local-user selector; session operations also require an in-memory control capability.
+These methods require an account session. Playback operations also require an in-memory control capability.
 They do not use `OperatorClient` or direct provider HTTP.
 The core allows 30 seconds for preparation and 10 seconds for other playback calls.
 A lost heartbeat response allows up to seven additional seconds for a read-only session check.
@@ -220,10 +218,10 @@ The separate operator service is API-only; native clients have no operator onboa
 This contract does not claim native UI parity for operator controls.
 The [indexing architecture](indexing.md#canonical-operator-api) defines policy, queue status, and terminal redrive contracts.
 Canonical indexing replaces older poster-maintenance operations.
-Web Maintenance uses the managed-connection RPCs for [Jellyfin setup](jellyfin.md#web-setup).
+Web Libraries uses the managed-connection RPCs for [Jellyfin setup](jellyfin.md#web-setup).
 Native apps expose no onboarding UI.
 Generic operator records remain provider-neutral; browsers do not implement provider traversal, retry classification, or checkpoint rules.
-The API supplies no administrator authentication.
+Operator calls require a server administrator after account setup.
 
 | Configuration | Contract |
 | --- | --- |
@@ -286,7 +284,7 @@ The protobuf service defines named methods, selectors, and pagination. Operation
 Wide integers never pass through JavaScript number serialization.
 The response limit is 2 MiB; request payloads retain the 65,536-byte limit.
 Backend and Rust method support do not establish complete generated-binding or Web UI parity for managed setup.
-Neither surface authenticates an administrator.
+The operator checks the account session and server administrator role on each call.
 
 ### Transport and exact values
 
@@ -339,7 +337,7 @@ Envoy routes both public packages through the same local endpoint.
 | `CatalogService/ListArtwork` | `list_artwork(scope, page)` | Complete paginated artwork credits, independent of visited titles. |
 | `SearchService/Search` | `search(request)` | SearchPage with items, continuation, effective methods, and explicit degradation. |
 | `SearchService/GetSearchCapabilities` | `get_search_capabilities()` | Supported methods, types, sources, semantic limits, and query length. |
-| `UserService/GetCurrentUser` | `get_current_user()` | Enabled local user selected by explicit UUID metadata. |
+| `UserService/GetCurrentUser` | `get_current_user()` | Individual account associated with the device session. |
 | `UserService/ListJellyfinSources` | `list_jellyfin_sources(page)` | Enabled Jellyfin source keys and labels, without upstream URLs or credentials. |
 | `UserService/ListJellyfinProfiles` | `list_jellyfin_profiles(source_id, page)` | Eligible enabled upstream profile choices for one source. |
 | `UserService/GetJellyfinLink` | `get_jellyfin_link(source_id)` | Persisted source/profile link for the selected local user, or absent. |
@@ -520,7 +518,7 @@ On Web, deployment runtime configuration enables Faro. Home, catalog, details, a
 
 ## Development security boundary
 
-The default public endpoint uses loopback and cleartext HTTP. The local stack provides no authentication or per-user catalog ACL.
+The default public endpoint uses loopback and cleartext HTTP. Local selection trusts the network. The catalog has no per-user library ACL.
 Do not expose this stack to an untrusted network.
 Use platform-specific development exceptions only for local backend access; these exceptions do not define a production transport policy.
 Browser CORS permits only configured origins and explicit route-specific methods/headers.

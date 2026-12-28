@@ -40,6 +40,8 @@ static_resources:
                           route: {cluster: catalog, timeout: 60s}
                         - match: {prefix: /screenroom.user.v1.UserService/}
                           route: {cluster: user, timeout: 60s}
+                        - match: {prefix: /screenroom.user.v1.AccountService/}
+                          route: {cluster: user, timeout: 60s}
                         - match: {prefix: /screenroom.operator.v1.OperatorService/}
                           route: {cluster: index-operator, timeout: 30s}
                         - match: {prefix: /screenroom.playback_gateway.v1.PlaybackService/}

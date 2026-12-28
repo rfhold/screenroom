@@ -89,16 +89,43 @@ impl Repository {
         .ok_or_else(|| Status::failed_precondition("local user unavailable"))
     }
 
+    async fn check_admin(
+        conn: &mut sqlx::PgConnection,
+        actor: Option<screenroom_backend::access::Principal>,
+    ) -> Result<(), Status> {
+        let Some(actor) = actor else { return Ok(()) };
+        let mode = screenroom_backend::access::mode()
+            .map_err(|_| Status::unauthenticated("Sign in again"))?;
+        sqlx::query(
+            "SELECT FROM identity.accounts a JOIN identity.devices d ON d.user_id=a.user_id
+          JOIN identity.users u ON u.id=a.user_id LEFT JOIN identity.households h ON h.id=a.household_id
+          WHERE a.mode=$1 AND a.user_id=$2 AND d.id=$3
+          AND (CASE WHEN a.shared_history THEN h.shared_user_id ELSE a.user_id END)=$4
+          AND a.admin AND u.state='enabled' AND d.expires_at>clock_timestamp() FOR SHARE OF a,d,u",
+        )
+        .bind(mode)
+        .bind(actor.user_id)
+        .bind(actor.device_id)
+        .bind(actor.effective_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(database)?
+        .ok_or_else(|| Status::permission_denied("Administrator required"))?;
+        Ok(())
+    }
+
     pub(crate) async fn set_current_link(
         &self,
         id: Uuid,
         source: &str,
         external: &str,
         revision: &str,
+        actor: Option<screenroom_backend::access::Principal>,
     ) -> Result<(), Status> {
         bounded(source)?;
         bounded(external)?;
         let mut tx = self.pool.begin().await.map_err(database)?;
+        Self::check_admin(&mut tx, actor).await?;
         let state: Option<(String, String)> = sqlx::query_as(
             "SELECT state,updated_at::text FROM identity.users WHERE id=$1 FOR UPDATE",
         )
@@ -128,9 +155,15 @@ impl Repository {
         tx.commit().await.map_err(database)
     }
 
-    pub(crate) async fn clear_enabled_link(&self, id: Uuid, source: &str) -> Result<(), Status> {
+    pub(crate) async fn clear_enabled_link(
+        &self,
+        id: Uuid,
+        source: &str,
+        actor: Option<screenroom_backend::access::Principal>,
+    ) -> Result<(), Status> {
         bounded(source)?;
         let mut tx = self.pool.begin().await.map_err(database)?;
+        Self::check_admin(&mut tx, actor).await?;
         let state: Option<String> =
             sqlx::query_scalar("SELECT state FROM identity.users WHERE id=$1 FOR UPDATE")
                 .bind(id)

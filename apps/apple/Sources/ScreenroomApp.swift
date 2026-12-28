@@ -18,7 +18,7 @@ struct ScreenroomApp: App {
 
     var body: some Scene {
         WindowGroup {
-            HomeView()
+            AccountRoot()
                 #if os(macOS)
                 .frame(minWidth: 320, minHeight: 480)
                 #endif

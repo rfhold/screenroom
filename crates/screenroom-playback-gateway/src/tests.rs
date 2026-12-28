@@ -40,7 +40,7 @@ pub(crate) fn service() -> (PlaybackService, sqlx::PgPool) {
 }
 
 #[tokio::test]
-async fn five_real_rpc_implementations_reject_missing_selector_before_storage() {
+async fn five_real_rpc_implementations_require_a_principal_before_storage() {
     use playback_service_server::PlaybackService as _;
     let (service, pool) = service();
     let errors = [
@@ -66,8 +66,25 @@ async fn five_real_rpc_implementations_reject_missing_selector_before_storage() 
             .unwrap_err(),
     ];
     for error in errors {
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
     }
+    assert_eq!(pool.size(), 0);
+}
+
+#[tokio::test]
+async fn a_selector_alone_cannot_authorize_playback() {
+    use playback_service_server::PlaybackService as _;
+    let (service, pool) = service();
+    let mut request = Request::new(CreatePlaybackSessionRequest::default());
+    request.metadata_mut().insert(
+        "x-screenroom-user-id",
+        screenroom_backend::Uuid::new_v4()
+            .to_string()
+            .parse()
+            .unwrap(),
+    );
+    let error = service.create_playback_session(request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unauthenticated);
     assert_eq!(pool.size(), 0);
 }
 
@@ -76,13 +93,20 @@ async fn five_real_rpc_implementations_validate_bodies_before_storage() {
     use playback_service_server::PlaybackService as _;
     fn selected<T>(body: T) -> Request<T> {
         let mut request = Request::new(body);
-        request.metadata_mut().insert(
-            "x-screenroom-user-id",
-            screenroom_backend::Uuid::new_v4()
-                .to_string()
-                .parse()
-                .unwrap(),
-        );
+        let user = screenroom_backend::Uuid::new_v4();
+        request
+            .extensions_mut()
+            .insert(screenroom_backend::access::Principal {
+                user_id: user,
+                effective_id: user,
+                device_id: screenroom_backend::Uuid::new_v4(),
+                household_id: None,
+                manager: false,
+                admin: false,
+            });
+        request
+            .metadata_mut()
+            .insert("x-screenroom-user-id", user.to_string().parse().unwrap());
         request
     }
     let (service, pool) = service();
@@ -296,7 +320,7 @@ async fn unknown_and_query_bearing_routes_never_enter_rpc_tracing() {
 }
 
 #[tokio::test]
-async fn actual_tonic_loopback_rejects_all_five_unselected_methods() {
+async fn actual_tonic_loopback_rejects_malformed_authorization_on_all_five_methods() {
     let (service, pool) = service();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -314,7 +338,15 @@ async fn actual_tonic_loopback_rejects_all_five_unselected_methods() {
         .connect()
         .await
         .unwrap();
-    let mut client = playback_service_client::PlaybackServiceClient::new(channel);
+    let mut client = playback_service_client::PlaybackServiceClient::with_interceptor(
+        channel,
+        |mut request: tonic::Request<()>| {
+            request
+                .metadata_mut()
+                .insert("authorization", "Bearer".parse().unwrap());
+            Ok(request)
+        },
+    );
     let errors = [
         client
             .create_playback_session(CreatePlaybackSessionRequest::default())
@@ -338,7 +370,7 @@ async fn actual_tonic_loopback_rejects_all_five_unselected_methods() {
             .unwrap_err(),
     ];
     for error in errors {
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
     }
     drop(client);
     stop.send(()).unwrap();

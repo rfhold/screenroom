@@ -3,8 +3,10 @@ import { records, getItem, libraries, capabilities, scope, loadSettings } from '
 import { defaultMethods, type Methods, type Types, type Source } from '../core/search';
 import { MetadataOperation } from './operation.mjs';
 
+export const categories = { Movie: 'Movies', Series: 'Shows', Collection: 'Collections' };
 export type Location = {
-  screen: 'home' | 'browse' | 'search' | 'maintenance' | 'play';
+  screen: 'home' | 'browse' | 'search' | 'maintenance' | 'play' | 'settings';
+  category?: keyof typeof categories;
   library: Library;
   path: Item[];
   query: string;
@@ -24,13 +26,16 @@ export function routeParameters(url: { pathname?: string; searchParams: Pick<URL
   }
   const parts = (url.pathname ?? '/').split('/').filter(Boolean).map(part => { try { return decodeURIComponent(part); } catch { return '\0'; } });
   if (parts[0] === 'libraries') { p.set('screen', 'browse'); p.set('library', parts[1] ?? 'all'); }
-  if (parts[0] === 'search' || parts[0] === 'maintenance' || parts[0] === 'play') p.set('screen', parts[0]);
+  if (parts[0] === 'libraries' && !parts[1]) p.set('kind', url.searchParams.get('kind') ?? '');
+  if (parts[0] === 'search' || parts[0] === 'maintenance' || parts[0] === 'play' || parts[0] === 'settings') p.set('screen', parts[0]);
+  if (!parts.length && p.get('screen') === 'browse') p.set('kind', url.searchParams.get('kind') ?? '');
   if (parts[0] === 'titles' || parts[0] === 'play') { p.set('title', parts[1] ?? ''); if (parts[0] === 'titles') p.set('screen', 'browse'); }
   return p;
 }
 export function readLocation(url: { pathname?: string; searchParams: Pick<URLSearchParams, 'get'> }, catalog = [...records.values()]): Location {
   const p = routeParameters(url);
-  const screen = ['browse', 'search', 'maintenance', 'play'].includes(p.get('screen') ?? '') ? p.get('screen') as Location['screen'] : 'home';
+  const screen = ['browse', 'search', 'maintenance', 'play', 'settings'].includes(p.get('screen') ?? '') ? p.get('screen') as Location['screen'] : 'home';
+  const category = (Object.keys(categories) as (keyof typeof categories)[]).find(key => key === p.get('kind'));
   const library = (screen !== 'home' && libraries.find(entry => entry.id === p.get('library')) || libraries[0]) ?? { id: '', title: '' };
   const series = catalog.find(item => item.id === p.get('series') && item.kind === 'Series');
   const season = series && catalog.find(item => item.id === p.get('season') && item.kind === 'Season' && item.parent === series.id);
@@ -74,7 +79,7 @@ export function readLocation(url: { pathname?: string; searchParams: Pick<URLSea
   const mode = p.get('mode');
   const id = screen === 'search' && p.get('person');
   const person = id ? { id, name: p.get('name')?.trim().slice(0, 256) || 'Selected person' } : undefined;
-  return { screen, library, path, query: (p.get('q') ?? '').slice(0, capabilities?.maximum_query_length ?? 160), types, methods, source, sourceId: p.get('source_id') || '', title, notFound,
+  return { screen, category, library, path, query: (p.get('q') ?? '').slice(0, capabilities?.maximum_query_length ?? 160), types, methods, source, sourceId: p.get('source_id') || '', title, notFound,
     mode: mode === 'Titles' || mode === 'People' ? mode : 'All', person };
 }
 export async function resolveLocation(url: URL, operation = new MetadataOperation()): Promise<Location> {
@@ -85,7 +90,7 @@ export async function resolveLocation(url: URL, operation = new MetadataOperatio
   operation.check();
   if (!url.searchParams.has('source')) url.searchParams.set('source', settings.source);
   if (!url.searchParams.has('methods') && settings.methods) url.searchParams.set('methods', Object.entries({ titleOnly: settings.methods.title_only, text: settings.methods.text, fuzzy: settings.methods.fuzzy, semantic: settings.methods.semantic }).filter(([, value]) => value).map(([key]) => key).join(','));
-  const context = scope(url.searchParams.get('library') || 'all', url.searchParams.get('source_id') || settings.scope?.source_id || '');
+  const context = scope(url.searchParams.get('library') || 'all', url.searchParams.get('source_id') ?? settings.scope?.source_id ?? '');
   if (context.source_id) url.searchParams.set('source_id', context.source_id);
   const selected = (await operation.read(() => Promise.all(['series', 'season', 'title'].map(async key => { const id = url.searchParams.get(key); return id ? getItem(id, context, operation) : undefined; })))).filter((entry): entry is Item => !!entry);
   const title = selected.find(entry => entry.id === url.searchParams.get('title'));

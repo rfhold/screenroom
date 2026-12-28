@@ -18,7 +18,7 @@ export function playbackSelection(env = process.env) {
   if (!item.id || !item.title || !Number.isInteger(item.year) || item.year < 1800 || item.year > 2200) throw new Error('Playback requires explicit SCREENROOM_SHOWCASE_ITEM_ID, SCREENROOM_SHOWCASE_TITLE and SCREENROOM_SHOWCASE_YEAR.');
   const path = env.SCREENROOM_BACKEND_DESCRIPTOR || new URL('../../../build/backend-runtime/screenroom-jellyfin-local/descriptor.json', import.meta.url);
   const descriptor = JSON.parse(readFileSync(path, 'utf8'));
-  if (!descriptor.ready || !uuid.test(descriptor.instanceID) || !uuid.test(descriptor.userID) || descriptor.publicOrigin !== endpoint || (env.SCREENROOM_USER_ID && env.SCREENROOM_USER_ID !== descriptor.userID)) throw new Error('Playback installation descriptor mismatch.');
+  if (!descriptor.ready || !uuid.test(descriptor.instanceID) || descriptor.publicOrigin !== endpoint) throw new Error('Playback installation descriptor mismatch.');
   if (!env.SCREENROOM_BACKEND_INSTANCE_ID || env.SCREENROOM_BACKEND_INSTANCE_ID !== descriptor.instanceID) throw new Error('Playback requires SCREENROOM_BACKEND_INSTANCE_ID matching the attached descriptor.');
   return { item, instanceID: env.SCREENROOM_BACKEND_INSTANCE_ID, endpoint };
 }
@@ -30,6 +30,7 @@ export function allowedPlaybackRequest(value, origin, endpoint) {
   if (url.origin === origin) return !/^\/__(?:screenroom|operator)/.test(url.pathname);
   if (url.origin !== endpoint || url.username || url.password || url.hash) return false;
   if (/^\/artwork\//.test(url.pathname)) return true;
+  if (/^\/screenroom\.user\.v1\.AccountService\/(?:SignIn|Manage|Connect)$/.test(url.pathname)) return true;
   if (/^\/screenroom\.catalog\.v1\.(?:BrowseService\/(?:GetHome|ListLibraries|ListLibraryItems)|CatalogService\/(?:GetCatalogInfo|GetItem|ListChildren|ListCredits|ListArtwork)|SearchService\/(?:GetSearchCapabilities|Search))$/.test(url.pathname)) return true;
   if (/^\/screenroom\.user\.v1\.UserService\/(?:GetCurrentUser|ListJellyfinSources|ListJellyfinProfiles|GetJellyfinLink)$/.test(url.pathname)) return true;
   if (/^\/screenroom\.playback_gateway\.v1\.PlaybackService\/(?:CreatePlaybackSession|GetPlaybackSession|UpdatePlaybackSession|ReportPlaybackEvent|StopPlaybackSession)$/.test(url.pathname)) return true;

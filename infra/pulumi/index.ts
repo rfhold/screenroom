@@ -245,13 +245,34 @@ const playbackPath = "/run/screenroom/playback";
 const appSecurity = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
 const podSecurity = { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001,
   seccompProfile: { type: "RuntimeDefault" } };
-const initialUser = new random.RandomUuid("screenroom-initial-user", {}, protection).result;
-const bootstrapUserConfig = new k8s.core.v1.ConfigMap("screenroom-initial-user", {
-  metadata: metadata("screenroom-initial-user"),
-  data: { "users.json": initialUser.apply(id => JSON.stringify([{ id, display_name: "Local user" }])) },
-});
+// Preserve the protected resource in existing stacks without using its value.
+if (protection.protect) new random.RandomUuid("screenroom-initial-user", {}, protection);
 
 function deployBackend() {
+  const mode = config.get("authMode") ?? "local";
+  if (!["local", "passkey", "oidc"].includes(mode)) throw new Error("Invalid authMode");
+  const auth = env("SCREENROOM_AUTH_MODE", mode);
+  const accountEnv: Env[] = [env("SCREENROOM_PUBLIC_URL", origin)];
+  const claim = config.get("adminClaimSecret");
+  if (config.getBoolean("generateAdminClaim")) {
+    if (claim) throw new Error("Choose only one administrator claim source");
+    const name = "screenroom-admin-claim";
+    const code = pulumi.secret(new random.RandomPassword(name, { length: 32, special: false }).result);
+    const bootstrap = new k8s.core.v1.Secret(name, {
+      metadata: metadata(name), stringData: { claim: code },
+    });
+    accountEnv.push(secretEnv("SCREENROOM_ADMIN_CLAIM", bootstrap.metadata.name, "claim"));
+  }
+  if (claim) accountEnv.push(secretEnv("SCREENROOM_ADMIN_CLAIM", claim, "claim"));
+  const issuerEgress: Rule[] = [];
+  if (mode === "oidc") {
+    accountEnv.push(env("SCREENROOM_OIDC_ISSUER", config.require("oidcIssuer")),
+      env("SCREENROOM_OIDC_CLIENT_ID", config.require("oidcClientId")));
+    const secret = config.get("oidcClientSecret");
+    if (secret) accountEnv.push(secretEnv("SCREENROOM_OIDC_CLIENT_SECRET", secret, "client-secret"));
+    issuerEgress.push({ to: config.requireObject<string[]>("oidcCidrs").map(cidr => ({ ipBlock: { cidr } })),
+      ports: port(443) });
+  }
   const jellyfinPodLabels = config.requireObject<Record<string, string>>("jellyfinPodLabels");
   const jellyfin: Rule = { to: [{
     namespaceSelector: nsSelector(jellyfinNamespace), podSelector: { matchLabels: jellyfinPodLabels },
@@ -320,14 +341,6 @@ test "$(stat -c %u:%g:%a "$1")" = 10001:10001:700
       vars.push(env("SCREENROOM_PLAYBACK_SECRET_DIRECTORY", `${playbackPath}/private`));
       initializeDirectory("playback", playbackPath);
     }
-    if (name === "user") {
-      volumes.push({ name: "users", configMap: { name: bootstrapUserConfig.metadata.name } });
-      initContainers.push({
-        name: "initialize-user", image: images.user, securityContext: appSecurity, env: dbEnv("user"),
-        command: ["screenroom-user-init", "--create-missing", "/bootstrap/users.json"],
-        volumeMounts: [volumeMounts[0], { name: "users", mountPath: "/bootstrap", readOnly: true }],
-      });
-    }
     const telemetryEgress: Rule = {
       ...(telemetryCidr ? { to: [{ ipBlock: { cidr: telemetryCidr } }] } : {}),
       ports: port(telemetryPort),
@@ -379,24 +392,28 @@ test "$(stat -c %u:%g:%a "$1")" = 10001:10001:700
   const fromGateway = (value: number) => ({ from: [gateway], ports: port(value) });
   const listen = (name: string, value: number) => env(name, `0.0.0.0:${value}`);
   const catalog = backend("catalog", ["screenroom-catalog"], [
+    auth,
     listen("SCREENROOM_CATALOG_LISTEN", 50052), env("SCREENROOM_CATALOG_PUBLIC_ORIGIN", origin),
     env("SCREENROOM_SEARCH_COMPACT_CURSOR", config.getBoolean("searchCompactCursor") ? "1" : "0"),
     env("SCREENROOM_USER_PRIVATE_URI", "http://user:50063"), ...s3Env(artworkReader.metadata.name), ...embeddingEnv,
   ], [{ name: "grpc", containerPort: 50052 }], [s3, embedding, { to: [pod("user")], ports: port(50063) }],
   [fromGateway(50052)]);
   const user = backend("user", ["screenroom-user"], [
+    auth, ...accountEnv,
     listen("SCREENROOM_USER_LISTEN", 50053), listen("SCREENROOM_USER_PRIVATE_LISTEN", 50063),
-  ], [{ name: "grpc", containerPort: 50053 }, { name: "internal", containerPort: 50063 }], [jellyfin], [
+  ], [{ name: "grpc", containerPort: 50053 }, { name: "internal", containerPort: 50063 }], [jellyfin, ...issuerEgress], [
     fromGateway(50053), { from: [pod("catalog")], ports: port(50063) },
   ], { credentials: "read" });
   backend("worker", ["screenroom-index-worker", "serve"], [
     ...s3Env(artworkBucket.metadata.name), ...embeddingEnv,
   ], [], [s3, jellyfin, embedding], [], { credentials: "read" });
   const playback = backend("playback-gateway", ["screenroom-playback-gateway"], [
+    auth,
     listen("SCREENROOM_PLAYBACK_GATEWAY_LISTEN", 50054), env("SCREENROOM_PLAYBACK_API_ORIGIN", origin),
   ], [{ name: "http", containerPort: 50054 }], [jellyfin], [fromGateway(50054)],
   { credentials: "read", playback: true });
   const operator = backend("index-operator", ["screenroom-index-operator"], [
+    auth,
     listen("SCREENROOM_OPERATOR_LISTEN", 50072),
     env("SCREENROOM_OPERATOR_CORS_ORIGINS", origin),
   ], [{ name: "grpc", containerPort: 50072 }], [jellyfin],
@@ -405,13 +422,12 @@ test "$(stat -c %u:%g:%a "$1")" = 10001:10001:700
   const webPort = { name: "http", containerPort: 8080 };
   const webConfig = new k8s.core.v1.ConfigMap("screenroom-web-config", {
     metadata: metadata("screenroom-web-config"),
-    data: { "screenroom-config.js": initialUser.apply(id =>
-      `window.__SCREENROOM_USER_ID__ = ${JSON.stringify(id)};\n` +
+    data: { "screenroom-config.js":
       `window.__SCREENROOM_TELEMETRY__ = ${JSON.stringify({
         enabled: telemetryEnabled, environment: deploymentEnvironment, metricsUrl: telemetryMetricsUrl,
         sampleRate: telemetryTraceSampleRate,
         version: webImage.split("@")[1] ?? "unknown",
-      })};\n`) },
+      })};\n` },
   });
   const webPolicy = network("web", [{
     from: [gatewayPod],
@@ -454,7 +470,7 @@ test "$(stat -c %u:%g:%a "$1")" = 10001:10001:700
           timeouts: { request: "60s" },
         },
         {
-          matches: [match("/screenroom.user.v1.UserService")],
+          matches: [match("/screenroom.user.v1.UserService"), match("/screenroom.user.v1.AccountService")],
           backendRefs: [{ name: user!.metadata.name, port: 50053 }],
           timeouts: { request: "60s" },
         },

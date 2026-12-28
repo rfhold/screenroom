@@ -67,7 +67,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
   const server = createServer(async (req, res) => {
     try {
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Headers', 'content-type,x-grpc-web,x-screenroom-user-id,grpc-timeout,x-user-agent');
+      res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type,x-grpc-web,x-screenroom-user-id,grpc-timeout,x-user-agent');
       res.setHeader('Access-Control-Expose-Headers', 'grpc-status,grpc-message');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Referrer-Policy', 'no-referrer');
@@ -75,7 +75,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
       if (req.method === 'POST') {
         const chunks = []; for await (const chunk of req) chunks.push(chunk);
         const bytes = Buffer.concat(chunks), body = decode(bytes.subarray(5, 5 + bytes.readUInt32BE(1)));
-        rpc.push({ method: req.url, body, selector: req.headers['x-screenroom-user-id'] });
+        rpc.push({ method: req.url, body, selector: req.headers['x-screenroom-user-id'], signed: req.headers.authorization === 'Bearer owned-test' });
         let response;
         if (req.url.endsWith('/ReportPlaybackEvent')) {
           sequence = body[4]; events.push({ kind: body[5], sequence, position: body[6]?.toString() });
@@ -139,12 +139,11 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     {#if playing}<PlaybackScreen itemId={title.id} title={title.title} context={{source_id:'source',library_id:'library'}} onClose={() => playing = false} />{/if}
     <div style="height: 1200px"></div>`;
     const result = await build({
-      stdin: { contents: `import { mount, unmount } from 'svelte'; import App from './PlaybackTest.svelte'; const app = mount(App, {target:document.body}); window.dispose = () => unmount(app);`, resolveDir: root },
+      stdin: { contents: `import { mount, unmount } from 'svelte'; import App from './PlaybackTest.svelte'; import { changeSession } from './src/lib/core/client'; changeSession(${JSON.stringify(id)}, 'owned-test'); const app = mount(App, {target:document.body}); window.dispose = () => unmount(app);`, resolveDir: root },
       bundle: true, write: false, format: 'iife', platform: 'browser', conditions: ['browser'],
       define: {
         'import.meta.env.VITE_SCREENROOM_SAME_ORIGIN': '""',
         'import.meta.env.VITE_SCREENROOM_API_ENDPOINT': JSON.stringify(origin),
-        'import.meta.env.VITE_SCREENROOM_USER_ID': JSON.stringify(id)
       },
       plugins: [{ name: 'playback-owned', setup(build) {
         build.onResolve({ filter: /PlaybackTest\.svelte$/ }, () => ({ path: 'wrapper', namespace: 'owned' }));
@@ -347,7 +346,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     await page.evaluate(() => window.dispose());
     assert.equal(await page.locator('dialog').count(), 0);
     assert.equal(await page.evaluate(() => document.body.style.overflow), 'auto');
-    assert.ok(rpc.every(call => call.selector === id));
+    assert.ok(rpc.every(call => call.selector === id && call.signed));
     const create = rpc.find(call => call.method.endsWith('/CreatePlaybackSession'));
     assert.equal(create.body[2].toString(), 'owned-movie');
     const scope = decode(create.body[3]);

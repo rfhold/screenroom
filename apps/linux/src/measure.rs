@@ -262,8 +262,10 @@ async fn file(window: &adw::ApplicationWindow, options: &Options) -> Result<Stri
 }
 
 /// Finds one title by id or by its exact name.
-async fn find(target: String) -> Result<(String, String), String> {
-    let client = crate::backend::catalog_client().map_err(|_| "The server isn’t configured.")?;
+async fn find(
+    client: std::sync::Arc<core::Client>,
+    target: String,
+) -> Result<(String, String), String> {
     let scope = core::SourceLibraryScope::default();
     if uuid::Uuid::parse_str(&target).is_ok() {
         let item = client
@@ -304,10 +306,10 @@ async fn find(target: String) -> Result<(String, String), String> {
 }
 
 async fn title(window: &adw::ApplicationWindow, options: &Options) -> Result<String, String> {
-    let search = crate::backend::runtime().spawn(find(options.target.clone()));
+    let client = crate::home::account::measurement(window).await?;
+    let search = crate::backend::runtime().spawn(find(client.clone(), options.target.clone()));
     let (id, name) = search.await.map_err(|_| "The title search failed.")??;
     println!("Title:       {name}");
-    let client = crate::backend::client().map_err(|_| "The server isn’t configured.")?;
     let pages = gtk::Stack::new();
     pages.add_named(
         &gtk::Box::new(gtk::Orientation::Vertical, 0),

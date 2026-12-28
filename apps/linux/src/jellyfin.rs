@@ -108,6 +108,9 @@ impl App {
             "muted",
         ));
         if state.busy {
+            if state.sources.is_empty() {
+                panel.append(&crate::dots::Loading::new(crate::dots::Shape::Profile));
+            }
             panel.append(&crate::dots::Activity::new());
             panel.append(&label(
                 if state.reconcile_pending {
@@ -231,6 +234,7 @@ impl App {
                 panel.append(&save);
             }
         }
+        self.assignment(panel, &state.source, &state.selected);
         if linked.is_some() {
             panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             let unlink = self.button("Unlink profile", |app| app.change_profile(None));
@@ -245,7 +249,7 @@ impl App {
         self.profile.borrow_mut().attempted = true;
         let generation = self.profile.borrow_mut().begin();
         self.render_profile();
-        let client = crate::backend::client();
+        let client = self.session.client(false);
         let task = crate::backend::runtime().spawn(crate::backend::operation(async move {
             let client = client?;
             client.invalidate_reads();
@@ -344,7 +348,7 @@ impl App {
         self.stop_playback("profile_change");
         self.clear_profile_views();
         self.render_profile();
-        let client = crate::backend::client();
+        let client = self.session.client(false);
         let task = crate::backend::runtime().spawn(crate::backend::operation(async move {
             let client = client?;
             let write_client = client.clone();

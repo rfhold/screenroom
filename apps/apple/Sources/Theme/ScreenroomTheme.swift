@@ -5,11 +5,11 @@ enum ScreenroomTheme {
         Color(red: Double(hex >> 16) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
     }
 
-    static let content = Color.black
-    static let surface = rgb(0x09090B)
-    static let raised = rgb(0x111114)
-    static let hover = rgb(0x17181B)
-    static let hairline = rgb(0x1C1D20)
+    static let content = rgb(0x050608)
+    static let surface = rgb(0x090A0D)
+    static let raised = rgb(0x111216)
+    static let hover = rgb(0x1D1E23)
+    static let hairline = rgb(0x323339)
     static let text = rgb(0xC4C7CD)
     static let bright = rgb(0xF1F3F7)
     static let muted = rgb(0x959AA2)
@@ -22,7 +22,8 @@ enum ScreenroomTheme {
     static let posterWidth: CGFloat = 217
     static let wideWidth: CGFloat = 430
     static let inset: CGFloat = 36
-    static let controlSize: CGFloat = 64
+    static let controlSize: CGFloat = 51
+    static let gap: CGFloat = 21
     static let detailPosterWidth: CGFloat = 240
     static let detailMaxWidth: CGFloat = 1600
     static let personWidth: CGFloat = 180
@@ -35,7 +36,13 @@ enum ScreenroomTheme {
     static let posterWidth: CGFloat = 160
     static let wideWidth: CGFloat = 304
     static let inset: CGFloat = 24
+    #if os(macOS)
+    static let controlSize: CGFloat = 46
+    static let gap: CGFloat = 18
+    #else
     static let controlSize: CGFloat = 44
+    static let gap: CGFloat = 14
+    #endif
     static let detailPosterWidth: CGFloat = 200
     static let detailMaxWidth: CGFloat = 1120
     static let personWidth: CGFloat = 140
@@ -45,7 +52,9 @@ enum ScreenroomTheme {
     static let caption = Font.subheadline
     #endif
     static func railWidth(_ expanded: Bool) -> CGFloat { (expanded ? 272 : 96) * scale }
-    static let radius = 14 * scale
+    static let radius: CGFloat = 10
+    static let controlRadius: CGFloat = 7
+    static let orange = rgb(0xFF795B)
 }
 
 struct SelectionDot: View {
@@ -88,8 +97,8 @@ struct DotButtonStyle: ButtonStyle {
         let plated = kind == .action || kind == .primary
         let transport = kind == .transport || kind == .play
         let accented = kind == .primary || kind == .play
-        let outline = focused && kind != .navigation && kind != .row
-        let shape = RoundedRectangle(cornerRadius: 10 * ScreenroomTheme.scale)
+        let outline = focused
+        let shape = RoundedRectangle(cornerRadius: ScreenroomTheme.controlRadius)
         let color = focused || selected || accented ? ScreenroomTheme.cream :
             kind == .navigation || kind == .link ? ScreenroomTheme.muted :
             kind == .row ? ScreenroomTheme.text : ScreenroomTheme.bright
@@ -100,11 +109,12 @@ struct DotButtonStyle: ButtonStyle {
             .foregroundStyle(color)
             .contentShape(shape)
             .background {
-                if focused || (selected && kind == .tab) {
+                if focused || selected {
                     DotField().clipShape(shape)
                 } else {
                     shape.fill(configuration.isPressed ? ScreenroomTheme.hover :
-                        kind == .primary ? ScreenroomTheme.hover : plated || kind == .tab ? ScreenroomTheme.raised : .clear)
+                        plated || kind == .tab ? ScreenroomTheme.hover : .clear)
+                    if plated || kind == .tab { DotField().opacity(0.22).clipShape(shape) }
                 }
             }
             .overlay {
@@ -216,99 +226,45 @@ struct DotGlyph: View {
         [14,17,17,14,17,17,14], [14,17,17,15,1,2,12]
     ]
     var body: some View {
-        let clock = symbol.contains(":")
-        let cells = symbol.reduce(-1) { $0 + ($1 == ":" ? 3 : 6) }
-        Canvas { context, bounds in
-            let warm = ScreenroomTheme.cream
-            if symbol == "play.fill" {
-                let scale = bounds.height / 104
+        if symbol == "play.fill" {
+            Canvas { context, bounds in
+                let pitch = bounds.width * 4.1 / 24
+                let radius = bounds.width * 1.53 / 24
                 for i in 0..<5 {
                     for j in 0..<(5 - i) {
-                        let x = CGFloat(28 + 20 * i)
-                        let y = CGFloat(64 + 14 * (j - 2) + 7 * i)
-                        let rect = CGRect(x: (x - 18.2) * scale, y: (y - 18.2) * scale,
-                                          width: 12.4 * scale, height: 12.4 * scale)
-                        context.fill(Path(ellipseIn: rect), with: .color(i == 4 ? ScreenroomTheme.error : warm))
+                        let x = bounds.width / 2 + CGFloat(i - 2) * pitch
+                        let y = bounds.height / 2 + (CGFloat(j) - CGFloat(4 - i) / 2) * pitch
+                        let rect = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+                        context.fill(Path(ellipseIn: rect), with: .color(i == 4 ? ScreenroomTheme.orange : ScreenroomTheme.cream))
                     }
                 }
-                return
-            }
-            let skip = symbol.hasSuffix(".10")
-            let pitch = bounds.height / (clock ? 7 : skip ? 19 : 17)
-            var path = Path()
-            func dot(_ x: Int, _ y: Int) {
-                let r = pitch * (skip ? 0.45 : 0.405)
-                path.addEllipse(in: CGRect(x: (CGFloat(x) + 0.5) * pitch - r,
-                    y: (CGFloat(y) + 0.5) * pitch - r, width: 2 * r, height: 2 * r))
-            }
-            func line(_ x: Int, _ y: Int, _ u: Int, _ v: Int) {
-                let steps = max(1, abs(u - x), abs(v - y))
-                for i in 0...steps { dot(x + i * (u - x) / steps, y + i * (v - y) / steps) }
-            }
-            func box(_ x: Int, _ y: Int, _ w: Int, _ h: Int) {
-                line(x,y,x+w,y); line(x,y,x,y+h); line(x+w,y,x+w,y+h); line(x,y+h,x+w,y+h)
-            }
-            func digits(_ string: String, at start: Int, y: Int) {
-                var n = start
-                for c in string {
+            }.frame(width: size, height: size).accessibilityHidden(true)
+        } else if symbol.contains(":") {
+            let cells = symbol.reduce(-1) { $0 + ($1 == ":" ? 3 : 6) }
+            Canvas { context, bounds in
+                let pitch = bounds.height / 7
+                var path = Path()
+                func dot(_ x: Int, _ y: Int) {
+                    path.addEllipse(in: CGRect(x: (CGFloat(x) + 0.095) * pitch, y: (CGFloat(y) + 0.095) * pitch,
+                                               width: pitch * 0.81, height: pitch * 0.81))
+                }
+                var n = 0
+                for c in symbol {
                     if let value = c.wholeNumberValue, value < 10 {
                         for (row, bits) in Self.digits[value].enumerated() {
-                            for x in 0..<5 where bits & (16 >> x) != 0 { dot(n + x, y + row) }
+                            for x in 0..<5 where bits & (16 >> x) != 0 { dot(n + x, row) }
                         }
                         n += 6
-                    } else { dot(n, y + 2); dot(n, y + 5); n += 3 }
+                    } else { dot(n, 2); dot(n, 5); n += 3 }
                 }
-            }
-            switch symbol {
-            case "gobackward.10", "goforward.10":
-                let f = symbol == "goforward.10" ? -1 : 1
-                for i in 0...34 {
-                    let a = -1.57 + Double(i) * 0.135
-                    dot(9 + f * Int((8 * cos(a)).rounded()), 10 + Int((8 * sin(a)).rounded()))
-                }
-                for i in 1...2 { dot(9 + f * i, 2 - i); dot(9 + f * i, 2 + i) }
-                digits("10", at: 4, y: 7)
-            case "pause.fill":
-                for x in [3,4,5,11,12,13] { line(x,2,x,14) }
-            case "chevron.left": line(1,8,15,8); line(1,8,7,2); line(1,8,7,14)
-            case "magnifyingglass":
-                for i in 0..<32 {
-                    let a = Double(i) * .pi / 16
-                    dot(6 + Int((5 * cos(a)).rounded()), 6 + Int((5 * sin(a)).rounded()))
-                }
-                line(10,10,15,15)
-            case "captions.bubble": box(0,2,16,12); line(3,8,6,8); line(9,8,13,8); line(4,11,12,11)
-            case "speaker.slash", "speaker.wave.2", "speaker.wave.2.circle", "waveform":
-                for x in 1...8 { let n = max(2, x - 2); line(x,8-n,x,8+n) }
-                if symbol == "speaker.slash" { line(11,6,15,10); line(11,10,15,6) }
-                else {
-                    for x in [11,14] {
-                        let n = x - 9
-                        for y in (-n)...n { dot(x + 1 - y*y/(x-6), 8+y) }
-                    }
-                }
-            case "gearshape":
-                for i in [3,8,13] {
-                    let x = i == 8 ? 11 : 5
-                    line(1,i,x-3,i); line(x+3,i,15,i); box(x-1,i-1,2,2)
-                }
-            case "arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left":
-                let inward = symbol.hasPrefix("arrow.down")
-                for x in [1,15] {
-                    for y in [2,14] {
-                        let u = x + (x < 8 ? 5 : -5), v = y + (y < 8 ? 5 : -5)
-                        line(x,inward ? v : y,u,inward ? v : y); line(inward ? u : x,y,inward ? u : x,v)
-                    }
-                }
-            case "minus", "plus": line(2,8,14,8); if symbol == "plus" { line(8,2,8,14) }
-            case "stop.fill": for x in 3...13 { line(x,3,x,13) }
-            case "error", "xmark": line(2,2,14,14); line(2,14,14,2)
-            default: digits(symbol, at: 0, y: 0)
-            }
-            context.fill(path, with: .color(symbol == "error" ? ScreenroomTheme.error : warm))
+                context.fill(path, with: .color(ScreenroomTheme.cream))
+            }.frame(width: CGFloat(cells) * size / 7, height: size).accessibilityHidden(true)
+        } else {
+            Image(systemName: symbol == "error" ? "exclamationmark.circle.fill" : symbol)
+                .resizable().scaledToFit().fontWeight(.semibold)
+                .foregroundStyle(symbol == "error" ? ScreenroomTheme.error : ScreenroomTheme.cream)
+                .frame(width: size, height: size).accessibilityHidden(true)
         }
-        .frame(width: clock ? CGFloat(cells) * size / 7 : size, height: size)
-        .accessibilityHidden(true)
     }
 }
 

@@ -17,6 +17,17 @@ type PendingPicture = (
     i32,
     bool,
 );
+pub fn reset() {
+    TEXTURES.with(|cache| {
+        cache.replace(crate::cache::Cache::new(
+            crate::cache::TEXTURE_ENTRIES,
+            crate::cache::TEXTURE_BYTES,
+        ))
+    });
+    LIVE_TEXTURES.with(|index| index.replace(Default::default()));
+    PENDING.with_borrow_mut(Vec::clear);
+}
+
 thread_local! { static PENDING: RefCell<Vec<PendingPicture>> = RefCell::default(); }
 pub fn refresh_pending() {
     LIVE_TEXTURES.with(|textures| {
@@ -414,9 +425,10 @@ pub fn view_context(
 }
 fn watched(overlay: &gtk::Overlay, item: &Item) {
     if let Some(watched) = item.watched {
+        let started = item.progress.is_some_and(|p| (1..100).contains(&p));
         let badge = gtk::DrawingArea::builder()
-            .content_width(26)
-            .content_height(26)
+            .content_width(42)
+            .content_height(20)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Start)
             .margin_top(8)
@@ -425,13 +437,27 @@ fn watched(overlay: &gtk::Overlay, item: &Item) {
             .can_target(false)
             .build();
         badge.set_draw_func(move |_, cr, _, _| {
-            cr.set_source_rgba(9. / 255., 9. / 255., 11. / 255., 0.93);
-            cr.arc(13., 13., 13., 0., std::f64::consts::TAU);
-            let _ = cr.fill();
-            cr.set_source_rgb(179. / 255., 199. / 255., 230. / 255.);
-            cr.set_line_width(2.);
-            cr.arc(13., 13., 6.5, 0., std::f64::consts::TAU);
-            let _ = if watched { cr.fill() } else { cr.stroke() };
+            cr.set_source_rgba(0.02, 0.025, 0.03, 0.88);
+            cr.set_line_width(20.);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            cr.move_to(10., 10.);
+            cr.line_to(32., 10.);
+            let _ = cr.stroke();
+            cr.set_line_width(1.3);
+            for n in 0..3 {
+                let active = !watched && started && n == 0;
+                if active {
+                    cr.set_source_rgb(1., 0.52, 0.36);
+                } else {
+                    cr.set_source_rgb(0.98, 0.96, 0.92);
+                }
+                cr.arc(11. + 10. * n as f64, 10., 2.8, 0., std::f64::consts::TAU);
+                let _ = if watched || active {
+                    cr.fill()
+                } else {
+                    cr.stroke()
+                };
+            }
         });
         overlay.add_overlay(&badge);
     }

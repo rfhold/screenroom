@@ -1,5 +1,6 @@
 import type {Page} from '@playwright/test';
-import {userId} from './maintenance-server';
+import {chooseUser} from './choose-user.mjs';
+export const userId = '10000000-0000-4000-8000-000000000001';
 export const source='20000000-0000-4000-8000-000000000001',library='20000000-0000-4000-8000-000000000002';
 const variable=(n:number)=>{const bytes=[];do{bytes.push((n&127)|(n>127?128:0));n>>>=7;}while(n);return Buffer.from(bytes);};
 export const text=(n:number,value:string|Buffer)=>{const b=typeof value==='string'?Buffer.from(value):value;return Buffer.concat([variable(n*8+2),variable(b.length),b]);};
@@ -10,9 +11,18 @@ export type Call={method:string;fields:Map<number,Buffer>};
 export const value=(c:Call,n:number)=>c.fields.get(n)?.toString()??'';
 export const nested=(c:Call,n:number)=>decode(c.fields.get(n)??Buffer.alloc(0));
 export const token=(c:Call,n:number)=>nested(c,n).get(2)?.toString()??'';
+export function accountFixture(call: Call, missing = false) {
+  if (call.method === 'SignIn') {
+    if (nested(call, 1).get(1)?.toString() === 'select') return text(1, msg(text(1, 'local'), text(8, 'fixture-token'), text(9, userId)));
+    return text(1, msg(text(1, 'local'), missing ? bit(2) : text(3, msg(text(1, userId), text(2, 'Protocol user')))));
+  }
+  if (call.method === 'Manage') return text(1, msg(text(1, msg(text(1, userId), text(2, 'Protocol user'), bit(3), bit(5))), text(6, 'browser')));
+  if (call.method === 'Connect') return text(1, Buffer.alloc(0));
+}
 export const item=(id:string,kind='movie',parent='')=>msg(text(1,id),text(2,id),text(3,kind[0].toUpperCase()+kind.slice(1)),...(parent?[text(4,parent)]:[]),text(7,`Metadata ${id}`));
 function frame(data:Buffer,status=0){const h=Buffer.alloc(5);h.writeUInt32BE(data.length,1);const trailer=Buffer.from(`grpc-status: ${status}\r\ngrpc-message: unavailable\r\n`),t=Buffer.alloc(5);t[0]=128;t.writeUInt32BE(trailer.length,1);return Buffer.concat([h,data,t,trailer]);}
 export async function consumerWire(page:Page,origin:string,handler:(call:Call)=>Promise<Buffer|false|undefined>|Buffer|false|undefined,semantic=true){
+ await chooseUser(page, 'Protocol user');
  const calls:Call[]=[];
  await page.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!==origin)return route.abort();if(!/^\/screenroom\.(catalog|user)\.v1\./.test(url.pathname))return route.continue();
@@ -20,6 +30,7 @@ export async function consumerWire(page:Page,origin:string,handler:(call:Call)=>
   let data=await handler(call);
   if(data===undefined){
    data=Buffer.alloc(0);
+   data=accountFixture(call) ?? data;
    if(call.method==='GetCatalogInfo')data=text(1,Buffer.alloc(0));
    if(call.method==='ListLibraries')data=text(1,msg(text(1,library),text(2,'Protocol library')));
    if(call.method==='GetCurrentUser')data=text(1,msg(text(1,userId),text(2,'Protocol user')));

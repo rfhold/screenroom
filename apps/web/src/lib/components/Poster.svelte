@@ -27,7 +27,7 @@
     {/if}
     {#if item.watched != null}
       {@const label = item.watched ? 'Watched' : 'Unwatched'}
-      <span class="watch-dot" class:watched={item.watched} title={label}><span class="sr-only">{label}</span></span>
+      <span class="watch-dot" class:watched={item.watched} title={label}><i></i><i></i><i></i><span class="sr-only">{label}</span></span>
     {/if}
   </div>
   {#if !wide && item.progress}<span class="progress level"><span style={`width: ${item.progress}%`}></span></span>{/if}
@@ -65,7 +65,9 @@
     color: var(--soft);
   }
   .landscape .art-title { -webkit-line-clamp: 2; line-clamp: 2; font-size: 1.125rem; }
-  .watch-dot { position: absolute; top: 12px; right: 12px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--system); background: #000d; box-shadow: 0 0 0 5px #000d; }
-  .watched { background: var(--system); }
+  .watch-dot { position: absolute; bottom: 8px; right: 8px; display: flex; gap: 4px; padding: 6px 8px; border-radius: 1rem; background: #050608e6; }
+  i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--you); }
+  .watched i { background: var(--you); }
+  .watch-dot:not(.watched) i:first-child { border-color: #ff855f; background: #ff855f; }
   .progress { --pitch: 4px; position: absolute; inset: calc(100% + 4px) 0 auto; }
 </style>

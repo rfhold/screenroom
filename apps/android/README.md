@@ -5,7 +5,7 @@ Native Compose clients for Android mobile and Android TV. Both activities use th
 The Rust UniFFI client core supplies Browse, Catalog, Search, User, artwork, and playback controls through the persistent local backend.
 See [the client API contract](../../docs/client-api.md). No provider credentials are required.
 Catalog RPCs use `screenroom.catalog.v1`; UserService uses `screenroom.user.v1`.
-Immutable ClientConfig holds endpoint, local user UUID selector, and timeout. Each scoped read carries explicit source/library scope.
+ClientConfig holds the endpoint and timeout. Only sign-in uses the base client. Personal reads require a session and carry explicit source/library scope.
 Home rows, library IDs/order/titles, children, complete paginated credits, rights, ratings, and provenance come from the server.
 Catalog artwork comes from the server through the core and decodes off the UI thread.
 Failed images show placeholders. APKs include the IMDb and TMDB link icons, app icons and native glyphs. They contain no catalog JSON, media or portraits.
@@ -17,7 +17,8 @@ Portrait cards and item details omit per-item rights, provenance, artwork licens
 Backend and core records retain those fields. Per-item source identifiers, external links, ratings, snapshot disclosures, provider status, and people labels remain available.
 Compose does not supply fixture-specific identity, legal, or provider notices.
 
-Posters use filled dots for watched titles and hollow dots for unwatched titles, with matching accessible descriptions.
+Posters use three dots for watch state. Partial progress fills one or two dots. Watched titles fill all three.
+Use the watch button to change the state. For multiple items, review the count before confirmation.
 Unknown status has no dot. Progress bars remain independent.
 Series and season completion never follows from episode progress.
 Episode cards show the series name, a small muted number such as `S05:E09`, and the episode title below.
@@ -26,7 +27,9 @@ Unknown episode numbers stay absent. The core supplies episode artwork and the s
 Artwork reads share URLs and limit active work to eight requests.
 Cancellation detaches individual consumers and preserves reads that other consumers still need.
 
-Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Settings in a bottom bar. Libraries expands the list of destinations.
+Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Settings in a bottom bar.
+The expanded menu includes Movies, Shows and Collections. Libraries shows the sync state and last sync time from the account service.
+Season and episode rows appear above cast and crew. The first card in the episode row returns to the season overview.
 TV uses an 80 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
 A warm dot marks the current destination. On a black background, focused controls show fading dots, focused posters have a warm outline, and blue dots show playback progress.
 Libraries can scroll within the sidebar while Refresh remains below navigation. Playback settings contain subtitle controls.
@@ -36,11 +39,13 @@ Library grids lead through shows, seasons, episodes, and title details. Breadcru
 Library, children, and search grids request 100 items initially. **Load more** appears when another page is available.
 Continuation pages preserve API order and suppress duplicate stable IDs. Page errors preserve loaded cards and the retry token.
 Repeated-token guards, bounded traversal, cancellation, and request identity checks protect continuation state.
-**Settings** replaces the catalog and shows Back and Profile beside the Jellyfin settings on wide screens. On narrow screens the sections stack.
-**Linked** identifies the current profile for the selected server and local UUID. Choosing another profile moves the dot and reveals **Link profile**.
+**Settings** includes Profile, Household, Playback and Devices. Server administrators also see Administration and Jellyfin profile controls.
+On wide screens the section list sits beside the controls. On narrow screens the sections stack.
+Choose personal or household history before you link a Jellyfin profile. Administrators can also assign a profile to another user.
+**Linked** identifies the current profile for the selected server and active account or household. Choosing another profile moves the dot and reveals **Link profile**.
 **Link profile** and **Unlink profile** each send one change, invalidate reads, and reread the link.
 After an uncertain change, **Check linked profile** reads the current link without resubmitting the change.
-Both profile actions remain hidden while the link state is unknown. These controls provide no sign-in or operator interface.
+Both profile actions remain hidden while the link state is unknown.
 Continue Watching failures show a generic explanation while other Home rows remain usable.
 Search uses the current library and a 350 ms debounce. **All** searches titles and people independently. **Titles** and **People** show one result type. Catalog, title type and method filters apply to ordinary title search.
 The **Filters** panel starts closed and contains library, catalog, title type, and search method filters.
@@ -66,7 +71,18 @@ Old settings files ignore the obsolete subtitle field. The shared core normalize
 Library IDs are opaque; literal `movies` or `tv` values imply no media type or navigation behavior.
 Refresh invalidates core reads and fetches them again.
 The refresh status reports actual catalog read success or failure, not a local counter.
-There is no Welcome/logout flow, authentication, synchronization, transcription, or operator UI.
+## Accounts and devices
+
+Both apps check the server’s sign-in mode before personal reads. Local mode offers user selection and registration.
+For a passkey or OIDC account, request a device code. Open the displayed web address and approve the code.
+**Settings → Profile** also accepts approval codes. Sign out here to switch users.
+Session tokens stay in memory. A new activity requires sign-in again.
+**Household** includes invitations, household roles and shared history. **Administration** includes account access, roles and household assignments.
+**Playback** sets language, subtitles, autoplay and bitrate. Device preferences override user preferences, which override household preferences.
+**Devices** lists open apps and recent activity within your permissions. A foreground app reports its state about every five seconds.
+Share a device or allow household control here. Select **Play on another device** from movie or episode details.
+Authorized users can pause, resume, seek or stop playback. A remote stop can include a message.
+
 Navigation history is presentation state; local preferences survive app restarts independently of backend state.
 Loading, error, and retry states do not block the UI thread. Superseded read jobs are canceled and guarded against stale results.
 Native deep links are not implemented.
@@ -87,6 +103,9 @@ Compact touch layouts center the ten-second skip and play/pause controls. Wider 
 Catalog history retains bounded entry-owned results, continuation tokens, query/options/scope, scroll positions, and the last focused TV control across detail and player visits.
 Refresh and profile/client changes invalidate those reads. Scroll restoration has a finite wait.
 Enter fullscreen hides system bars on mobile and TV without replacing the player or session. Back first exits fullscreen.
+Under **Playback settings → Video size**, **Fit** shows the entire frame. **Fill** crops the center to the screen’s aspect ratio.
+For bars within the source video, choose **Zoom** from 1.1× to 1.5×. **Fit** resets the zoom.
+These controls preserve the video’s proportions, caption area and playback session.
 
 Exit, Android Back, background, disposal, and client changes stop local media and submit a fixed final position.
 Local media stopping does not imply server confirmation. Pending or uncertain cleanup retains its exact stop request in memory for up to one minute.
@@ -124,9 +143,9 @@ Run `bash scripts/test-build-core-cache.sh` to check cache invalidation with moc
 JNA 5.17.0 is packaged as an AAR.
 
 All mobile and TV builds default to `https://preview-screenroom.holdenitdown.net`.
-Launch intent string extras `SCREENROOM_API_ENDPOINT` and
-`SCREENROOM_USER_ID` override the endpoint and local user UUID selector. The selector is not authentication.
-The selector defaults to empty. Supply the configured installation UUID; no demo-user fallback exists. Provider setup belongs to the Web app, not a native credential form.
+Only debug builds accept `SCREENROOM_API_ENDPOINT` and `SCREENROOM_E2E_SETTINGS_NAMESPACE` launch intent overrides.
+All builds require a session. Local users choose an account returned by sign-in status. If sign-in is unavailable, the app offers Retry.
+Account refresh clears personal state when the effective profile revision or history mode changes.
 `SCREENROOM_E2E_SETTINGS_NAMESPACE` selects a local preference namespace, not a backend user.
 Android validates the endpoint before core construction because native sockets bypass Android network security configuration.
 Release builds require HTTPS.
@@ -144,7 +163,7 @@ From the repository root:
 export SCREENROOM_BACKEND_ATTACH=1
 export SCREENROOM_API_ENDPOINT=http://127.0.0.1:50051
 export SCREENROOM_E2E_API_ENDPOINT="$SCREENROOM_API_ENDPOINT"
-export SCREENROOM_USER_ID='<enabled local user UUID from this installation>'
+export SCREENROOM_USER_ID='<local test account UUID returned by sign-in status>'
 export SCREENROOM_BACKEND_DESCRIPTOR="$PWD/build/backend-runtime/screenroom-e2e/descriptor.json"
 bash apps/android/scripts/e2e.sh          # both profiles
 bash apps/android/scripts/e2e.sh mobile   # mobile only
@@ -220,7 +239,7 @@ The suite requires the shared backend descriptor, attach flag, endpoint, and exp
 It verifies semantic/artwork readiness and live instance identity; it never starts a separate API server.
 The endpoint must include an explicit port. Each verified emulator receives a matching `adb reverse` mapping.
 Existing matching mappings are reused; conflicts are rejected. Cleanup removes only mappings created by the suite.
-Instrumentation receives the endpoint, user UUID, and unique run-prefixed local settings namespaces before Activity launch.
+Instrumentation uses the test account UUID to click its sign-in button and to request separate sessions for catalog assertions. The activity receives only the endpoint and a unique run-prefixed settings namespace.
 Contract clients use the same persistent backend and explicit scopes.
 `SCREENROOM_E2E_PROFILE_PREFIX` overrides the prefix and accepts 1–90 ASCII letters, digits, underscores, or hyphens.
 

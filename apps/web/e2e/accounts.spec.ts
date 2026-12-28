@@ -1,0 +1,211 @@
+import { test, expect } from '@playwright/test';
+import { maintenanceServer } from './maintenance-server';
+import { bit, consumerWire, item, msg, nested, text, userId } from './public-consumer-wire';
+
+test('manager demotion removes private history even if the next device list fails', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    await page.clock.install();
+    let manager = true;
+    await consumerWire(page, server.origin, call => {
+      if (call.method === 'Manage') return text(1, msg(
+        text(1, msg(text(1, userId), text(2, 'Protocol user'), bit(4, Number(manager)), bit(5), text(6, 'house'))),
+        text(2, 'House'), text(6, 'browser')
+      ));
+      if (call.method === 'Connect' && nested(call, 1).get(1)?.toString() === 'list') {
+        return manager ? text(1, text(2, msg(text(1, 'other'), text(10, 'Private history title')))) : false;
+      }
+    });
+    await page.goto(server.origin + '/settings');
+    const devices = page.getByText('Devices and activity');
+    await devices.click();
+    const privateTitle = page.getByText('Private history title');
+    await expect(privateTitle).toBeVisible();
+    manager = false;
+    await page.clock.fastForward(31_000);
+    await expect(privateTitle).toHaveCount(0);
+    await devices.click();
+    await expect(page.getByText('Could not refresh devices.')).toBeVisible();
+    await expect(privateTitle).toHaveCount(0);
+  } finally { await server.close(); }
+});
+
+test('periodic account refresh replaces personal views on a profile revision change', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    await page.clock.install();
+    let revision = 'before';
+    const calls = await consumerWire(page, server.origin, call => {
+      if (call.method === 'Manage') return text(1, msg(
+        text(1, msg(text(1, userId), text(2, 'Protocol user'), bit(5))), text(6, 'browser'), text(15, revision)
+      ));
+      if (call.method === 'GetHome') return text(1, msg(text(1, 'catalog'), text(2, 'Catalog')));
+    });
+    await page.goto(server.origin);
+    const home = page.getByRole('heading', { name: 'Home', exact: true });
+    await expect(home).toBeVisible();
+    const original = await home.elementHandle();
+    revision = 'after';
+    await page.clock.fastForward(31_000);
+    await expect.poll(() => calls.filter(call => call.method === 'GetHome').length).toBe(2);
+    await expect(home).toBeVisible();
+    expect(await original.evaluate(node => node.isConnected)).toBe(false);
+  } finally { await server.close(); }
+});
+
+for (const route of ['/signin', '/maintenance']) test(`first claim remains available on ${route}`, async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    const calls = await consumerWire(page, server.origin, call => call.method === 'SignIn'
+      ? text(1, msg(text(1, 'local'), bit(2))) : undefined);
+    await page.goto(server.origin + route);
+    await expect(page.getByLabel('Administrator claim code')).toBeVisible();
+    expect(calls.map(call => call.method)).toEqual(['SignIn']);
+    expect(server.calls).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test('status failure blocks personal reads', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    const calls = await consumerWire(page, server.origin, call => call.method === 'SignIn' ? false : undefined);
+    await page.goto(server.origin);
+    await expect(page.getByRole('alert')).toContainText('Could not check sign-in');
+    expect(calls.map(call => call.method)).toEqual(['SignIn']);
+    expect(server.calls).toEqual([]);
+  } finally { await server.close(); }
+});
+
+test('account selection, signed activity, approval, history switch and sign-out', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    const user = '40000000-0000-4000-8000-000000000001';
+    const member = msg(text(1, user), text(2, 'Viewer'), bit(5), text(6, 'household'));
+    const token = 'test-only-session';
+    let shared = false;
+    const requests: string[] = [];
+    const headers: string[] = [];
+    page.on('request', request => {
+      if (request.url().endsWith('/Manage') || request.url().endsWith('/Connect')) headers.push(request.headers().authorization);
+    });
+    await consumerWire(page, server.origin, call => {
+      if (!['SignIn', 'Manage', 'Connect'].includes(call.method)) return;
+      const action = nested(call, 1);
+      const op = action.get(1)!.toString();
+      requests.push(op);
+      if (op === 'status') return text(1, msg(text(1, 'local'), text(3, msg(text(1, user), text(2, 'Viewer')))));
+      if (op === 'select') return text(1, msg(text(1, 'local'), text(8, token), text(9, user)));
+      if (op === 'approve') expect(action.get(3)?.toString()).toBe('1234-ABCD');
+      if (op === 'history') shared = !!action.get(4);
+      if (call.method === 'Manage') return text(1, msg(text(1, member), text(2, 'House'), text(3, member),
+        text(6, 'browser'), text(11, 'shared'), bit(12, Number(shared)), text(13, msg(text(1, 'lib'), text(2, 'Shared films'), text(3, 'ready')))));
+      if (op === 'list') return text(1, text(1, msg(text(1, 'other'), text(2, 'Television'), text(3, user), bit(7))));
+      return text(1, Buffer.alloc(0));
+    });
+    await page.goto(`${server.origin}/signin`);
+    await page.getByRole('button', { name: 'Viewer' }).click();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Jellyfin profile' })).toHaveCount(0);
+    await expect.poll(() => requests).toContain('pulse');
+    await page.getByText('Devices and activity').click();
+    await expect(page.getByText(/Television/)).toBeVisible();
+    await page.getByLabel('Device code', { exact: true }).fill('1234-ABCD');
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Approve device' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Device approved.' })).toBeVisible();
+    await page.getByLabel('Use household profile').check();
+    await expect(page.getByText('Household watch history and playback')).toBeVisible();
+    await page.getByRole('link', { name: 'Libraries', exact: true }).click();
+    await expect(page.getByText('Shared films')).toBeVisible();
+    expect(server.calls).toEqual([]);
+    expect(headers.length).toBeGreaterThanOrEqual(4);
+    expect(headers.every(value => value === `Bearer ${token}`)).toBe(true);
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))).not.toContain(token);
+    await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('button', { name: 'Viewer' })).toBeVisible();
+    expect(requests.filter(op => op === 'logout')).toHaveLength(1);
+  } finally { await server.close(); }
+});
+
+test('catalog destinations filter actual item kinds independently of library names', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    await consumerWire(page, server.origin, call => call.method === 'ListLibraryItems'
+      ? msg(text(1, item('Film')), text(1, item('Show', 'series')), text(1, item('Set', 'collection'))) : undefined);
+    await page.goto(server.origin);
+    for (const [link, label] of [['Movies', 'Film'], ['Shows', 'Show'], ['Collections', 'Set']]) {
+      await page.getByRole('link', { name: link, exact: true }).click();
+      await expect(page.locator('.catalog .card')).toHaveCount(1);
+      await expect(page.locator('.catalog .card')).toContainText(label);
+    }
+  } finally { await server.close(); }
+});
+
+test('OIDC return consumes the verifier once and strips the query before personal reads', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    await page.addInitScript(() => sessionStorage.setItem(`screenroom.signin:${location.origin}`, 'test-verifier'));
+    let finishes = 0;
+    await consumerWire(page, server.origin, call => {
+      if (call.method !== 'SignIn') throw new Error('Unexpected personal read');
+      const action = nested(call, 1);
+      if (action.get(1)?.toString() === 'finish') {
+        finishes++;
+        expect(action.get(4)?.toString()).toBe('test-verifier');
+        expect(action.get(5)?.toString()).toBe('?code=test-code&state=test-state');
+        return false;
+      }
+      return text(1, text(1, 'oidc'));
+    });
+    await page.goto(`${server.origin}/signin?code=test-code&state=test-state`);
+    await expect(page.getByRole('alert')).toContainText('Sign-in failed');
+    await expect(page).toHaveURL(`${server.origin}/signin`);
+    expect(finishes).toBe(1);
+    expect(await page.evaluate(() => sessionStorage.getItem(`screenroom.signin:${location.origin}`))).toBeNull();
+  } finally { await server.close(); }
+});
+
+test('browser passes a discoverable credential through registration and login', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+      isUserVerified: true, automaticPresenceSimulation: true
+    } });
+    const finishes: { rawId: string; response: Record<string, string> }[] = [];
+    const challenge = Buffer.alloc(32, 251).toString('base64url');
+    const origin = server.origin.replace('127.0.0.1', 'localhost');
+    await consumerWire(page, origin, call => {
+      if (call.method !== 'SignIn') throw new Error('Unexpected personal read');
+      const action = nested(call, 1);
+      const op = action.get(1)?.toString();
+      if (op === 'finish') {
+        finishes.push(JSON.parse(action.get(5)!.toString()));
+        return false;
+      }
+      if (op === 'register' || op === 'login') {
+        const publicKey = op === 'register' ? {
+          challenge, rp: { name: 'Test' }, user: { id: challenge, name: 'Test', displayName: 'Test' },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+          authenticatorSelection: { residentKey: 'required', userVerification: 'required' }
+        } : { challenge, userVerification: 'required', allowCredentials: [] };
+        return text(1, msg(text(1, 'passkey'), text(4, 'transaction'), text(7, JSON.stringify({ publicKey }))));
+      }
+      return text(1, text(1, 'passkey'));
+    });
+    await page.goto(`${origin}/signin`);
+    await page.getByLabel('Display name').fill('Test');
+    await page.getByLabel('Invitation code').fill('invite');
+    await page.getByRole('button', { name: 'Create a passkey' }).click();
+    await expect.poll(() => finishes.length).toBe(1);
+    await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
+    await expect.poll(() => finishes.length).toBe(2);
+    expect(finishes[0].rawId).toBe(finishes[1].rawId);
+    expect(finishes[0].response.attestationObject).toMatch(/^[\w-]+$/);
+    expect(finishes[1].response.userHandle).toBe(challenge);
+    expect(finishes[1].response.signature).toMatch(/^[\w-]+$/);
+  } finally { await server.close(); }
+});

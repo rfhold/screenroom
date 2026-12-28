@@ -1,4 +1,6 @@
-use screenroom_client_core::{Client, ClientConfig, ClientError, Page, SourceLibraryScope};
+use screenroom_client_core::{
+    Client, ClientConfig, ClientError, Page, SignInAction, SourceLibraryScope,
+};
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -20,7 +22,8 @@ fn config() -> ClientConfig {
         .filter(|port| *port >= 1024)
         .expect("transport contract requires explicit http://127.0.0.1:<port> origin");
     let user_id = std::env::var("SCREENROOM_USER_ID")
-        .expect("set SCREENROOM_USER_ID to an existing enabled local user");
+        .expect("set SCREENROOM_USER_ID to an existing enabled local test account")
+        .to_ascii_lowercase();
     assert!(!user_id.is_empty(), "SCREENROOM_USER_ID must not be empty");
     ClientConfig {
         endpoint,
@@ -45,10 +48,41 @@ async fn indexed_source_native_core_roundtrip() {
         .expect("whole indexed roundtrip deadline");
 }
 
+async fn test_session(configuration: &ClientConfig) -> std::sync::Arc<Client> {
+    let client = Client::new(configuration.clone()).unwrap();
+    let status = client
+        .clone()
+        .sign_in(SignInAction {
+            operation: "status".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(status.mode, "local");
+    assert!(
+        status
+            .users
+            .iter()
+            .any(|user| user.id == configuration.user_id),
+        "SCREENROOM_USER_ID must identify an enabled local account"
+    );
+    let session = client
+        .clone()
+        .sign_in(SignInAction {
+            operation: "select".into(),
+            code: configuration.user_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(session.user_id, configuration.user_id);
+    client.with_session(session.user_id, session.token).unwrap()
+}
+
 async fn empty_roundtrip() {
     let started = Instant::now();
     let configuration = config();
-    let client = Client::new(configuration.clone()).unwrap();
+    let client = test_session(&configuration).await;
     assert_eq!(
         client.clone().get_current_user().await.unwrap().id,
         configuration.user_id
@@ -122,14 +156,14 @@ async fn empty_roundtrip() {
             .all(|row| row.items.is_empty() && row.read_error.is_none()),
         "empty catalog must remain readable without imaginary items or row errors"
     );
-    cancellation_and_invalidation(&configuration).await;
+    cancellation_and_invalidation(client).await;
     contract(configuration, started).await;
 }
 
 async fn indexed_roundtrip() {
     let started = Instant::now();
     let configuration = config();
-    let client = Client::new(configuration.clone()).unwrap();
+    let client = test_session(&configuration).await;
     assert_eq!(
         client.clone().get_current_user().await.unwrap().id,
         configuration.user_id
@@ -321,16 +355,23 @@ async fn indexed_roundtrip() {
         client.clone().load_artwork(image.url).await.unwrap(),
         "invalidation must permit fresh artwork reads"
     );
-    cancellation_and_invalidation(&configuration).await;
+    cancellation_and_invalidation(client).await;
     contract(configuration, started).await;
 }
 
-async fn cancellation_and_invalidation(configuration: &ClientConfig) {
-    let client = Client::new(configuration.clone()).unwrap();
+async fn cancellation_and_invalidation(client: std::sync::Arc<Client>) {
+    client.invalidate_reads();
     cancel_pending_read(&client).await;
     let before = client.clone().get_catalog_info().await.unwrap();
     client.invalidate_reads();
-    let after = client.get_catalog_info().await.unwrap();
+    let after = client.clone().get_catalog_info().await.unwrap();
+    client
+        .sign_in(SignInAction {
+            operation: "logout".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!(before.notices, after.notices);
     assert_eq!(before.branding, after.branding);
 }
@@ -376,11 +417,7 @@ async fn contract(configuration: ClientConfig, started: Instant) {
         assert!(!budget.is_zero(), "no remaining subprocess contract budget");
         let mut command = std::process::Command::new("bash");
         command
-            .args([
-                "scripts/backend-contract.sh",
-                &configuration.endpoint,
-                &configuration.user_id,
-            ])
+            .args(["scripts/backend-contract.sh", &configuration.endpoint])
             .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
         support::process(command, budget, 1024 * 1024)
     })

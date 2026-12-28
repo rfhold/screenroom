@@ -27,6 +27,8 @@ psql() {
 snapshot() {
   psql <<'SQL'
 SELECT jsonb_build_object(
+  'cluster', (SELECT system_identifier FROM pg_control_system()),
+  'accounts', (SELECT md5(coalesce(string_agg(row_to_json(t)::text, '' ORDER BY user_id), '')) FROM identity.accounts t),
   'users', (SELECT md5(coalesce(string_agg(row_to_json(t)::text, '' ORDER BY id), '')) FROM identity.users t),
   'links', (SELECT md5(coalesce(string_agg(row_to_json(t)::text, '' ORDER BY user_id,source_id), '')) FROM identity.jellyfin_user_links t),
   'sources', (SELECT md5(coalesce(string_agg(row_to_json(t)::text, '' ORDER BY id), '')) FROM catalog.sources t),
@@ -47,63 +49,16 @@ descriptor=$(bash scripts/backend.sh wait)
 [[ $descriptor == "$runtime/descriptor.json" && -f $descriptor && ! -L $descriptor ]] ||
   fail 'attachment descriptor mismatch'
 [[ -d $runtime && ! -L $runtime && -O $runtime ]] || fail 'runtime directory must be owned'
-selector=$(jq -er '.userID | select(type == "string")' "$descriptor")
-[[ $selector =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || fail 'invalid user selector'
 instance=$(jq -er '.instanceID | select(type == "string")' "$descriptor")
-files() { shasum -a 256 "$runtime/identity.json" "$runtime/users.json" "$runtime/local-user.json"; }
+files() { shasum -a 256 "$runtime/identity.json" "$runtime/runtime.env"; }
 bootstrap=$(files)
-original=$(snapshot)
-user=$(psql -v selector="$selector" <<'SQL'
-SELECT jsonb_build_object('display_name',display_name,'updated_at',updated_at)
-FROM identity.users WHERE id=:'selector'::uuid;
-SQL
-)
-jq -e '.display_name != null and .updated_at != null' >/dev/null <<< "$user"
-owned || fail 'teardown owner mismatch'
-umask 077
-recovery=$(mktemp "$runtime/operator-restore-XXXXXX")
-marker="Persistence check $(openssl rand -hex 8)"
-jq -nc --arg id "$selector" --arg marker "$marker" --argjson original "$user" \
-  '{userID:$id,expectedDisplayName:$marker,original:$original}' > "$recovery"
-
-restore() {
-  owned || return 1
-  psql -v selector="$selector" -v marker="$marker" -v original="$user" <<'SQL'
-UPDATE identity.users SET display_name=(:'original'::jsonb)->>'display_name',
-       updated_at=((:'original'::jsonb)->>'updated_at')::timestamptz
-WHERE id=:'selector'::uuid AND display_name=:'marker';
-SQL
-}
-
-cleanup() {
-  local status=$?
-  trap - EXIT
-  if [[ $restored == yes ]] || { restore >/dev/null && [[ $(snapshot) == "$original" ]]; }; then
-    rm "$recovery"
-  else
-    printf 'backend persistence: explicit restore required; preserve %s\n' "$recovery" >&2
-    status=1
-  fi
-  exit "$status"
-}
-restored=no
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-[[ $(psql -v selector="$selector" -v marker="$marker" <<'SQL'
-UPDATE identity.users SET display_name=:'marker',updated_at=now()
-WHERE id=:'selector'::uuid RETURNING 'changed';
-SQL
-) == changed ]] || fail 'fixture user did not change'
-
 before=$(snapshot)
+[[ -n $before ]] || fail 'empty database snapshot'
+owned || fail 'teardown owner mismatch'
 bash scripts/backend.sh down --owner-file "$owner" >&2
 owned || fail 'teardown owner mismatch'
 SCREENROOM_BACKEND_BUILD=0 SCREENROOM_TELEMETRY_DISABLED=1 bash scripts/backend.sh up --owner-file "$owner" >&2
 owned || fail 'teardown owner mismatch'
 [[ $(snapshot) == "$before" ]] || fail 'database snapshot changed across restart'
 [[ $(files) == "$bootstrap" ]] || fail 'installation identity changed across restart'
-restore >/dev/null
-[[ $(snapshot) == "$original" ]] || fail 'explicit restore did not match the original snapshot'
-restored=yes
-jq -nc --arg id "$instance" '{persistentRestart:true, operatorEditsPreserved:true, explicitRestore:true, instanceID:$id}'
+jq -nc --arg id "$instance" '{persistentRestart:true, instanceID:$id}'

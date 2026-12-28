@@ -280,6 +280,15 @@ final class NativePlayback {
     private var updateRequest: UpdatePlaybackSessionRequest?
     private var stopRequest: StopPlaybackSessionRequest?
     private var stopAttempted = false
+    private var stopConfirmed = false
+    var canReleaseAfterStop: Bool {
+        closed && !busy && (session == nil || stopConfirmed)
+    }
+
+    private func confirmedStop(_ value: PlaybackSession) -> Bool {
+        value.state == .stopped && value.reportOutcome == .confirmed &&
+            !value.cleanupPending && value.pendingOperation == nil
+    }
     private var presented = false
     private var startupTime: TimeInterval?
     private var sequence: UInt32 = 0
@@ -768,7 +777,8 @@ final class NativePlayback {
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
             guard !closed else {
-                message = next.state == .stopped && !next.cleanupPending ? "Playback stopped. The check didn’t confirm earlier watch progress." : "Couldn’t confirm that the server finished playback or saved your final position."
+                stopConfirmed = confirmedStop(next)
+                message = stopConfirmed ? "Playback stopped. The check didn’t confirm earlier watch progress." : "Couldn’t confirm that the server finished playback or saved your final position."
                 busy = false
                 return
             }
@@ -882,13 +892,15 @@ final class NativePlayback {
                 transportRevision: value.transportRevision, positionMs: String(finalPosition ?? position), stopReason: exitReason)
         }
         stopAttempted = true
+        stopConfirmed = false
         busy = true
         do {
             let response = try await client.stopPlaybackSession(request: stopRequest!)
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
             if next.cleanupPending { message = "Playback stopped on this device. The server hasn’t finished yet." }
-            else if next.state == .stopped && next.reportOutcome == .confirmed {
+            else if confirmedStop(next) {
+                stopConfirmed = true
                 message = "Playback stopped."
                 finished = exitReason == "ended" && !personalUncertain
             }
@@ -958,6 +970,20 @@ struct NativePlaybackView: View {
 
 enum NativePlayerMenu: String { case volume, tracks, session }
 enum NativePlayerTelevisionInput { case navigation, select, keyboard }
+
+enum VideoSize: Int, CaseIterable {
+    case fit = 10, fill = 0, zoom11 = 11, zoom12, zoom13, zoom14, zoom15
+
+    var scale: CGFloat { self == .fill ? 1 : CGFloat(rawValue) / 10 }
+    var gravity: AVLayerVideoGravity { self == .fill ? .resizeAspectFill : .resizeAspect }
+    var label: String {
+        switch self {
+        case .fit: "Fit"
+        case .fill: "Fill"
+        default: "Zoom 1.\(rawValue % 10)×"
+        }
+    }
+}
 
 enum NativePlayerControl: String, CaseIterable {
     case play, backward, forward, mute, volume, tracks, session, fullscreen
@@ -1579,11 +1605,13 @@ private struct NativePlaybackContent: View {
             #endif
         }
         .background {
-            NativeVideoSurface(player: playback.player, firstFrame: playback.firstFrameReady)
-                #if os(iOS)
-                .ignoresSafeArea(.container, edges: playback.presentation.fullscreen ? .all : [])
-                #endif
-                .accessibilityHidden(true).allowsHitTesting(false)
+            GeometryReader { stage in
+                NativeVideoSurface(player: playback.player, gravity: videoSize.gravity, firstFrame: playback.firstFrameReady)
+                    .frame(width: stage.size.width, height: stage.size.height)
+                    .scaleEffect(videoSize.scale, anchor: .center)
+            }
+            .clipped().ignoresSafeArea(.container)
+            .accessibilityHidden(true).allowsHitTesting(false)
         }
         .background(Color.black.ignoresSafeArea())
         #if os(iOS)
@@ -2246,6 +2274,9 @@ private struct NativePlaybackContent: View {
         }
     }
 
+    @State private var videoSize = VideoSize.fit
+    @State private var choosingSize = false
+
     @ViewBuilder private func sessionMenu(_ layout: NativePlayerStageLayout) -> some View {
         if !layout.controls.contains(.play) {
             menuRow(playback.paused ? "Play" : "Pause", symbol: playback.paused ? "play.fill" : "pause.fill", id: "session.play", layout: layout) {
@@ -2256,6 +2287,18 @@ private struct NativePlaybackContent: View {
             menuRow(menu == .tracks ? "Audio and subtitles" : "Volume",
                     symbol: menu == .tracks ? "captions.bubble" : "speaker.wave.2", id: "session.\(menu.rawValue)", layout: layout) {
                 openMenu(menu, anchor: "session")
+            }
+        }
+        menuRow("Video size: \(videoSize.label)", symbol: "aspectratio", id: "session.size", layout: layout) {
+            choosingSize.toggle()
+        }
+        if choosingSize {
+            ForEach(VideoSize.allCases, id: \.rawValue) { size in
+                menuRow(size.label, id: "session.size.\(size.rawValue)", layout: layout, selected: videoSize == size) {
+                    videoSize = size
+                    dismissMenu()
+                    choosingSize = false
+                }
             }
         }
         if !layout.controls.contains(.backward) {
@@ -2682,12 +2725,13 @@ private final class PlaybackWindowObserver: NSView {
 
 private struct NativeVideoSurface: NSViewRepresentable {
     let player: AVPlayer
+    let gravity: AVLayerVideoGravity
     let firstFrame: @MainActor () -> Void
     func makeCoordinator() -> NativeVideoObservation { NativeVideoObservation(firstFrame) }
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.controlsStyle = .none
-        view.videoGravity = .resizeAspect
+        view.videoGravity = gravity
         view.allowsPictureInPicturePlayback = false
         view.player = player
         let coordinator = context.coordinator
@@ -2697,7 +2741,10 @@ private struct NativeVideoSurface: NSViewRepresentable {
         }
         return view
     }
-    func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player }
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+        view.videoGravity = gravity
+    }
     static func dismantleNSView(_ view: AVPlayerView, coordinator: NativeVideoObservation) {
         coordinator.observation = nil
         view.player = nil
@@ -2706,12 +2753,13 @@ private struct NativeVideoSurface: NSViewRepresentable {
 #else
 private struct NativeVideoSurface: UIViewControllerRepresentable {
     let player: AVPlayer
+    let gravity: AVLayerVideoGravity
     let firstFrame: @MainActor () -> Void
     func makeCoordinator() -> NativeVideoObservation { NativeVideoObservation(firstFrame) }
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.showsPlaybackControls = false
-        controller.videoGravity = .resizeAspect
+        controller.videoGravity = gravity
         controller.allowsPictureInPicturePlayback = false
         controller.player = player
         let coordinator = context.coordinator
@@ -2721,7 +2769,10 @@ private struct NativeVideoSurface: UIViewControllerRepresentable {
         }
         return controller
     }
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) { controller.player = player }
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+        controller.videoGravity = gravity
+    }
     static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: NativeVideoObservation) {
         coordinator.observation = nil
         controller.player = nil

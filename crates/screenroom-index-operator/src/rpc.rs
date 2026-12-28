@@ -10,6 +10,7 @@ const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 async fn call(
     op: &Operator,
+    headers: http::HeaderMap,
     input: OperatorRequest,
     command: Command,
     read_only: bool,
@@ -29,6 +30,14 @@ async fn call(
     {
         return Err(Status::invalid_argument("invalid"));
     }
+    if matches!(command, Command::StartRun(_)) {
+        super::parse::<screenroom_backend::indexing::StartRequest>(&input.payload_json)
+            .map_err(status)?;
+    }
+    let actor = screenroom_backend::access::authorize(&op.pool, &headers).await?;
+    if !actor.admin {
+        return Err(Status::permission_denied("Server administrator required"));
+    }
     let page = input.page.map_or(
         Page {
             limit: default_limit(),
@@ -41,7 +50,7 @@ async fn call(
             pending_only: page.pending_only.unwrap_or_default(),
         },
     );
-    let result = execute(op, command, page, &input.payload_json)
+    let result = execute(op, command, page, &input.payload_json, Some(actor.user_id))
         .await
         .map_err(status)?;
     let payload_json =
@@ -98,10 +107,10 @@ macro_rules! operator_service {
             $(async fn $name(&self, request: Request<OperatorRequest>)
                 -> Result<Response<OperatorResponse>, Status>
             {
-                let input = request.into_inner();
+                let (metadata, _, input) = request.into_parts();
                 // Parse before using any caller-supplied selector in the domain dispatcher.
                 $(let $field = id(&input.$field).map_err(status)?;)*
-                call(self, input, $command, $read, $page, $pending).await
+                call(self, metadata.into_headers(), input, $command, $read, $page, $pending).await
             })+
         }
     };
@@ -147,6 +156,7 @@ pub async fn serve(
         .allow_headers(
             [
                 "content-type",
+                "authorization",
                 "x-grpc-web",
                 "x-user-agent",
                 "grpc-timeout",
