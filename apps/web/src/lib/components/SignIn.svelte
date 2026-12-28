@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
   import { encode } from 'uqr';
-  import { clearPair, pendingPair, pairingLink, receivePair } from '../core/pairing';
+  import { clearPair, deviceCode, pendingPair, pairingLink, receivePair } from '../core/pairing';
   import { page } from '$app/state';
   import { changeSession, newClient } from '../core/client';
   import { configuredServer } from '../core/config';
@@ -22,6 +22,7 @@
   let error = $state('');
   let name = $state('');
   let code = $state('');
+  let entering = $state(false);
   let pair = $state<SignInResult>();
   const link = $derived(pair && pairingLink(pair.url, pair.code));
   function drawCode(canvas: HTMLCanvasElement, content: string) {
@@ -50,6 +51,7 @@
   }
 
   function reviewPair(url: URL) {
+    entering = false;
     clearTimeout(polling);
     pair = undefined;
     receivePair(url);
@@ -208,13 +210,29 @@
     {#if pair}
       <h2>Sign in on another device</h2>
       {#if link}<canvas use:drawCode={link} aria-label="Scan to sign in and review the device code"></canvas>{/if}
-      <p>{link ? 'Scan or open' : 'Open'} {pair.url} and choose Settings → Approve device.</p>
+      <p>{link ? 'Scan the QR code or open' : 'Open'} {pair.url} on another device. Choose Enter a device code. If signed in, go to Settings → Devices.</p>
       <strong>{pair.code}</strong>
       <button disabled={busy} onclick={() => { clearTimeout(polling); pair = undefined; }}>Cancel</button>
+    {:else if entering}
+      <h2>Enter a device code</h2>
+      <form onsubmit={event => {
+        event.preventDefault();
+        const value = deviceCode(String(new FormData(event.currentTarget).get('device') ?? ''));
+        if (!value) { error = 'Enter the eight characters shown on your device.'; return; }
+        reviewPair(new URL(`/signin#pair=${value}`, location.origin));
+        error = '';
+      }}>
+        <p>Enter the code on the screen you want to sign in. You’ll confirm it after signing in here.</p>
+        <label>Device code<input required name="device" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" /></label>
+        <button class="primary">Continue</button>
+        <button type="button" onclick={() => { entering = false; error = ''; }}>Cancel</button>
+      </form>
     {:else if status}
       {#if $pendingPair}
         <p>Sign in to review device code <b>{$pendingPair.code}</b>.</p>
         <button onclick={discardPair}>Cancel pairing</button>
+      {:else if !status.needs_admin}
+        <button disabled={busy} onclick={() => { entering = true; error = ''; }}>Enter a device code</button>
       {/if}
       <h2>{status.needs_admin ? 'Create the first administrator' : status.mode === 'local' ? 'Choose a user' : 'Sign in'}</h2>
       {#if status.mode === 'local'}
@@ -234,7 +252,7 @@
         </label>
         <button disabled={busy}>{status.mode === 'oidc' ? 'Sign in with your provider' : status.mode === 'passkey' ? 'Create a passkey' : 'Create account'}</button>
       </form>
-      {#if !status.needs_admin}<button disabled={busy} onclick={() => run('pair')}>Use a device code</button>{/if}
+      {#if !status.needs_admin && !$pendingPair}<button disabled={busy} onclick={() => run('pair')}>Get a device code for this browser</button>{/if}
     {:else if busy}<Waiting shape="rows" label="Checking sign-in…" />
     {:else}<button onclick={() => start()}>Retry</button>{/if}
   </main>

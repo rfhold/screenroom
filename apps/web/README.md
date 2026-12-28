@@ -17,7 +17,7 @@ The client starts with an endpoint and timeout. After sign-in it creates a fresh
 
 Screenroom checks the server's sign-in mode before loading personal content. Open `/signin` to set up the first administrator with the server's claim code. Trusted local servers offer a user picker. Passkey registration requires a claim or invitation code. OIDC redirects to the configured provider and returns to `/signin`. Session storage carries the temporary verifier and any pending device code and expiry across that redirect. Browser session tokens stay in memory, so a reload requires sign-in again.
 
-To pair a screen, choose **Use a device code**. Scan the locally generated QR code on another device or open the displayed address and enter the code under **Settings → Approve device**. Sign in if prompted, check that the codes match and confirm the account. The QR link prefills the code for up to five minutes. Cancel to discard it.
+To sign in another screen, scan its QR code or choose **Enter a device code** on the web sign-in page. Already signed in? Open **Settings → Devices → Enter a device code**. Check that the codes match and confirm the account. The code expires after five minutes. Choose **Get a device code for this browser** only when the browser itself needs approval from another screen.
 
 In **Settings**, approve a device only when you recognize the code it displays. **Sign out** ends this session. Household managers can invite members and edit household defaults. Server administrators can manage accounts, change household assignments, and link personal Jellyfin profiles. To link the household profile, enable household history before opening **Jellyfin profile**. Switching history clears the current catalog and playback state.
 

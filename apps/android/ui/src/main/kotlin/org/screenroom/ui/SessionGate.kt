@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -296,21 +297,40 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val tv = LocalTelevision.current
+    val browser = LocalUriHandler.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun openBrowser(result: SignInResult) {
+        val link = browserSignInLink(endpoint, result.url, result.code)
+        if (link == null) {
+            message = "Check the server address before continuing on another device."
+            return
+        }
+        try {
+            browser.openUri(link)
+            message = ""
+        } catch (_: Exception) {
+            message = "Couldn’t open a browser. Use the code below on another device."
+        }
+    }
     fun enter(result: SignInResult) {
         check(result.userId.isNotBlank() && result.token.isNotBlank())
         signed = Login(result.userId, result.token)
         message = ""
     }
-    fun send(action: SignInAction) {
+    fun send(action: SignInAction, launchBrowser: Boolean = false) {
         if (busy) return
         busy = true
         if (action.operation != "status") message = ""
         scope.launch {
             try {
                 val result = coreRequest { base.signIn(action) }
+                ensureActive()
                 when (action.operation) {
                     "status" -> status = result
-                    "pair" -> pair = result
+                    "pair" -> {
+                        pair = result
+                        if (launchBrowser && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) openBrowser(result)
+                    }
                     else -> enter(result)
                 }
             } catch (e: CancellationException) { throw e }
@@ -319,9 +339,8 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
             } finally { busy = false }
         }
     }
-    SideEffect { registerBack { if (pair != null) { pair = null; true } else false } }
+    SideEffect { registerBack { if (pair != null) { pair = null; message = ""; true } else false } }
     LaunchedEffect(Unit) { send(auth("status")) }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pending = pair
     LaunchedEffect(pending, lifecycle) {
         if (pending == null) return@LaunchedEffect
@@ -330,12 +349,11 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
                 var approved: SignInResult? = null
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     while (isActive && approved == null) {
-                        delay(2500)
                         val poll = coreRequest { base.signIn(auth("poll", transaction = pending.transaction)) }
                         if (poll.token.isNotEmpty() && pair === pending) {
                             approved = poll
                             enter(poll)
-                        }
+                        } else delay(2500)
                     }
                 }
                 approved
@@ -357,14 +375,19 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
         when {
             pending != null -> {
                 val link = remember(pending) { pairingLink(pending.url, pending.code) }
+                if (!tv && browserSignInLink(endpoint, pending.url, pending.code) != null) {
+                    Action("Open browser", primary = true) { openBrowser(pending) }
+                    Label("Sign in, approve this code, then return to Screenroom.")
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (link != null) LocalQrCode(link)
                     Column(Modifier.widthIn(max = 254.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Label(if (link != null) "Scan to sign in, or enter the code at this address:" else "Enter this code at:")
-                        Label(pending.url, size = 14)
                         Heading(pending.code, small = true)
-                        Action("Cancel") { pair = null }
+                        Label(if (link != null) "Scan the QR code or open:" else "Open on another device:")
+                        Label(link?.substringBefore('#') ?: "$endpoint/signin", size = 14)
+                        Label("Choose Enter a device code. Already signed in? Go to Settings → Devices.")
+                        Action("Cancel") { message = ""; pair = null }
                     }
+                    if (link != null) LocalQrCode(link)
                 }
             }
             info == null -> if (!busy) Action("Retry") { message = ""; send(auth("status")) }
@@ -387,7 +410,12 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
                         }
                     }
                 } else if (info.needsAdmin) Label("Create the first administrator on the web before pairing.")
-                Action("Sign in with device code", enabled = !busy, primary = true) {
+                if (!tv && !info.needsAdmin) {
+                    Action("Sign in with browser", enabled = !busy, primary = info.mode != "local") {
+                        send(auth("pair", name = "Android"), launchBrowser = true)
+                    }
+                }
+                if (!info.needsAdmin) Action("Sign in with device code", enabled = !busy, primary = tv) {
                     send(auth("pair", name = if (tv) "Android TV" else "Android"))
                 }
             }

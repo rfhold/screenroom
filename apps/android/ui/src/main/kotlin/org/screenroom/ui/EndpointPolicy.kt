@@ -15,6 +15,12 @@ internal fun pairingLink(address: String, code: String): String? {
     return "$address#pair=$code"
 }
 
+internal fun browserSignInLink(endpoint: String, address: String, code: String): String? {
+    val origin = serverOrigin(endpoint, debug = true, allowBare = false) ?: return null
+    val link = pairingLink(address, code) ?: return null
+    return link.takeIf { serverOrigin(address.removeSuffix("/signin"), debug = true, allowBare = false) == origin }
+}
+
 data class LaunchOptions(val endpoint: String? = null, val namespace: String = "default")
 
 fun launchOptions(debug: Boolean, extra: (String) -> String?) = if (!debug) LaunchOptions() else LaunchOptions(

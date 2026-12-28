@@ -20,7 +20,13 @@ test('device QR contains only the public address and code; scans require approva
       if (op === 'approve') approvals++;
     });
     await page.goto(address);
-    await page.getByRole('button', { name: 'Use a device code' }).click();
+    await page.getByRole('button', { name: 'Enter a device code' }).click();
+    await page.getByLabel('Device code', { exact: true }).fill('abcd1234');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByText(/Sign in to review device code ABCD-1234/)).toBeVisible();
+    await expect(page).toHaveURL(address);
+    await page.getByRole('button', { name: 'Cancel pairing' }).click();
+    await page.getByRole('button', { name: 'Get a device code for this browser' }).click();
     const qr = page.getByLabel(/Scan to sign in/);
     await expect(qr).toBeVisible();
     const matrix = await qr.evaluate((node: HTMLCanvasElement) => {
@@ -47,7 +53,7 @@ test('device QR contains only the public address and code; scans require approva
     await page.getByRole('dialog').getByRole('button', { name: 'Approve device' }).click();
     await page.keyboard.press('Escape');
     await expect(code).toHaveCount(0);
-    await page.getByRole('button', { name: 'Approve device' }).click();
+    await page.getByRole('button', { name: 'Enter a device code' }).click();
     await expect(code).toHaveValue('');
     await page.keyboard.press('Escape');
     await page.evaluate(url => {
@@ -276,7 +282,7 @@ test('account selection, signed activity, approval, history switch and sign-out'
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(playback).toBeFocused();
     expect(requests).toContain('defaults');
-    await page.getByRole('button', { name: 'Approve device' }).click();
+    await page.getByRole('button', { name: 'Enter a device code' }).click();
     await page.getByLabel('Device code', { exact: true }).fill('1234-ABCD');
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('dialog').getByRole('button', { name: 'Approve device' }).click();

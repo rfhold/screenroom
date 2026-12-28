@@ -8,7 +8,7 @@
   import Devices from './Devices.svelte';
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
-  import { clearPair, pendingPair } from '../core/pairing';
+  import { clearPair, deviceCode, pendingPair } from '../core/pairing';
 
   let { account }: { account: Account } = $props();
   const view = $derived(account.view);
@@ -42,7 +42,7 @@
         await signIn(current, 'approve', { code: fields.value });
         if (disposed) return;
         close();
-        status = 'Device approved.';
+        status = 'Device approved. Return to Screenroom on that device.';
       } else {
         const next = await manage(current, operation, fields);
         if (disposed) return;
@@ -92,7 +92,7 @@
 <section class="plate">
   <h2><Icon name="devices" />Devices</h2>
   <p>Sign in another screen or control playback.</p>
-  <fieldset disabled={busy}>{@render action('approve', 'Approve device')}</fieldset>
+  <fieldset disabled={busy}>{@render action('approve', 'Enter a device code')}</fieldset>
   <Devices {account} />
 </section>
 <section class="plate">
@@ -170,8 +170,10 @@
   <Sheet title={reviewing ? 'Approve device' : edit!.label} {close} {busy}>
     <form onsubmit={event => {
       event.preventDefault();
-      const value = field(new FormData(event.currentTarget), 'value');
+      let value = field(new FormData(event.currentTarget), 'value');
       if (reviewing) {
+        value = deviceCode(value);
+        if (!value) { error = 'Enter the eight characters shown on your device.'; return; }
         if (!confirm(`Allow the device showing ${value} to sign in as ${me.name}?`)) return;
         if ($pendingPair && Date.now() >= $pendingPair.expires) { close(); return; }
       }
@@ -181,7 +183,7 @@
     }}>
       {#if reviewing}
         <p>Only continue if the device you want to sign in as <strong>{me.name}</strong> shows this code.</p>
-        <label>Device code<input name="value" required pattern={'[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}'} placeholder="XXXX-XXXX"
+        <label>Device code<input name="value" required autocapitalize="characters" placeholder="XXXX-XXXX"
           value={$pendingPair?.code ?? ''} autocomplete="off" /></label>
       {:else if operation === 'move'}
         <label>Household for {member?.name}<select name="value" value={edit?.value}>

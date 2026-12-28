@@ -4,6 +4,10 @@ const pattern = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 const lifetime = 300_000;
 export type Pairing = { code: string; expires: number };
 export const pendingPair = writable<Pairing | null>(null);
+export function deviceCode(input: string) {
+  const match = /^([a-f0-9]{4})[- ]?([a-f0-9]{4})$/i.exec(input.trim());
+  return match ? `${match[1]}-${match[2]}`.toUpperCase() : '';
+}
 let timer: ReturnType<typeof setTimeout>;
 
 export function pairingLink(address: string, code: string) {

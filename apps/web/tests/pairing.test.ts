@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { get } from 'svelte/store';
-import { clearPair, pairingLink, pendingPair, receivePair } from '../src/lib/core/pairing.ts';
+import { clearPair, deviceCode, pairingLink, pendingPair, receivePair } from '../src/lib/core/pairing.ts';
+
+test('manual entry keeps only a complete human code', () => {
+  for (const value of ['abcd1234', ' ABCD-1234 ', 'AbCd 1234']) assert.equal(deviceCode(value), 'ABCD-1234');
+  for (const value of ['abcd123', 'XXXX-1234', 'abcd1234&x', '1234--ABCD']) assert.equal(deviceCode(value), '');
+});
 
 test('pairing allows only public signin links and human codes', () => {
   for (const origin of ['https://screen.test', 'http://127.0.0.1:8080', 'http://localhost', 'http://[::1]']) {

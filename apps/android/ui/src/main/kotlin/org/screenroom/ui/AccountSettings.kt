@@ -139,7 +139,7 @@ private fun Defaults(session: AccountSession, target: String, current: PlaybackD
 
 @Composable
 private fun ApproveDevice(session: AccountSession) {
-    EditAction("Approve device", Symbol.SERVER, !session.busy) { close ->
+    EditAction("Enter a device code", Symbol.SERVER, !session.busy) { close ->
         var code by remember { mutableStateOf("") }
         Label("Only enter a code from a device you trust. Approval grants access to your account.")
         AccountField("Device code", code) { code = it }

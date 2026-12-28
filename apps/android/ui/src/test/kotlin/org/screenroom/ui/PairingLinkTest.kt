@@ -5,6 +5,15 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PairingLinkTest {
+    @Test fun browserOnlyOpensTheSelectedServer() {
+        val address = "https://example.test/signin"
+        assertEquals("$address#pair=1234-ABCD", browserSignInLink("https://EXAMPLE.test:443", address, "1234-ABCD"))
+        for (endpoint in listOf("https://other.test", "https://example.test:444", "http://example.test")) {
+            assertNull(browserSignInLink(endpoint, address, "1234-ABCD"))
+        }
+        assertNull(browserSignInLink("https://example.test", "$address?transaction=private", "1234-ABCD"))
+    }
+
     @Test fun acceptsSignInOriginAndHumanCodeOnly() {
         for (origin in listOf("https://screenroom.test", "https://example.test:8443",
             "http://localhost:3000", "http://127.0.0.1", "http://[::1]:3000")) {

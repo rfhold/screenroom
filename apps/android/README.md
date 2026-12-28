@@ -86,7 +86,8 @@ After sign-in, use **Settings → Profile → Manage servers** and confirm sign-
 If you remove the current server, choose another address to continue. Each server retains its own search preferences.
 
 Both apps check the server’s sign-in mode before personal reads. Local mode offers user selection and registration.
-For a passkey or OIDC account, request a device code. Scan the QR code or open the web address and enter the code.
+On a phone or tablet, choose **Sign in with browser**. Sign in on the selected server, confirm the displayed code, then return to Screenroom.
+On TV or without a browser, choose **Sign in with device code**. Scan the QR code or open the displayed address on another device and choose **Enter a device code**. If signed in already, look under **Settings → Devices**.
 The app draws the QR code locally. It adds only the five-minute device code to the server’s sign-in URL fragment.
 Check the device before you approve it. **Settings → Profile** and **Settings → Devices** also accept approval codes.
 Sign out under **Profile** to switch users.
