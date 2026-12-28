@@ -836,31 +836,17 @@ final class CatalogStore {
     }
 
     private static func validateEndpoint(_ endpoint: String) throws {
-        guard let url = URLComponents(string: endpoint), let host = url.host,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else {
-            throw NSError(domain: "ScreenroomConfiguration", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid API endpoint configuration."])
-        }
-        if url.scheme == "https" { return }
-        #if DEBUG
-        if url.scheme == "http", ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host.lowercased()) { return }
-        #endif
-        throw NSError(domain: "ScreenroomConfiguration", code: 2, userInfo: [NSLocalizedDescriptionKey: "API endpoint requires HTTPS; debug builds allow HTTP only on loopback."])
+        guard Servers.origin(endpoint) == endpoint else { throw URLError(.badURL) }
     }
 
     init(settingsURL: URL? = nil, settingsWriter: ((Data, URL) throws -> Void)? = nil,
-         account: (user: String, token: String, effective: String)? = nil, signInOnly: Bool = false) {
+         account: (user: String, token: String, effective: String)? = nil, signInOnly: Bool = false,
+         server: String? = nil) {
         operationTimeout = .seconds(120)
         let env = ProcessInfo.processInfo.environment
-        let args = ProcessInfo.processInfo.arguments
         pageSize = min(100, max(1, UInt32(env["SCREENROOM_API_PAGE_SIZE"] ?? "100") ?? 100))
-        func config(_ name: String, _ fallback: String) -> String {
-            if let index = args.firstIndex(of: "--\(name)"), args.indices.contains(index + 1) { return args[index + 1] }
-            return env[name] ?? fallback
-        }
+        let endpoint = Servers.overrideAddress ?? server ?? ""
         do {
-            let previewEndpoint = "https://preview-screenroom.holdenitdown.net"
-            let endpoint = config("SCREENROOM_API_ENDPOINT", previewEndpoint)
             try Self.validateEndpoint(endpoint)
             var context = ClientConfig(endpoint: endpoint, userId: "", timeoutMs: 15000)
             let reads = try Client(config: context)
@@ -879,8 +865,8 @@ final class CatalogStore {
         } catch { client = nil; profileClient = nil; configurationError = "Screenroom couldn’t connect. Check the app’s server configuration."; self.error = configurationError }
         preferences = defaultSettings()
         if signInOnly { return }
-        let base = config("SCREENROOM_E2E_SETTINGS_NAMESPACE", "default")
-        let namespace = account.map { AccountPolicy.settingsNamespace(base, user: $0.user, effective: $0.effective) } ?? base
+        let base = Servers.launchValue("SCREENROOM_E2E_SETTINGS_NAMESPACE") ?? "default"
+        let namespace = account.map { AccountPolicy.settingsNamespace(Servers.settingsBase(base, endpoint: endpoint), user: $0.user, effective: $0.effective) } ?? base
         do {
             let file = try SettingsFile(namespace: namespace, url: settingsURL, write: settingsWriter)
             settingsFile = file
@@ -956,32 +942,37 @@ final class CatalogStore {
         scope = requestedScope
         guard let client else { error = configurationError; loading = false; return }
         do {
+            let home = screen == "Home" && itemID == nil
+            if home && homeProfileRevision != profileRevision { client.invalidateReads() }
+            async let homeRows: [HomeRow] = home
+                ? budget.run { try await client.getHome(scope: requestedScope) } : []
             if (libraries.isEmpty && capabilities == nil) || forceBootstrap {
+                async let capabilities = budget.run { try await client.getSearchCapabilities() }
                 let values = try await collect(budget) { page in
                     let result = try await client.listLibraries(sourceId: requestedScope.sourceId, page: page)
                     return (result.libraries, result.nextPageToken)
                 }
                 try Task.checkCancellation()
-                let caps = try await budget.run { try await client.getSearchCapabilities() }
+                let caps = try await capabilities
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
-                libraries = values; capabilities = caps
+                libraries = values; self.capabilities = caps
             }
             try budget.check()
             guard current == generation, profileRevision == jellyfinProfile.revision else { return }
             if let itemID {
-                let item = try await budget.run { try await client.getItem(id: itemID, scope: requestedScope) }
-                try Task.checkCancellation()
+                async let item = budget.run { try await client.getItem(id: itemID, scope: requestedScope) }
                 async let people = collect(budget) { page in
                     let result = try await client.listCredits(itemId: itemID, page: page, scope: requestedScope)
                     return (result.credits, result.nextPageToken)
                 }
-                let descendants = try await budget.run { try await client.listChildren(parentId: itemID, page: Page(size: self.pageSize, token: ""), scope: requestedScope) }
+                async let childPage = budget.run { try await client.listChildren(parentId: itemID, page: Page(size: self.pageSize, token: ""), scope: requestedScope) }
+                var title = try await item
+                let descendants = try await childPage
                 let loadedCredits = try await people
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 let mapped = try itemPage.append(descendants.items, next: descendants.nextPageToken, to: [])
-                var title = item
                 if title.progressPercent == nil, let key = activeEntry,
                    key.screen == "Home", key.itemID == itemID {
                     let home = CatalogNavigationKey(screen: key.screen, library: key.library, itemID: "", query: "",
@@ -996,9 +987,7 @@ final class CatalogStore {
                 detail = result; credits = loadedCredits
                 children = descendants.nextPageToken.isEmpty ? result.orderedChildren(mapped) : mapped
             } else if screen == "Home" {
-                let profileRevision = jellyfinProfile.revision
-                if homeProfileRevision != profileRevision { client.invalidateReads() }
-                let values = try await budget.run { try await client.getHome(scope: requestedScope) }
+                let values = try await homeRows
                 try budget.check()
                 guard current == generation, profileRevision == jellyfinProfile.revision else { return }
                 rows = values

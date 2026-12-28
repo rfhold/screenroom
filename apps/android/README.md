@@ -27,7 +27,10 @@ Unknown episode numbers stay absent. The core supplies episode artwork and the s
 Artwork reads share URLs and limit active work to eight requests.
 Cancellation detaches individual consumers and preserves reads that other consumers still need.
 
-Home shows wide Continue watching cards and skips empty rows. Mobile puts Home, Search, Libraries and Settings in a bottom bar.
+Home uses the same poster size and spacing for every row, including Continue watching. It skips empty rows.
+Home displays rows as soon as they arrive. Library and search capability requests can finish later.
+Title and episode details request credits in parallel with the item and its ancestors.
+Mobile puts Home, Search, Libraries and Settings in a bottom bar.
 The expanded menu includes Movies, Shows and Collections. Libraries shows the sync state and last sync time from the account service.
 Season and episode rows appear above cast and crew. The first card in the episode row returns to the season overview.
 TV uses an 80 dp side rail that expands to 19% of the configured dp screen width, bounded to 180–260 dp.
@@ -40,7 +43,8 @@ Library, children, and search grids request 100 items initially. **Load more** a
 Continuation pages preserve API order and suppress duplicate stable IDs. Page errors preserve loaded cards and the retry token.
 Repeated-token guards, bounded traversal, cancellation, and request identity checks protect continuation state.
 **Settings** includes Profile, Household, Playback and Devices. Server administrators also see Administration and Jellyfin profile controls.
-On wide screens the section list sits beside the controls. On narrow screens the sections stack.
+Wide screens show the sections beside the controls. Narrow screens use a horizontal tab row.
+Select a member to see management actions. Dialogs handle edits and confirmations. Android shows a short toast after a successful change.
 Choose personal or household history before you link a Jellyfin profile. Administrators can also assign a profile to another user.
 **Linked** identifies the current profile for the selected server and active account or household. Choosing another profile moves the dot and reveals **Link profile**.
 **Link profile** and **Unlink profile** each send one change, invalidate reads, and reread the link.
@@ -73,14 +77,25 @@ Refresh invalidates core reads and fetches them again.
 The refresh status reports actual catalog read success or failure, not a local counter.
 ## Accounts and devices
 
+On first launch, enter a Screenroom hostname or IP address. Include a port if necessary.
+Choose **Connect** to save the address and start sign-in. The app makes no requests before your first choice.
+Later launches use the last server you chose. The app never switches to another server automatically.
+Before sign-in, select **Servers** beside the current address to add, choose or remove a server.
+During pairing, this action cancels the pending code on this device.
+After sign-in, use **Settings → Profile → Manage servers** and confirm sign-out first.
+If you remove the current server, choose another address to continue. Each server retains its own search preferences.
+
 Both apps check the server’s sign-in mode before personal reads. Local mode offers user selection and registration.
-For a passkey or OIDC account, request a device code. Open the displayed web address and approve the code.
-**Settings → Profile** also accepts approval codes. Sign out here to switch users.
+For a passkey or OIDC account, request a device code. Scan the QR code or open the web address and enter the code.
+The app draws the QR code locally. It adds only the five-minute device code to the server’s sign-in URL fragment.
+Check the device before you approve it. **Settings → Profile** and **Settings → Devices** also accept approval codes.
+Sign out under **Profile** to switch users.
 Session tokens stay in memory. A new activity requires sign-in again.
 **Household** includes invitations, household roles and shared history. **Administration** includes account access, roles and household assignments.
 **Playback** sets language, subtitles, autoplay and bitrate. Device preferences override user preferences, which override household preferences.
 **Devices** lists open apps and recent activity within your permissions. A foreground app reports its state about every five seconds.
 Share a device or allow household control here. Select **Play on another device** from movie or episode details.
+The menu lists other devices you can control. Choose one to send the title.
 Authorized users can pause, resume, seek or stop playback. A remote stop can include a message.
 
 Navigation history is presentation state; local preferences survive app restarts independently of backend state.
@@ -142,8 +157,10 @@ Install the root helper's Rust targets and Android NDK r29 before the first buil
 Run `bash scripts/test-build-core-cache.sh` to check cache invalidation with mock compilers and no native cross-build.
 JNA 5.17.0 is packaged as an AAR.
 
-All mobile and TV builds default to `https://preview-screenroom.holdenitdown.net`.
+Mobile and TV start without a default server. Bare addresses use HTTPS.
 Only debug builds accept `SCREENROOM_API_ENDPOINT` and `SCREENROOM_E2E_SETTINGS_NAMESPACE` launch intent overrides.
+An endpoint override requires an explicit scheme. It bypasses the server picker for that launch and leaves saved addresses unchanged.
+Override sessions use separate settings. An invalid override blocks sign-in.
 All builds require a session. Local users choose an account returned by sign-in status. If sign-in is unavailable, the app offers Retry.
 Account refresh clears personal state when the effective profile revision or history mode changes.
 `SCREENROOM_E2E_SETTINGS_NAMESPACE` selects a local preference namespace, not a backend user.

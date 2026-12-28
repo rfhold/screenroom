@@ -16,7 +16,9 @@ An eight-request FIFO queue shares concurrent URL requests and retains a bounded
 The app bundles app icons, navigation glyphs, and TMDB and IMDb link logos. The core supplies catalog data, media references, and portraits.
 Movie and episode details offer native AVPlayer/AVKit playback through the shared client's public playback API.
 The apps check the server’s sign-in mode before loading personal data. In local mode, select a user or create an account with the administrator claim code or an invitation.
-For passkey or OIDC sign-in, request a device code and approve it in a browser at the displayed address. You can also approve a device in **Settings → Profile**.
+For passkey or OIDC sign-in, choose **Get a device code**. Scan the QR code or enter the code at the address on screen.
+Confirm the code in your browser within five minutes. You can also enter it in **Settings → Profile → Approve device** on another device.
+The app creates the QR code locally. It contains the server’s sign-in address and the device code in a URL fragment.
 Session tokens stay in memory. Sign out or switch accounts from **Profile**. Closing the app requires a fresh sign-in.
 The app talks to Screenroom through the shared client. Server administrators can assign Jellyfin profiles under **Administration**. With household history selected, the **Profile** link applies to the household.
 
@@ -34,8 +36,10 @@ profile and target options, resolved active/nightly toolchains, Xcode/compiler/S
 and generated products. Changed inputs or replaced products trigger preparation again.
 
 For manual runs, use an approved persistent instance from the [backend guide](../../docs/backend.md#persistent-local-instance).
-All builds default to `https://preview-screenroom.holdenitdown.net`.
-Set the `SCREENROOM_API_ENDPOINT` environment variable to override the default.
+First launch asks for a Screenroom server. Enter a host, optionally with a port, or an HTTPS origin.
+The app remembers the selected address. To switch or remove servers, choose the address on the sign-in screen.
+From **Settings → Profile → Servers**, confirm sign-out to open that same list. Each server has separate account preferences.
+Set the `SCREENROOM_API_ENDPOINT` environment variable to pin the server without changing the saved list.
 The launch arguments `--SCREENROOM_API_ENDPOINT <origin>` take precedence over the environment variable.
 Local sign-in requires choosing a listed account or registering. The app accepts no user ID from launch arguments or environment variables. A sign-in failure keeps the catalog closed.
 Web setup owns provider credentials and initial connection configuration. Native clients consume the public core only.
@@ -50,13 +54,16 @@ without launching the Mac GUI.
 
 ## Interface
 
-Home presents populated server rows with wide cards for Continue watching. Choose **Menu** or **Libraries** to expand the sidebar. Compact views put Home, Search, Libraries and Settings in a bottom bar.
+Home uses the same poster size for Continue watching and other poster rows. Choose **Menu** or **Libraries** to expand the sidebar. Compact views put Home, Search, Libraries and Settings in a bottom bar.
 Cream dots mark the active destination and focus. An outline marks focused artwork. Blue dots show progress.
 **Movies**, **Shows** and **Collections** filter the top-level catalog by title type. Use **Load more** to check additional pages.
 **Libraries** lists the server libraries and available sync status. Choose a library to browse its titles. Series open seasons, then episodes.
+On tvOS, opening a season starts at the top with focus on the synopsis, or on Back if the synopsis is empty.
+Opening an episode directly puts focus on Play or Resume. The episode row stays in place when you switch between the season and episode details.
 **Settings → Household** lists members. Administrators can invite members and manage roles. **Profile** switches between personal and shared history. Switching history reloads the catalog.
 **Settings → Playback** applies device preferences first, then personal and household defaults. Leave a field blank to inherit a value.
-**Devices** shows open apps and controls for permitted devices. Use the TV button on a movie or episode to play it elsewhere.
+Select a device in **Settings → Devices** to see its playback and access controls.
+On a movie or episode, select the TV button. Choose a device from the menu to start playback there.
 Playback controls include pause, resume, seek and stop with an optional message. **History** lists recent activity available to your account.
 If a remote stop or title change fails to confirm the final position or server cleanup, the player stays open. Use **Playback settings → Retry Stop**, then request the new title again.
 Detail pages show server artwork, cast/crew roles and portraits, provider references, and rating snapshots.

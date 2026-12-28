@@ -16,6 +16,7 @@
   font-size: 1.06rem;
 }
 .screenroom .sidebar { background: #090a0d; border-right: 1px solid @hairline; }
+.server-dialog { border: 1px solid @hairline; box-shadow: 0 8px 30px rgba(0,0,0,.6); }
 .screenroom separator { background: @hairline; margin: 8px; }
 .screenroom button, .player-menu button {
   background: @plate radial-gradient(circle, alpha(@you,.08) .75px, transparent 1.05px) right center / 6px 6px;
@@ -115,8 +116,6 @@
 .screenroom .poster-card:hover .artwork { box-shadow: 0 0 0 1px alpha(@you, .45); }
 .screenroom .card-title { font-size: 1.04rem; font-weight: 600; }
 .screenroom .shelf .card-copy { min-height: 5.2rem; }
-.screenroom .resume-title { font-size: 1.22rem; font-weight: 600; color: @bright; }
-.screenroom .resume-meta { font-size: .96rem; color: @quiet; }
 .screenroom flowboxchild { padding: 0; }
 .screenroom .artwork, .screenroom .portrait-placeholder { border-radius: 10px; }
 .screenroom overlay.artwork, .screenroom .portrait-placeholder { background: @plate; box-shadow: inset 0 0 0 1px @hairline; }

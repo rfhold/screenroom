@@ -33,25 +33,25 @@ impl crate::Catalog {
         let mut items = Vec::with_capacity(rows.len());
         for batch in rows.chunks(200) {
             let ids: Vec<_> = batch.iter().map(|row| row.source_item_id).collect();
-            let watched = match user {
-                Some(user) => self.watched.read(user, &ids).await.map_err(crate::status)?,
-                None => Default::default(),
-            };
-            let artwork = self
-                .media
-                .card_item_artwork(scope, &ids, season_parent)
-                .await
-                .map_err(crate::status)?;
             let episode_ids: Vec<_> = batch
                 .iter()
                 .filter(|row| row.kind == "episode")
                 .map(|row| row.source_item_id)
                 .collect();
-            let contexts = self
-                .catalog
-                .item_contexts(scope, &episode_ids)
-                .await
-                .map_err(crate::status)?;
+            let ((watched, contexts), artwork) = crate::read_pair(
+                self.can_overlap(2),
+                async {
+                    let watched = match user {
+                        Some(user) => self.watched.read(user, &ids).await?,
+                        None => Default::default(),
+                    };
+                    let contexts = self.catalog.item_contexts(scope, &episode_ids).await?;
+                    Ok((watched, contexts))
+                },
+                self.media.card_item_artwork(scope, &ids, season_parent),
+            )
+            .await
+            .map_err(crate::status)?;
             for row in batch {
                 let mut item = item(row.clone());
                 item.watched = watched.get(&row.source_item_id).copied();

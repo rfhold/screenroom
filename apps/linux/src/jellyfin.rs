@@ -221,9 +221,21 @@ impl App {
                 choose.grab_focus();
             }
             if selected && state.can_link() {
-                let save = self.button("Link profile", |app| {
+                let replace = linked.is_some();
+                let name = profile.display_name.clone();
+                let save = self.button("Link profile", move |app| {
                     let selected = app.profile.borrow().selected.clone();
-                    app.change_profile(Some(selected));
+                    if replace {
+                        app.confirm(
+                            "Replace linked profile",
+                            &format!(
+                                "Switch to {name}? This changes your history and resume positions."
+                            ),
+                            move |app| app.change_profile(Some(selected.clone())),
+                        );
+                    } else {
+                        app.change_profile(Some(selected));
+                    }
                 });
                 row(
                     &save,
@@ -237,7 +249,13 @@ impl App {
         self.assignment(panel, &state.source, &state.selected);
         if linked.is_some() {
             panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            let unlink = self.button("Unlink profile", |app| app.change_profile(None));
+            let unlink = self.button("Unlink profile", |app| {
+                app.confirm(
+                    "Unlink profile",
+                    "Disconnect this Jellyfin profile from your account?",
+                    |app| app.change_profile(None),
+                )
+            });
             row(&unlink, "Unlink profile", "", "edit-clear-symbolic");
             panel.append(&unlink);
         }
@@ -396,13 +414,12 @@ impl App {
                     state.selected = link.as_ref().map(|l| l.jellyfin_user_id.clone()).or_else(|| state.profiles.first().map(|p| p.id.clone())).unwrap_or_default();
                     state.link = link; state.known = true;
                     state.reconcile_pending = false;
-                    state.status = if !confirmed {
-                        "The profile change didn’t take effect. Check the linked profile before trying again."
-                    } else if state.link.is_some() {
-                        "Jellyfin profile linked."
+                    if confirmed {
+                        app.toast(if state.link.is_some() { "Jellyfin profile linked" } else { "Jellyfin profile unlinked" });
+                        state.status.clear();
                     } else {
-                        "Jellyfin profile unlinked."
-                    }.into();
+                        state.status = "The profile change didn’t take effect. Check the linked profile before trying again.".into();
+                    }
                 }
                 _ => state.error = true,
             };

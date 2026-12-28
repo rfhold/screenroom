@@ -20,28 +20,15 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
             .expect("Tokio runtime")
     })
 }
-const PREVIEW_ENDPOINT: &str = "https://preview-screenroom.holdenitdown.net";
 
-pub fn client() -> Result<Arc<Client>, core::ClientError> {
-    configured_client(3000)
-}
-pub fn catalog_client() -> Result<Arc<Client>, core::ClientError> {
-    configured_client(15_000)
-}
-fn configured_client(timeout_ms: u32) -> Result<Arc<Client>, core::ClientError> {
-    let endpoint =
-        std::env::var("SCREENROOM_API_ENDPOINT").unwrap_or_else(|_| PREVIEW_ENDPOINT.into());
-    for alias in ["SCREENROOM_ENDPOINT", "SCREENROOM_E2E_API_ENDPOINT"] {
-        if std::env::var(alias).is_ok_and(|value| value != endpoint) {
-            return Err(core::ClientError::InvalidResponse {
-                reason: format!("{alias} conflicts with SCREENROOM_API_ENDPOINT"),
-            });
-        }
-    }
+pub fn client(
+    server: &crate::servers::Server,
+    catalog: bool,
+) -> Result<Arc<Client>, core::ClientError> {
     Client::new(ClientConfig {
         user_id: String::new(),
-        endpoint,
-        timeout_ms,
+        endpoint: server.origin.clone(),
+        timeout_ms: if catalog { 15_000 } else { 3000 },
     })
 }
 
@@ -134,69 +121,65 @@ async fn load_snapshot(
             Ok((r.libraries, r.next_page_token))
         }
     });
-    let (libraries, capabilities) =
-        tokio::try_join!(libraries, client.clone().get_search_capabilities())?;
-    let mut data = Catalog {
-        libraries,
-        ..Default::default()
-    };
+    let content = load_content(
+        client.clone(),
+        scope.clone(),
+        screen,
+        target,
+        detail,
+        category,
+    );
+    assemble(libraries, client.clone().get_search_capabilities(), content).await
+}
+
+async fn assemble(
+    libraries: impl Future<Output = Result<Vec<core::MediaLibrary>, core::ClientError>>,
+    capabilities: impl Future<Output = Result<core::SearchCapabilities, core::ClientError>>,
+    content: impl Future<Output = Result<(Catalog, String), core::ClientError>>,
+) -> Result<Snapshot, core::ClientError> {
+    let (libraries, capabilities, (mut data, next)) =
+        tokio::try_join!(libraries, capabilities, content)?;
+    data.libraries = libraries;
+    eprintln!(
+        "Core catalog ready: {} items; artwork follows incrementally",
+        data.items.len()
+    );
+    Ok(Snapshot {
+        catalog: data,
+        art: HashMap::new(),
+        capabilities,
+        next,
+    })
+}
+
+async fn load_content(
+    client: Arc<Client>,
+    scope: SourceLibraryScope,
+    screen: Screen,
+    target: Option<String>,
+    detail: bool,
+    category: Option<catalog::Kind>,
+) -> Result<(Catalog, String), core::ClientError> {
+    let mut data = Catalog::default();
     let items;
     let mut next = String::new();
     if let Some(id) = target {
-        let item = client.clone().get_item(id.clone(), scope.clone()).await?;
-        let credits = Vec::new();
-        let mut parent = item.parent_id.clone();
-        data.items.push(catalog::map_item(item, credits));
-        let mut ancestors = HashSet::new();
-        while let Some(id) = parent {
-            if ancestors.len() >= 16 || !ancestors.insert(id.clone()) {
-                return Err(invalid("invalid hierarchy"));
-            }
-            let ancestor = client.clone().get_item(id, scope.clone()).await?;
-            parent = ancestor.parent_id.clone();
-            data.items.push(catalog::map_item(ancestor, Vec::new()));
-        }
-        let season = (data.items[0].kind == catalog::Kind::Episode)
-            .then(|| data.items.get(1))
-            .flatten()
-            .filter(|p| p.kind == catalog::Kind::Season);
-        items = if detail && season.is_none() {
-            Vec::new()
-        } else {
-            let parent = season.unwrap_or(&data.items[0]);
-            let id = parent.id.clone();
-            let response = item_page(
-                client.clone(),
-                scope.clone(),
-                Some(id.clone()),
-                String::new(),
-            )
-            .await?;
-            next = response.next_page_token;
-            let mut children = response.items;
-            if season.is_some() {
-                let mut tokens = HashSet::new();
-                while !next.is_empty() && !children.iter().any(|child| child.id == data.items[0].id)
-                {
-                    if tokens.len() >= 511
-                        || children.len() >= 10_000
-                        || !tokens.insert(next.clone())
-                    {
-                        return Err(invalid("invalid season continuation"));
-                    }
-                    let response =
-                        item_page(client.clone(), scope.clone(), Some(id.clone()), next).await?;
-                    next = response.next_page_token;
-                    children.extend(response.items);
-                }
-            }
-            if next.is_empty() {
-                numbered_children(parent, &mut children);
-            }
+        let (hierarchy, children) = detail_items(
+            id,
+            detail,
+            |id| client.clone().get_item(id, scope.clone()),
+            |id, token| item_page(client.clone(), scope.clone(), Some(id), token),
+        )
+        .await?;
+        data.items = hierarchy;
+        if let Some((parent, page)) = children {
+            items = page.items;
+            next = page.next_page_token;
             data.children
-                .insert(id, children.iter().map(|i| i.id.clone()).collect());
-            children
-        };
+                .insert(parent, items.iter().map(|i| i.id.clone()).collect());
+        } else {
+            items = Vec::new();
+        }
     } else if screen == Screen::Home {
         let rows = client.clone().get_home(scope.clone()).await?;
         data.homes.insert(
@@ -216,21 +199,86 @@ async fn load_snapshot(
     } else {
         items = Vec::new();
     }
+    let mut seen: HashSet<_> = data.items.iter().map(|i| i.id.clone()).collect();
     for item in items {
-        if !data.items.iter().any(|i| i.id == item.id) {
+        if seen.insert(item.id.clone()) {
             data.items.push(catalog::map_item(item, Vec::new()));
         }
     }
-    eprintln!(
-        "Core catalog ready: {} items; artwork follows incrementally",
-        data.items.len()
-    );
-    Ok(Snapshot {
-        catalog: data,
-        art: HashMap::new(),
-        capabilities,
-        next,
-    })
+    Ok((data, next))
+}
+
+async fn detail_items<Get, List>(
+    id: String,
+    detail: bool,
+    get: impl Fn(String) -> Get,
+    list: impl Fn(String, String) -> List,
+) -> Result<(Vec<catalog::Item>, Option<(String, core::ItemPage)>), core::ClientError>
+where
+    Get: Future<Output = Result<core::Item, core::ClientError>>,
+    List: Future<Output = Result<core::ItemPage, core::ClientError>>,
+{
+    let item = get(id).await?;
+    let mut parent = item.parent_id.clone();
+    let mut hierarchy = vec![catalog::map_item(item, Vec::new())];
+    let mut ancestors = HashSet::new();
+    // Only an episode's immediate parent determines which list to request.
+    if hierarchy[0].kind == catalog::Kind::Episode
+        && let Some(id) = parent.take()
+    {
+        ancestors.insert(id.clone());
+        let direct = get(id).await?;
+        parent = direct.parent_id.clone();
+        hierarchy.push(catalog::map_item(direct, Vec::new()));
+    }
+    let season = hierarchy
+        .get(1)
+        .filter(|item| item.kind == catalog::Kind::Season);
+    let lineage = async {
+        let mut rest = Vec::new();
+        while let Some(id) = parent.take() {
+            if ancestors.len() >= 16 || !ancestors.insert(id.clone()) {
+                return Err(invalid("invalid hierarchy"));
+            }
+            let ancestor = get(id).await?;
+            parent = ancestor.parent_id.clone();
+            rest.push(catalog::map_item(ancestor, Vec::new()));
+        }
+        Ok(rest)
+    };
+    let children = async {
+        if detail && season.is_none() {
+            return Ok(None);
+        }
+        let parent = season.unwrap_or(&hierarchy[0]);
+        let mut page = list(parent.id.clone(), String::new()).await?;
+        if season.is_some() {
+            let mut tokens = HashSet::new();
+            let mut found = page.items.iter().any(|child| child.id == hierarchy[0].id);
+            while !page.next_page_token.is_empty() && !found {
+                if tokens.len() >= 511
+                    || page.items.len() >= 10_000
+                    || !tokens.insert(page.next_page_token.clone())
+                {
+                    return Err(invalid("invalid season continuation"));
+                }
+                let response = list(parent.id.clone(), page.next_page_token).await?;
+                found = response
+                    .items
+                    .iter()
+                    .any(|child| child.id == hierarchy[0].id);
+                page.next_page_token = response.next_page_token;
+                page.items.extend(response.items);
+            }
+        }
+        if page.next_page_token.is_empty() {
+            numbered_children(parent, &mut page.items);
+        }
+        Ok(Some((parent.id.clone(), page)))
+    };
+    let (rest, children) = tokio::try_join!(lineage, children)?;
+    hierarchy.extend(rest);
+    Ok((hierarchy, children))
 }
 
 pub async fn credits(
@@ -418,6 +466,122 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn home_overlaps_navigation_reads_and_cancels_on_failure() {
+        let ready = tokio::sync::Barrier::new(3);
+        let request = assemble(
+            async {
+                ready.wait().await;
+                Ok(Vec::new())
+            },
+            async {
+                ready.wait().await;
+                Ok(Default::default())
+            },
+            async {
+                ready.wait().await;
+                Ok((Catalog::default(), "next".into()))
+            },
+        );
+        let snapshot = tokio::time::timeout(Duration::from_secs(1), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.next, "next");
+        let (guard, closed) = tokio::sync::oneshot::channel::<()>();
+        let failed = assemble(
+            async { Err(invalid("library unavailable")) },
+            std::future::pending(),
+            async move {
+                let _guard = guard;
+                std::future::pending().await
+            },
+        )
+        .await;
+        assert!(
+            matches!(failed,Err(core::ClientError::InvalidResponse {reason}) if reason == "library unavailable")
+        );
+        assert!(closed.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn episode_pages_overlap_series_read_and_stop_at_the_selected_episode() {
+        let ready = tokio::sync::Barrier::new(2);
+        let barrier = &ready;
+        let detail = detail_items(
+            "episode".into(),
+            true,
+            |id| async move {
+                let (kind, parent) = match id.as_str() {
+                    "episode" => ("Episode", Some("season".into())),
+                    "season" => ("Season", Some("series".into())),
+                    "series" => {
+                        barrier.wait().await;
+                        ("Series", None)
+                    }
+                    _ => panic!("extra read"),
+                };
+                Ok(core::Item {
+                    id,
+                    kind: kind.into(),
+                    parent_id: parent,
+                    ..Default::default()
+                })
+            },
+            |id, token| async move {
+                assert_eq!(id, "season");
+                let (episode, next) = match token.as_str() {
+                    "" => {
+                        barrier.wait().await;
+                        ("first", "second")
+                    }
+                    "second" => ("episode", "third"),
+                    _ => panic!("unexpected continuation"),
+                };
+                Ok(core::ItemPage {
+                    items: vec![core::Item {
+                        id: episode.into(),
+                        ..Default::default()
+                    }],
+                    next_page_token: next.into(),
+                })
+            },
+        );
+        let (items, page) = tokio::time::timeout(Duration::from_secs(1), detail)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["episode", "season", "series"]
+        );
+        let (parent, page) = page.unwrap();
+        assert_eq!(parent, "season");
+        assert_eq!(page.next_page_token, "third");
+        assert_eq!(page.items.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn invalid_episode_hierarchy_cancels_pending_list() {
+        let result = detail_items(
+            "episode".into(),
+            true,
+            |id| async move {
+                Ok(core::Item {
+                    kind: if id == "episode" { "Episode" } else { "Season" }.into(),
+                    id,
+                    parent_id: Some("season".into()),
+                    ..Default::default()
+                })
+            },
+            |_, _| std::future::pending(),
+        )
+        .await;
+        assert!(
+            matches!(result,Err(core::ClientError::InvalidResponse{reason}) if reason=="invalid hierarchy")
+        );
+    }
     #[tokio::test]
     async fn whole_operation_budget_covers_metadata_and_unique_image_bodies() {
         use std::sync::atomic::{AtomicUsize, Ordering};

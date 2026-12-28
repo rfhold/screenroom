@@ -73,26 +73,35 @@ internal fun ProviderLinks(item: Title, initial: Boolean) {
 }
 
 @Composable
-private fun ScanLink(name: String, url: String, dismiss: () -> Unit) {
+internal fun LocalQrCode(url: String) = key(url) {
     val matrix by produceState<com.google.zxing.common.BitMatrix?>(null, url) {
         value = withContext(Dispatchers.Default) {
-            runCatching { QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 1, 1) }.getOrNull()
+            runCatching { qrMatrix(url) }.getOrNull()
         }
     }
+    matrix?.let { code ->
+        Canvas(Modifier.size(196.dp).background(Color.White).semantics { contentDescription = "Scan with your phone" }) {
+            val pitch = (size.minDimension / code.width).toInt().toFloat()
+            val margin = (size.minDimension - pitch * code.width).toInt() / 2
+            for (y in 0 until code.height) for (x in 0 until code.width) {
+                if (code[x, y]) drawRect(Color.Black, Offset(margin + x * pitch, margin + y * pitch), Size(pitch, pitch))
+            }
+        }
+    }
+    Unit
+}
+
+internal fun qrMatrix(url: String) = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 1, 1,
+    mapOf(com.google.zxing.EncodeHintType.MARGIN to 4))
+
+@Composable
+private fun ScanLink(name: String, url: String, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss) {
         Column(Modifier.background(LocalScreenroomColors.current.raised, RoundedCornerShape(16.dp))
             .verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Heading("Open on $name", small = true)
-            matrix?.let { code ->
-                Canvas(Modifier.size(196.dp).background(Color.White).semantics { contentDescription = "Scan with your phone" }) {
-                    val pitch = (size.minDimension / code.width).toInt().toFloat()
-                    val margin = (size.minDimension - pitch * code.width).toInt() / 2
-                    for (y in 0 until code.height) for (x in 0 until code.width) {
-                        if (code[x, y]) drawRect(Color.Black, Offset(margin + x * pitch, margin + y * pitch), Size(pitch, pitch))
-                    }
-                }
-            }
+            LocalQrCode(url)
             Label(url, size = 14)
             val close = remember { FocusRequester() }
             LaunchedEffect(close) { close.requestFocus() }

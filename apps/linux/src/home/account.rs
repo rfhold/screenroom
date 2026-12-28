@@ -1,33 +1,36 @@
 use super::*;
-use crate::backend;
+use crate::{
+    backend,
+    servers::{self, Server, Servers},
+};
+mod chooser;
 use gtk::glib;
 use screenroom_client_core::{
     AccountAction, AccountMember, AccountView, Client, ClientError, PlaybackDefaults, SignInAction,
     SignInResult,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 struct Identity {
+    server: Server,
     id: String,
     token: String,
 }
 
 impl Identity {
-    fn from_result(result: SignInResult) -> Option<Self> {
+    fn from_result(result: SignInResult, server: Server) -> Option<Self> {
         if result.token.is_empty() || result.user_id.is_empty() {
             return None;
         }
         Some(Self {
+            server,
             id: result.user_id,
             token: result.token,
         })
     }
     fn client(&self, catalog: bool) -> Result<Arc<Client>, ClientError> {
-        let base = if catalog {
-            backend::catalog_client()
-        } else {
-            backend::client()
-        }?;
+        let base = backend::client(&self.server, catalog)?;
         base.with_session(self.id.clone(), self.token.clone())
     }
 }
@@ -53,6 +56,9 @@ impl Drop for Session {
     }
 }
 impl Session {
+    pub(super) fn origin(&self) -> &str {
+        &self.identity.server.origin
+    }
     pub(super) fn track<T>(&self, task: &tokio::task::JoinHandle<T>) {
         let mut tasks = self.tasks.borrow_mut();
         tasks.retain(|task| !task.is_finished());
@@ -74,7 +80,7 @@ pub fn start() -> gtk::Box {
     let host = column(0);
     host.set_hexpand(true);
     host.set_vexpand(true);
-    sign_in(&Login::app(&host), signin("status"));
+    Login::app(&host, None).start();
     host
 }
 
@@ -115,6 +121,8 @@ fn identity_changed(old: &AccountView, view: &AccountView) -> bool {
 type Measurement = tokio::sync::oneshot::Sender<Arc<Client>>;
 #[derive(Clone)]
 struct Login {
+    server: Option<Server>,
+    generation: Rc<Cell<u64>>,
     widget: gtk::Box,
     measurement: Rc<RefCell<Option<Measurement>>>,
 }
@@ -125,8 +133,10 @@ impl std::ops::Deref for Login {
     }
 }
 impl Login {
-    fn app(host: &gtk::Box) -> Self {
+    fn app(host: &gtk::Box, server: Option<Server>) -> Self {
         Self {
+            server,
+            generation: Default::default(),
             widget: host.clone(),
             measurement: Default::default(),
         }
@@ -134,8 +144,16 @@ impl Login {
     fn weak(&self) -> impl Fn() -> Option<Self> + use<> {
         let weak = self.widget.downgrade();
         let measurement = self.measurement.clone();
+        let server = self.server.clone();
+        let generation = self.generation.clone();
+        let current = generation.get();
         move || {
+            if generation.get() != current {
+                return None;
+            }
             Some(Self {
+                server: server.clone(),
+                generation: generation.clone(),
                 widget: weak.upgrade()?,
                 measurement: measurement.clone(),
             })
@@ -143,7 +161,7 @@ impl Login {
     }
 }
 pub(crate) async fn measurement(window: &adw::ApplicationWindow) -> Result<Arc<Client>, String> {
-    let host = Login::app(&column(0));
+    let host = Login::app(&column(0), None);
     let (tx, rx) = tokio::sync::oneshot::channel();
     host.measurement.replace(Some(tx));
     let sender = host.measurement.clone();
@@ -152,7 +170,7 @@ pub(crate) async fn measurement(window: &adw::ApplicationWindow) -> Result<Arc<C
         glib::Propagation::Proceed
     });
     window.set_content(Some(&host.widget));
-    sign_in(&host, signin("status"));
+    host.start();
     rx.await.map_err(|_| "Sign-in cancelled.".into())
 }
 fn screen(host: &gtk::Box, title: &str) -> gtk::Box {
@@ -187,10 +205,15 @@ fn screen(host: &gtk::Box, title: &str) -> gtk::Box {
         }
         if navigation::select(key)
             && let Some(focus) = page.root().and_then(|r| r.focus())
-            && focus.is::<gtk::Button>()
         {
-            focus.activate();
-            return Propagation::Stop;
+            if let Some(menu) = focus.downcast_ref::<gtk::MenuButton>() {
+                menu.popup();
+                return Propagation::Stop;
+            }
+            if focus.is::<gtk::Button>() {
+                focus.activate();
+                return Propagation::Stop;
+            }
         }
         Propagation::Proceed
     });
@@ -211,15 +234,130 @@ fn prompt(host: &Login, body: &gtk::Box, title: &str, build: impl Fn() -> SignIn
 }
 fn retry(host: &Login, message: &str) {
     let body = screen(host, "Sign in");
+    host.server_action(&body);
     body.append(&label(message, "warning"));
     prompt(host, &body, "Return to sign in", || signin("status"));
 }
+fn pairing_url(address: &str, code: &str) -> Option<String> {
+    let mut url = url::Url::parse(address).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        || address != format!("{}/signin", url.origin().ascii_serialization())
+        || code.len() != 9
+        || !code.bytes().enumerate().all(|(i, c)| {
+            if i == 4 {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+    {
+        return None;
+    }
+    url.set_fragment(Some(&format!("pair={code}")));
+    Some(url.into())
+}
+
+#[test]
+fn pairing_includes_only_the_human_code_in_the_fragment() {
+    for address in [
+        "https://screenroom.example/signin",
+        "http://localhost:8000/signin",
+        "http://127.0.0.1/signin",
+        "http://[::1]/signin",
+    ] {
+        let payload = pairing_url(address, "1AB2-C3D4").unwrap();
+        assert_eq!(payload, format!("{address}#pair=1AB2-C3D4"));
+        assert!(qrcodegen::QrCode::encode_text(&payload, qrcodegen::QrCodeEcc::Medium).is_ok());
+    }
+}
+
+#[test]
+fn pairing_rejects_insecure_or_ambiguous_links_and_non_codes() {
+    for address in [
+        "http://screenroom.example/signin",
+        "http://localhost.example/signin",
+        "https://user:pass@example.org/signin",
+        "https://example.org/signin?token=secret",
+        "https://example.org/signin#other",
+        "https://example.org/other/../signin",
+        "https://example.org/signin/",
+        "https://example.org/",
+        "/signin",
+    ] {
+        assert!(pairing_url(address, "ABCD-1234").is_none());
+    }
+    for code in ["", "ABCD1234", "AAAA-FFFF&x=1", "0000-000Z", "1234-123\n"] {
+        assert!(pairing_url("https://example.org/signin", code).is_none());
+    }
+}
+
+fn pairing_deadline(start: Instant, expires_in: u32) -> Instant {
+    start + Duration::from_secs(expires_in.min(300).into())
+}
+
+async fn poll_before<T>(deadline: Instant, work: impl Future<Output = T>) -> Option<T> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let result = tokio::time::timeout_at(deadline.into(), work).await.ok()?;
+    (Instant::now() < deadline).then_some(result)
+}
+
+#[tokio::test]
+async fn pairing_honors_shorter_expiry_and_caps_the_poll_window_at_five_minutes() {
+    let start = Instant::now();
+    assert_eq!(
+        pairing_deadline(start, u32::MAX),
+        start + Duration::from_secs(300)
+    );
+    assert_eq!(pairing_deadline(start, 2), start + Duration::from_secs(2));
+    assert_eq!(
+        poll_before(pairing_deadline(start, 0), async {
+            panic!("expired poll dispatched")
+        })
+        .await,
+        None::<()>
+    );
+    assert_eq!(
+        poll_before(pairing_deadline(start, 300), async { "token" }).await,
+        Some("token")
+    );
+}
+
+#[tokio::test]
+async fn pairing_drops_in_flight_work_and_rejects_a_late_ready_reply() {
+    let deadline = Instant::now() + Duration::from_millis(5);
+    assert_eq!(
+        poll_before(deadline, std::future::pending::<()>()).await,
+        None
+    );
+    // Tokio may return a ready result even if the deadline passes inside a poll.
+    let deadline = Instant::now() + Duration::from_millis(5);
+    let reply = poll_before(deadline, async {
+        std::thread::sleep(Duration::from_millis(10));
+        "late token"
+    })
+    .await;
+    assert_eq!(reply, None);
+}
+
 fn sign_in(host: &Login, request: SignInAction) {
+    let Some(server) = host.server.clone() else {
+        return;
+    };
+    host.generation.set(host.generation.get().wrapping_add(1));
     let op = request.operation.clone();
     let body = screen(host, "Sign in");
     body.append(&dots::Loading::new(dots::Shape::Profile));
     let weak = host.weak();
-    let task = backend::runtime().spawn(async move { backend::client()?.sign_in(request).await });
+    let started = Instant::now();
+    let task = backend::runtime()
+        .spawn(async move { backend::client(&server, false)?.sign_in(request).await });
     glib::spawn_future_local(async move {
         let result = task.await.unwrap_or(Err(ClientError::Cancelled));
         let Some(host) = weak() else { return };
@@ -230,6 +368,7 @@ fn sign_in(host: &Login, request: SignInAction) {
         match op.as_str() {
             "status" if answer.mode == "local" => {
                 let body = screen(&host, "Who’s watching?");
+                host.server_action(&body);
                 for user in answer.users {
                     prompt(&host, &body, &user.display_name, move || SignInAction {
                         code: user.id.clone(),
@@ -264,6 +403,7 @@ fn sign_in(host: &Login, request: SignInAction) {
             }
             "status" if matches!(answer.mode.as_str(), "passkey" | "oidc") => {
                 let body = screen(&host, "Sign in with a browser");
+                host.server_action(&body);
                 if answer.needs_admin {
                     body.append(&label("Set up the first administrator in your browser before approving this device.","muted"));
                 }
@@ -274,43 +414,67 @@ fn sign_in(host: &Login, request: SignInAction) {
                     && !answer.code.is_empty()
                     && !answer.url.is_empty() =>
             {
+                let deadline = pairing_deadline(started, answer.expires_in);
+                if Instant::now() >= deadline {
+                    retry(&host, "The code expired.");
+                    return;
+                }
                 let body = screen(&host, "Approve this device");
+                if let Some(qr) =
+                    pairing_url(&answer.url, &answer.code).and_then(|url| qr_picture(&url, 240))
+                {
+                    body.append(&qr);
+                    body.append(&label(
+                        "Scan to review this code, or use the address below.",
+                        "muted",
+                    ));
+                }
                 for value in [&answer.url, &answer.code] {
                     let text = label(value, "row-heading");
                     text.set_selectable(true);
                     body.append(&text);
                 }
                 body.append(&label(
-                    "In your browser, sign in and enter this code in Settings.",
+                    "Sign in and confirm the code. For manual entry, open Settings in your browser.",
                     "muted",
                 ));
                 prompt(&host, &body, "Cancel", || signin("status"));
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_secs(answer.expires_in.into());
                 let guard = body.downgrade();
+                let Some(server) = host.server.clone() else {
+                    return;
+                };
                 drop(body);
                 drop(host);
-                while std::time::Instant::now() < deadline {
-                    glib::timeout_future_seconds(3).await;
-                    if guard.upgrade().is_none() {
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    let interval = Duration::from_secs(3);
+                    glib::timeout_future(remaining.min(interval)).await;
+                    if remaining <= interval || Instant::now() >= deadline {
+                        break;
+                    }
+                    if guard.upgrade().is_none() || weak().is_none() {
                         return;
                     }
                     let transaction = answer.transaction.clone();
-                    let task = backend::runtime().spawn(async move {
-                        backend::client()?
+                    let server = server.clone();
+                    let task = backend::runtime().spawn(poll_before(deadline, async move {
+                        backend::client(&server, false)?
                             .sign_in(SignInAction {
                                 transaction,
                                 ..signin("poll")
                             })
                             .await
-                    });
+                    }));
                     let result = task.await;
                     let Some(host) = weak().filter(|_| guard.upgrade().is_some()) else {
                         return;
                     };
+                    if Instant::now() >= deadline {
+                        break;
+                    }
                     match result {
-                        Ok(Ok(reply)) if reply.token.is_empty() => continue,
-                        Ok(Ok(reply)) => enter(&host, reply),
+                        Ok(None) => break,
+                        Ok(Some(Ok(reply))) if reply.token.is_empty() => continue,
+                        Ok(Some(Ok(reply))) => enter(&host, reply),
                         _ => retry(&host, "The code expired or approval failed."),
                     }
                     return;
@@ -328,7 +492,10 @@ fn sign_in(host: &Login, request: SignInAction) {
     });
 }
 fn enter(host: &Login, result: SignInResult) {
-    let Some(id) = Identity::from_result(result) else {
+    let Some(server) = host.server.clone() else {
+        return;
+    };
+    let Some(id) = Identity::from_result(result, server) else {
         retry(host, "No session received.");
         return;
     };
@@ -392,6 +559,9 @@ impl App {
     fn reset_account(&self) -> Option<Login> {
         let host = self.session.host.upgrade()?;
         self.session.host.set(None);
+        if let Some(dialog) = self.modal.upgrade() {
+            dialog.close();
+        }
         self.remote_revision
             .set(self.remote_revision.get().wrapping_add(1));
         for task in self.session.tasks.take() {
@@ -409,14 +579,17 @@ impl App {
         clear(&host);
         catalog::install(Default::default());
         crate::assets::reset();
-        Some(Login::app(&host))
+        Some(Login::app(
+            &host,
+            Some(self.session.identity.server.clone()),
+        ))
     }
     pub(super) fn expired(&self) {
         if let Some(host) = self.reset_account() {
             retry(&host, "Your session ended. Sign in again.");
         }
     }
-    fn logout(&self) {
+    fn logout(&self, switch: bool) {
         let client = self.session.client(false);
         let Some(host) = self.reset_account() else {
             return;
@@ -427,7 +600,13 @@ impl App {
         glib::spawn_future_local(async move {
             let result = task.await;
             let Some(host) = weak() else { return };
-            if matches!(result, Ok(Ok(_))) {
+            if switch {
+                host.server_page(if matches!(result, Ok(Ok(_))) {
+                    None
+                } else {
+                    Some("Signed out here. The server couldn’t confirm revocation.")
+                });
+            } else if matches!(result, Ok(Ok(_))) {
                 sign_in(&host, signin("status"));
             } else {
                 retry(
@@ -437,18 +616,12 @@ impl App {
             }
         });
     }
-    pub(super) fn open_settings(self: &Rc<Self>, item: Option<String>) {
-        self.remote_item.replace(item);
+    pub(super) fn open_settings(self: &Rc<Self>) {
         if let Some(pages) = self.pages.upgrade() {
             pages.set_visible_child_name("settings");
         }
-        let remote = self.remote_item.borrow().is_some();
-        self.account_panel.set_visible(!remote);
-        {
-            self.render_account();
-            self.list_devices();
-            self.manage(action("view", ""));
-        }
+        self.render_account();
+        self.manage(action("view", ""));
         let admin = self
             .session
             .view
@@ -456,8 +629,7 @@ impl App {
             .me
             .as_ref()
             .is_some_and(|m| m.admin);
-        self.profile_panel.set_visible(!remote && admin);
-        if !remote && admin {
+        if admin {
             self.ensure_profile();
         }
     }
@@ -535,8 +707,7 @@ impl App {
         } else {
             "Saving…"
         });
-        self.account_panel.set_sensitive(false);
-        self.profile_panel.set_sensitive(false);
+        self.set_account_sensitive(false);
         let client = self.session.client(true);
         let weak = Rc::downgrade(self);
         let task = backend::runtime().spawn(async move { client?.manage(request).await });
@@ -545,14 +716,16 @@ impl App {
             let result = task.await;
             let Some(app) = weak.upgrade() else { return };
             app.session.busy.set(false);
-            app.account_panel.set_sensitive(true);
-            app.profile_panel.set_sensitive(true);
+            app.set_account_sensitive(true);
             match result {
                 Ok(Ok(view)) => {
                     if !app.reconcile(view) {
                         return;
                     }
-                    app.status.set_text(if read { "" } else { "Saved." });
+                    app.status.set_text("");
+                    if !read {
+                        app.toast("Changes saved");
+                    }
                     app.render_account();
                 }
                 Ok(Err(ClientError::Rpc { code: 16, .. })) => app.expired(),
@@ -571,16 +744,66 @@ impl App {
         });
     }
     fn command(self: &Rc<Self>, text: &str, a: AccountAction) -> gtk::Button {
-        self.button(text, move |app| app.manage(a.clone()))
+        let title = text.to_owned();
+        self.button(text, move |app| {
+            if matches!(
+                a.operation.as_str(),
+                "manager" | "admin" | "move" | "enabled" | "history" | "profile"
+            ) {
+                let view = app.session.view.borrow();
+                let target = view
+                    .users
+                    .iter()
+                    .chain(&view.members)
+                    .find(|m| m.id == a.target);
+                let message = match a.operation.as_str() {
+                    "history" => {
+                        "This changes which history and resume positions you see.".to_owned()
+                    }
+                    "profile" => "This changes the Jellyfin profile for this account.".to_owned(),
+                    "move"
+                        if a.value.is_empty()
+                            && view.me.as_ref().is_some_and(|me| me.id == a.target) =>
+                    {
+                        format!("Leave {}?", view.household)
+                    }
+                    _ => format!(
+                        "{} · {title}?",
+                        target.map_or("this account", |m| m.name.as_str()),
+                    ),
+                };
+                let request = a.clone();
+                app.confirm(&title, &message, move |app| app.manage(request.clone()));
+            } else {
+                app.manage(a.clone());
+            }
+        })
     }
-    fn rename(self: &Rc<Self>, body: &gtk::Box, text: &str, op: &str, target: &str, name: &str) {
-        let entry = field(body, text, name);
+    fn rename(
+        self: &Rc<Self>,
+        body: &gtk::Box,
+        text: &'static str,
+        op: &str,
+        target: &str,
+        name: &str,
+    ) {
         let a = action(op, target);
+        let name = name.to_owned();
         body.append(&self.button(text, move |app| {
-            app.manage(AccountAction {
-                value: entry.text().trim().into(),
-                ..a.clone()
-            })
+            let form = column(8);
+            let entry = field(&form, "Name", &name);
+            let request = a.clone();
+            app.dialog(text, "Save", &form, move |app| {
+                let value = entry.text().trim().to_owned();
+                if value.is_empty() {
+                    return Err("Enter a name.");
+                }
+                app.manage(AccountAction {
+                    value,
+                    ..request.clone()
+                });
+                Ok(())
+            });
         }));
     }
     fn render_account(self: &Rc<Self>) {
@@ -599,16 +822,47 @@ impl App {
             },
             "muted",
         ));
+        body.append(&label(self.session.origin(), "muted"));
         let tools = flow();
-        tools.insert(&self.button("Sign out", |app| app.logout()), -1);
+        if !self.session.identity.server.pinned {
+            tools.insert(
+                &self.button("Servers", |app| {
+                    app.confirm(
+                        "Sign out to manage servers",
+                        &format!("Sign out of {} and stop playback?", app.session.origin()),
+                        |app| app.logout(true),
+                    );
+                }),
+                -1,
+            );
+        }
+        tools.insert(
+            &self.button("Sign out", |app| {
+                app.confirm("Sign out", "End your session on this device?", |app| {
+                    app.logout(false)
+                })
+            }),
+            -1,
+        );
         tools.insert(&self.command("Refresh account", action("view", "")), -1);
         body.append(&tools);
-        let profile = section(body, "Profile and device approval");
-        self.rename(&profile, "Save display name", "name", &me.id, &me.name);
-        let code = field(&profile, "Device code", "");
-        profile.append(&self.button("Approve device", move |app| {
-            app.approve(code.text().trim().to_string())
-        }));
+        self.rename(body, "Edit display name", "name", &me.id, &me.name);
+        if self.device_actions.first_child().is_none() {
+            self.device_actions
+                .append(&self.button("Approve device", |app| {
+                    let form = column(8);
+                    form.append(&label("Only approve a device you recognize.", "muted"));
+                    let code = field(&form, "Device code", "");
+                    app.dialog("Approve device", "Approve", &form, move |app| {
+                        let value = code.text().trim().to_owned();
+                        if value.is_empty() {
+                            return Err("Enter the code from the other device.");
+                        }
+                        app.approve(value);
+                        Ok(())
+                    });
+                }));
+        }
         let home = section(body, "Household");
         if me.household_id.is_empty() {
             self.rename(&home, "Create household", "create", "", "");
@@ -660,7 +914,9 @@ impl App {
                 self.member(&admin, user, me, true);
             }
         }
-        let settings = section(body, "Playback defaults");
+        clear(&self.defaults_panel);
+        let settings = self.defaults_panel.clone();
+        settings.append(&label("Playback defaults", "row-heading"));
         settings.append(&label("Device settings override your settings, then household settings. Leave a field blank to inherit.","muted"));
         if let Some(p) = &view.effective {
             settings.append(&label(
@@ -793,64 +1049,85 @@ impl App {
         }
     }
     fn defaults(self: &Rc<Self>, parent: &gtk::Box, scope: &'static str, prefs: PlaybackDefaults) {
-        let panel = section(
-            parent,
-            match scope {
-                "device" => "This device",
-                "user" => "My account",
-                _ => "Household",
-            },
-        );
-        let audio = field(&panel, "Audio language (e.g. en) or auto", &prefs.audio);
-        let subs = field(&panel, "Subtitle language, auto or off", &prefs.subtitles);
-        let autoplay =
-            gtk::DropDown::from_strings(&["Inherit autoplay", "Autoplay on", "Autoplay off"]);
-        autoplay.set_selected(match prefs.autoplay.as_str() {
-            "on" => 1,
-            "off" => 2,
-            _ => 0,
-        });
-        accessible_label(&autoplay, "Autoplay next episode");
-        panel.append(&autoplay);
-        let bitrate = field(
-            &panel,
-            "Maximum bitrate in kbps",
-            &if prefs.bitrate_kbps == 0 {
-                String::new()
-            } else {
-                prefs.bitrate_kbps.to_string()
-            },
-        );
-        panel.append(&self.button("Save defaults", move |app| {
-            let value = bitrate.text();
-            let Ok(kbps) = (if value.trim().is_empty() {
-                Ok(0)
-            } else {
-                value.trim().parse::<u32>()
-            }) else {
-                app.status.set_text("Enter a whole number for bitrate.");
-                return;
-            };
-            app.manage(AccountAction {
-                settings: Some(PlaybackDefaults {
-                    audio: audio.text().trim().into(),
-                    subtitles: subs.text().trim().into(),
-                    autoplay: match autoplay.selected() {
-                        1 => "on",
-                        2 => "off",
-                        _ => "",
-                    }
-                    .into(),
-                    bitrate_kbps: kbps,
-                }),
-                ..action("defaults", scope)
+        let title = match scope {
+            "device" => "This device",
+            "user" => "My account",
+            _ => "Household",
+        };
+        parent.append(&self.button(title, move |app| {
+            let panel = column(8);
+            panel.append(&label("Leave a field blank to inherit its value.", "muted"));
+            let audio = field(&panel, "Audio language (e.g. en) or auto", &prefs.audio);
+            let subs = field(&panel, "Subtitle language, auto or off", &prefs.subtitles);
+            let autoplay =
+                gtk::DropDown::from_strings(&["Inherit autoplay", "Autoplay on", "Autoplay off"]);
+            autoplay.set_selected(match prefs.autoplay.as_str() {
+                "on" => 1,
+                "off" => 2,
+                _ => 0,
+            });
+            accessible_label(&autoplay, "Autoplay next episode");
+            panel.append(&autoplay);
+            let bitrate = field(
+                &panel,
+                "Maximum bitrate in kbps",
+                &if prefs.bitrate_kbps == 0 {
+                    String::new()
+                } else {
+                    prefs.bitrate_kbps.to_string()
+                },
+            );
+            app.dialog(title, "Save", &panel, move |app| {
+                let value = bitrate.text();
+                let Ok(kbps) = (if value.trim().is_empty() {
+                    Ok(0)
+                } else {
+                    value.trim().parse::<u32>()
+                }) else {
+                    return Err("Enter a whole number for bitrate.");
+                };
+                app.manage(AccountAction {
+                    settings: Some(PlaybackDefaults {
+                        audio: audio.text().trim().into(),
+                        subtitles: subs.text().trim().into(),
+                        autoplay: match autoplay.selected() {
+                            1 => "on",
+                            2 => "off",
+                            _ => "",
+                        }
+                        .into(),
+                        bitrate_kbps: kbps,
+                    }),
+                    ..action("defaults", scope)
+                });
+                Ok(())
             });
         }));
+    }
+    fn set_account_sensitive(&self, sensitive: bool) {
+        for panel in [
+            &self.device_actions,
+            &self.account_panel,
+            &self.defaults_panel,
+            &self.profile_panel,
+        ] {
+            if !sensitive
+                && panel
+                    .root()
+                    .and_then(|r| r.focus())
+                    .is_some_and(|w| w.is_ancestor(panel))
+                && let Some(tab) = self.settings_tab.upgrade()
+            {
+                tab.grab_focus();
+            }
+            panel.set_sensitive(sensitive);
+        }
     }
     fn approve(self: &Rc<Self>, code: String) {
         if code.is_empty() || self.session.busy.replace(true) {
             return;
         }
+        self.set_account_sensitive(false);
         self.status.set_text("Approving device…");
         let client = self.session.client(false);
         let task = backend::runtime().spawn(async move {
@@ -867,11 +1144,18 @@ impl App {
             let result = task.await;
             let Some(app) = weak.upgrade() else { return };
             app.session.busy.set(false);
-            app.status.set_text(if matches!(result, Ok(Ok(_))) {
-                "Device approved."
-            } else {
-                "Approval couldn’t be confirmed."
-            });
+            app.set_account_sensitive(true);
+            match result {
+                Ok(Ok(_)) => {
+                    app.toast("Device approved");
+                    app.status.set_text("");
+                    app.list_devices();
+                }
+                Ok(Err(ClientError::Rpc { code: 16, .. })) => app.expired(),
+                _ => app
+                    .status
+                    .set_text("Couldn’t confirm approval. Check the code and your connection."),
+            }
         });
     }
 }
@@ -881,16 +1165,20 @@ mod tests {
     use super::*;
     #[test]
     fn local_selection_requires_an_issued_session() {
+        let server = Server {
+            origin: "https://example.org".into(),
+            pinned: false,
+        };
         let mut result = SignInResult {
             mode: "local".into(),
             user_id: "account".into(),
             ..Default::default()
         };
-        assert!(Identity::from_result(result.clone()).is_none());
+        assert!(Identity::from_result(result.clone(), server.clone()).is_none());
         result.token = "session".into();
-        assert!(Identity::from_result(result.clone()).is_some());
+        assert!(Identity::from_result(result.clone(), server.clone()).is_some());
         result.user_id.clear();
-        assert!(Identity::from_result(result).is_none());
+        assert!(Identity::from_result(result, server).is_none());
     }
     #[test]
     fn profile_assignment_uses_its_own_field() {

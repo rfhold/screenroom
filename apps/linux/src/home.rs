@@ -18,17 +18,15 @@ mod people;
 #[path = "watch.rs"]
 mod watch;
 
-fn provider_code(window: &gtk::Window, name: &str, uri: &str) {
-    let content = column(14);
-    content.set_margin_top(24);
-    content.set_margin_bottom(24);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
-    let title = format!("Open on {name}");
-    content.append(&label(&title, "row-heading"));
+mod dialogs;
+
+fn qr_picture(uri: &str, max_side: i32) -> Option<gtk::DrawingArea> {
     if let Ok(code) = qrcodegen::QrCode::encode_text(uri, qrcodegen::QrCodeEcc::Medium) {
-        content.append(&label("Scan with your phone to open this link.", "muted"));
-        let side = (code.size() + 8) * 7;
+        let scale = (max_side / (code.size() + 8)).min(7);
+        if scale < 2 {
+            return None;
+        }
+        let side = (code.size() + 8) * scale;
         let picture = gtk::DrawingArea::builder()
             .content_width(side)
             .content_height(side)
@@ -42,12 +40,32 @@ fn provider_code(window: &gtk::Window, name: &str, uri: &str) {
             for y in 0..code.size() {
                 for x in 0..code.size() {
                     if code.get_module(x, y) {
-                        cr.rectangle(f64::from((x + 4) * 7), f64::from((y + 4) * 7), 7., 7.);
+                        cr.rectangle(
+                            f64::from((x + 4) * scale),
+                            f64::from((y + 4) * scale),
+                            f64::from(scale),
+                            f64::from(scale),
+                        );
                     }
                 }
             }
             let _ = cr.fill();
         });
+        return Some(picture);
+    }
+    None
+}
+
+fn provider_code(window: &gtk::Window, name: &str, uri: &str) {
+    let content = column(14);
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    let title = format!("Open on {name}");
+    content.append(&label(&title, "row-heading"));
+    if let Some(picture) = qr_picture(uri, 420) {
+        content.append(&label("Scan with your phone to open this link.", "muted"));
         content.append(&picture);
     }
     content.append(&label(uri, "muted"));
@@ -252,7 +270,10 @@ pub struct App {
     account_panel: gtk::Box,
     devices: gtk::Box,
     status: gtk::Label,
-    remote_item: RefCell<Option<String>>,
+    modal: gtk::glib::WeakRef<gtk::Window>,
+    toasts: gtk::glib::WeakRef<adw::ToastOverlay>,
+    defaults_panel: gtk::Box,
+    device_actions: gtk::Box,
     device_busy: Cell<bool>,
     remote_revision: Cell<u64>,
     pub state: RefCell<State>,
@@ -293,6 +314,7 @@ pub struct App {
     pub profile: RefCell<crate::jellyfin::ProfileState>,
     pub profile_panel: gtk::Box,
     pub settings_back: gtk::glib::WeakRef<gtk::Button>,
+    settings_tab: gtk::glib::WeakRef<gtk::Button>,
     pub home_dirty: Cell<bool>,
     home_retry_task: RefCell<Option<tokio::task::AbortHandle>>,
     sidebar: gtk::ScrolledWindow,
@@ -323,8 +345,9 @@ struct HistoryEntry {
     focus: String,
 }
 
-fn view(session: account::Session) -> gtk::Stack {
-    let (preferences, settings_warning) = crate::settings::load();
+fn view(session: account::Session) -> adw::ToastOverlay {
+    let toasts = adw::ToastOverlay::new();
+    let (preferences, settings_warning) = crate::settings::load(session.origin());
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.add_css_class("screenroom");
     // Focus shows from the start; a click hides it until a key is pressed.
@@ -353,7 +376,10 @@ fn view(session: account::Session) -> gtk::Stack {
         account_panel: column(10),
         devices: column(10),
         status: label("", "muted"),
-        remote_item: Default::default(),
+        modal: Default::default(),
+        toasts: toasts.downgrade(),
+        defaults_panel: column(12),
+        device_actions: column(12),
         device_busy: Default::default(),
         remote_revision: Default::default(),
         generation: crate::paging::Generation::default(),
@@ -392,6 +418,7 @@ fn view(session: account::Session) -> gtk::Stack {
         profile: RefCell::default(),
         profile_panel: column(8),
         settings_back: Default::default(),
+        settings_tab: Default::default(),
         home_dirty: Cell::new(false),
         home_retry_task: RefCell::default(),
         history: RefCell::default(),
@@ -443,7 +470,8 @@ fn view(session: account::Session) -> gtk::Stack {
         }
         app.generation.advance();
     });
-    pages
+    toasts.set_child(Some(&pages));
+    toasts
 }
 
 pub fn label(text: &str, class: &str) -> gtk::Label {
@@ -1403,7 +1431,7 @@ impl App {
     }
     fn persist_preferences(self: &Rc<Self>) {
         self.settings_warning.replace(
-            crate::settings::save(self.preferences.borrow().clone())
+            crate::settings::save(self.session.origin(), self.preferences.borrow().clone())
                 .err()
                 .map(|error| {
                     eprintln!("Local settings not saved: {error}");
@@ -1641,12 +1669,7 @@ impl App {
         }
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         {
-            let profile = self.button("Settings", |app| {
-                if let Some(pages) = app.pages.upgrade() {
-                    pages.set_visible_child_name("settings");
-                    app.open_settings(None);
-                }
-            });
+            let profile = self.button("Settings", App::open_settings);
             let line = if expanded {
                 gtk::Box::new(gtk::Orientation::Horizontal, 12)
             } else {
@@ -1719,27 +1742,28 @@ impl App {
         accessible_label(&back, "Back");
         rail.append(&label("Settings", "heading"));
         rail.append(&back);
-        let profile = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        profile.add_css_class("category");
-        profile.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
-        let name = gtk::Label::new(Some("Profile"));
-        name.set_xalign(0.);
-        name.set_hexpand(true);
-        profile.append(&name);
-        profile.append(&label("●", "active-dot"));
-        rail.append(&profile);
         body.append(&rail);
         let content = column(16);
         content.set_hexpand(true);
         self.render_settings_notice();
         content.append(&self.settings_notice);
         content.append(&self.status);
-        content.append(&self.account_panel);
-        content.append(&self.devices);
-        self.profile_panel.add_css_class("profile");
-        content.append(&self.profile_panel);
-        content.append(&label("Playback", "row-heading"));
-        content.append(&label("Video quality for this session", "muted"));
+        let sections = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        content.append(&sections);
+        let devices = column(12);
+        devices.append(&self.device_actions);
+        devices.append(&self.devices);
+        let weak = Rc::downgrade(self);
+        devices.connect_map(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.list_devices();
+            }
+        });
+        let playback = column(12);
+        playback.append(&label("Video quality for this session", "row-heading"));
         let choices = flow();
         use screenroom_client_core::PlaybackQuality as Quality;
         let mut group: Option<gtk::CheckButton> = None;
@@ -1767,7 +1791,63 @@ impl App {
             });
             choices.insert(&choice, -1);
         }
-        content.append(&choices);
+        playback.append(&choices);
+        playback.append(&self.defaults_panel);
+        for (title, icon, panel) in [
+            ("Account", "avatar-default-symbolic", &self.account_panel),
+            ("Devices", "video-display-symbolic", &devices),
+            ("Playback", "media-playback-start-symbolic", &playback),
+            ("Jellyfin", "network-server-symbolic", &self.profile_panel),
+        ] {
+            sections.add_named(panel, Some(title));
+            let tab = gtk::Button::new();
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            line.append(&gtk::Image::from_icon_name(icon));
+            line.append(&gtk::Label::new(Some(title)));
+            tab.set_child(Some(&line));
+            accessible_label(&tab, title);
+            let button = tab.downgrade();
+            let weak = Rc::downgrade(self);
+            let highlight = move |stack: &gtk::Stack| {
+                if let Some(tab) = button.upgrade() {
+                    let selected = stack.visible_child_name().as_deref() == Some(title);
+                    if selected {
+                        tab.add_css_class("category");
+                        if let Some(app) = weak.upgrade() {
+                            app.settings_tab.set(Some(&tab));
+                        }
+                    } else {
+                        tab.remove_css_class("category");
+                    }
+                    tab.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+                }
+            };
+            highlight(&sections);
+            sections.connect_visible_child_name_notify(highlight);
+            if title == "Jellyfin" {
+                tab.set_visible(
+                    self.session
+                        .view
+                        .borrow()
+                        .me
+                        .as_ref()
+                        .is_some_and(|m| m.admin),
+                );
+            }
+            let stack = sections.clone();
+            let weak = Rc::downgrade(self);
+            tab.connect_clicked(move |_| {
+                if weak
+                    .upgrade()
+                    .is_some_and(|app| app.profile.borrow().changing())
+                {
+                    return;
+                }
+                stack.set_visible_child_name(title);
+                stack.child_focus(gtk::DirectionType::TabForward);
+            });
+            rail.append(&tab);
+        }
         body.append(&content);
         let clamp = adw::Clamp::builder().maximum_size(920).child(&body).build();
         page.hadjustment().connect_page_size_notify(move |adj| {
@@ -1778,10 +1858,10 @@ impl App {
                 gtk::Orientation::Vertical
             });
             body.set_spacing(if wide { 48 } else { 16 });
-            profile.set_visible(wide);
         });
         page.set_child(Some(&clamp));
         pages.add_named(&page, Some("settings"));
+        let back_for_right = back.clone().upcast::<gtk::Widget>();
         page.connect_map(move |_| {
             back.grab_focus();
         });
@@ -1810,6 +1890,14 @@ impl App {
             } else if key == Key::Left {
                 if let Some(back) = weak.upgrade().and_then(|app| app.settings_back.upgrade()) {
                     back.grab_focus();
+                }
+            } else if key == Key::Right
+                && focus
+                    .as_ref()
+                    .is_some_and(|w| w.is_ancestor(&rail) && w != &back_for_right)
+            {
+                if let Some(widget) = focus {
+                    widget.activate();
                 }
             } else if matches!(key, Key::Up | Key::Down | Key::Right) {
                 page.child_focus(if key == Key::Up {
@@ -1967,18 +2055,7 @@ impl App {
                         row.set_margin_end(SHELF_EDGE);
                         for (id, progress) in shelf.items {
                             if let Some(index) = catalog_items.iter().position(|i| i.id == id) {
-                                let item = &catalog_items[index];
-                                let card = if shelf.id == "continue-watching" {
-                                    let card = self.card_button(item);
-                                    card.set_child(Some(&poster::resume_card(item, progress)));
-                                    accessible_label(
-                                        &card,
-                                        &item.card_accessibility(progress.or(item.progress)),
-                                    );
-                                    card
-                                } else {
-                                    self.card(catalog_items, index, progress)
-                                };
+                                let card = self.card(catalog_items, index, progress);
                                 card.set_widget_name(&format!("shelf-{}-{id}", shelf.id));
                                 row.append(&card);
                             }
@@ -2600,14 +2677,7 @@ impl App {
             action_slot(playback, None);
         }
         {
-            let id = item.id.clone();
-            action_slot(
-                playback,
-                Some(
-                    self.button("Play on…", move |app| app.open_settings(Some(id.clone())))
-                        .upcast_ref(),
-                ),
-            );
+            action_slot(playback, Some(self.play_menu(item).upcast_ref()));
         }
     }
     fn detail(self: &Rc<Self>, index: usize) -> gtk::Box {

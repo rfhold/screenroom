@@ -6,6 +6,12 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class NativeParityTest {
+    @Test fun pairingQrIncludesFourWhiteModulesOnEveryEdge() {
+        val matrix = qrMatrix(requireNotNull(pairingLink("https://example.test/signin", "1234-ABCD")))
+        assertEquals(matrix.width, matrix.height)
+        assertArrayEquals(intArrayOf(4, 4, matrix.width - 8, matrix.height - 8), matrix.enclosingRectangle)
+    }
+
     @Test fun dotProgressDistinguishesStartedAndCompletePlayback() {
         assertEquals(0, litDots(0, .5f))
         assertEquals(0, litDots(20, 0f))

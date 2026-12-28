@@ -2,14 +2,13 @@
 
 package org.screenroom.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -64,34 +63,47 @@ internal fun DevicePulse(playback: NativePlayback?, item: Title?, receive: suspe
 internal fun SendToDevice(item: Title) {
     val session = LocalAccount.current
     var open by remember(item.id) { mutableStateOf(false) }
-    Action("Play on another device", visible = "", icon = Symbol.SERVER) { open = true }
-    if (open) Dialog(onDismissRequest = { open = false }) {
-        Column(Modifier.background(LocalScreenroomColors.current.background).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Heading("Play on another device", small = true)
-            Label(item.title)
-            DeviceList(session, item)
-            Action("Close") { open = false }
+    var sending by remember(item.id) { mutableStateOf(false) }
+    var success by remember(item.id) { mutableStateOf("") }
+    val trigger = remember { FocusRequester() }
+    val keyboard = keyboardNavigation()
+    fun close() {
+        open = false
+        if (keyboard) trigger.requestFocus()
+    }
+    SuccessToast(success) { success = "" }
+    Action("Play on another device", Modifier.focusRequester(trigger), visible = "Play on…", icon = Symbol.SERVER) { open = true }
+    if (open) SettingsDialog("Play on…", { if (!sending) close() }) {
+        Label(item.title, muted = true)
+        DeviceList(session, item, onSending = { sending = it }) {
+            success = "Playback request sent."
+            close()
         }
+        Action("Cancel", enabled = !sending, quiet = true, click = ::close)
     }
 }
 
 @Composable
-internal fun DeviceList(session: AccountSession, item: Title? = null) {
+internal fun DeviceList(session: AccountSession, item: Title? = null, onSending: (Boolean) -> Unit = {}, sent: () -> Unit = {}) {
     val client = LocalCore.current.client
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val owner = remember(session, client) { session.revision }
     var view by remember { mutableStateOf<DeviceView?>(null) }
     var status by remember { mutableStateOf("") }
+    var success by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(lifecycle, revision, busy) {
+    LaunchedEffect(lifecycle, client, revision, busy) {
         if (busy) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 try {
-                    view = coreRequest { client.connect(deviceAction("list")) }
+                    val next = coreRequest { client.connect(deviceAction("list")) }
+                    currentCoroutineContext().ensureActive()
+                    if (owner != session.revision) break
+                    view = next
                     failed = false
                 } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed = true }
                 catch (e: Exception) { if (session.expired(e)) break; failed = true }
@@ -100,19 +112,27 @@ internal fun DeviceList(session: AccountSession, item: Title? = null) {
         }
     }
     fun send(action: DeviceAction) {
-        if (busy) return
+        if (busy || failed || owner != session.revision) return
         status = ""
         busy = true
+        onSending(true)
         scope.launch {
             try {
                 coreRequest { client.connect(action) }
-                status = if (action.operation in setOf("share", "allow", "revoke")) "Device updated." else "Command sent."
-            } catch (e: CancellationException) { throw e }
+                ensureActive()
+                if (owner != session.revision) return@launch
+                if (action.operation == "play") sent()
+                else success = if (action.operation in setOf("share", "allow", "revoke")) "Device updated." else "Command sent."
+            } catch (e: CancellationException) {
+                ensureActive()
+                status = "Command unconfirmed. Check device activity before retrying."
+            }
             catch (e: Exception) { if (!session.expired(e)) status = "Command unconfirmed. Check device activity before retrying." }
-            finally { busy = false }
+            finally { busy = false; onSending(false) }
         }
     }
-    if (status.isNotBlank()) Label(status)
+    SuccessToast(success) { success = "" }
+    if (status.isNotBlank()) Label(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     if (busy || view == null && !failed) DotActivity()
     if (failed) {
         Label("Could not refresh devices.")
@@ -123,41 +143,50 @@ internal fun DeviceList(session: AccountSession, item: Title? = null) {
     if (devices.isEmpty()) Label("No available devices. Open Screenroom on the other device.", muted = true)
     devices.forEach { device -> key(device.id) {
         val here = device.id == session.view.deviceId
-        val name = "${device.name} · ${device.userName}" + if (here) " · This device" else ""
-        if (item != null) Action(name, enabled = !busy, focusKey = device.id) {
+        val name = "${device.name} · ${device.userName} · ${device.id.take(6)}" + if (here) " · This device" else ""
+        if (item != null) SettingsRow(name, Symbol.SERVER, enabled = !busy, focusKey = device.id) {
             send(deviceAction("play", device.id, item = item.id))
         } else AccountCard {
-            Label(name)
+            SettingsRow(name, Symbol.SERVER)
             Label(if (device.sessionId.isBlank()) "Idle" else "${device.state} · ${device.activity()}", muted = true)
             if (device.userId == session.view.me?.id) {
                 if (session.view.me?.householdId?.isNotBlank() == true) {
                     Action("Shared device", checked = device.shared, enabled = !busy, focusKey = "share:${device.id}") {
                         send(deviceAction("share", device.id, if (device.shared) "off" else "on"))
                     }
-                    Action("Allow household control", checked = device.allowControl, enabled = !busy, focusKey = "allow:${device.id}") {
+                    if (device.shared) {
+                        Label(if (device.allowControl) "Household control stays on after you make this device personal. Turn it off separately."
+                            else "Household members can control shared devices. Make it personal to stop sharing control.", muted = true)
+                    } else Action("Allow household control", checked = device.allowControl, enabled = !busy, focusKey = "allow:${device.id}") {
                         send(deviceAction("allow", device.id, if (device.allowControl) "off" else "on"))
                     }
                 }
-                if (!here) ConfirmAction("Sign out device", !busy) { send(deviceAction("revoke", device.id)) }
+                if (!here) ConfirmAction("Sign out device", !busy, "Sign out of $name?") { send(deviceAction("revoke", device.id)) }
             }
             if (!here && device.sessionId.isNotEmpty()) key(device.sessionId) {
                 if (device.canControl) {
                     val paused = device.state == "paused"
-                    Action(if (paused) "Resume" else "Pause", enabled = !busy, focusKey = "pause:${device.id}") {
-                        send(deviceAction(if (paused) "resume" else "pause", device.id, session = device.sessionId))
-                    }
-                    listOf(-10, 10).forEach { delta ->
-                        Action(if (delta > 0) "Forward 10 seconds" else "Back 10 seconds", enabled = !busy, focusKey = "$delta:${device.id}") {
-                            send(deviceAction("seek", device.id, session = device.sessionId,
-                                position = remotePosition(device.positionMs.toLong() + delta * 1000, device.durationMs)))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Action(if (paused) "Resume" else "Pause", enabled = !busy, focusKey = "pause:${device.id}") {
+                            send(deviceAction(if (paused) "resume" else "pause", device.id, session = device.sessionId))
+                        }
+                        listOf(-10, 10).forEach { delta ->
+                            Action(if (delta > 0) "Forward 10 seconds" else "Back 10 seconds", enabled = !busy,
+                                icon = if (delta > 0) Symbol.RIGHT else Symbol.LEFT, visible = "10s", focusKey = "$delta:${device.id}") {
+                                send(deviceAction("seek", device.id, session = device.sessionId,
+                                    position = remotePosition(device.positionMs.toLong() + delta * 1000, device.durationMs)))
+                            }
                         }
                     }
                 }
                 if (device.canStop) {
-                    var message by remember { mutableStateOf("") }
-                    AccountField("Stop message", message) { message = it.take(300) }
-                    Action("Stop playback", enabled = !busy, focusKey = "stop:${device.id}") {
-                        send(deviceAction("stop", device.id, session = device.sessionId, message = message.trim()))
+                    EditAction("Stop playback", Symbol.CLOSE, !busy, "stop:${device.id}") { close ->
+                        var message by remember { mutableStateOf("") }
+                        Label("Stop ${device.title} on $name?")
+                        AccountField("Message (optional)", message) { message = it.take(300) }
+                        DialogButtons("Stop", !busy, close) {
+                            send(deviceAction("stop", device.id, session = device.sessionId, message = message.trim()))
+                        }
                     }
                 }
             }

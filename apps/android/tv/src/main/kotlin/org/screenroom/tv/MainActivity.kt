@@ -15,13 +15,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (!BuildConfig.DEBUG) initializeAppTelemetry("android-tv", BuildConfig.TELEMETRY_ENVIRONMENT)
         val options = launchOptions(BuildConfig.DEBUG, intent::getStringExtra)
         setContent {
             ScreenroomTheme {
                 BackHandler { if (!navigateBack()) finish() }
                 HomeScreen(television = true, endpoint = options.endpoint,
-                    settingsNamespace = options.namespace, debug = BuildConfig.DEBUG, registerBack = { navigateBack = it })
+                    settingsNamespace = options.namespace, debug = BuildConfig.DEBUG, registerBack = { navigateBack = it },
+                    onServerReady = { if (!BuildConfig.DEBUG) initializeAppTelemetry("android-tv", BuildConfig.TELEMETRY_ENVIRONMENT) })
             }
         }
     }

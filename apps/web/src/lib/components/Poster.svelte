@@ -3,8 +3,8 @@
   import RemoteImage from './RemoteImage.svelte';
   import DotIcon from './DotIcon.svelte';
   import { cardLabels } from '../core/card-labels';
-  let { item, heading, lazy = false, wide = false, landscape = false, detail = false }: {
-    item: Item; heading?: string; lazy?: boolean; wide?: boolean; landscape?: boolean; detail?: boolean;
+  let { item, heading, lazy = false, landscape = false, detail = false }: {
+    item: Item; heading?: string; lazy?: boolean; landscape?: boolean; detail?: boolean;
   } = $props();
 </script>
 
@@ -12,13 +12,13 @@
   <span class="cover">
     {#if detail}
       <DotIcon name={item.kind === 'Collection' ? 'libraries' : 'film'} tone="#9599a2" />
-    {:else if !wide}
+    {:else}
       <span class="art-title" aria-hidden="true">{heading ?? cardLabels(item).heading}</span>
     {/if}
   </span>
 {/snippet}
 
-<div class="poster" class:wide class:landscape>
+<div class="poster" class:landscape>
   <div class="art">
     {#if item.artwork}
       <RemoteImage art={item.artwork} {lazy}>{@render cover()}</RemoteImage>
@@ -30,7 +30,7 @@
       <span class="watch-dot" class:watched={item.watched} title={label}><i></i><i></i><i></i><span class="sr-only">{label}</span></span>
     {/if}
   </div>
-  {#if !wide && item.progress}<span class="progress level"><span style={`width: ${item.progress}%`}></span></span>{/if}
+  {#if item.progress}<span class="progress level"><span style={`width: ${item.progress}%`}></span></span>{/if}
 </div>
 
 <style>
@@ -38,8 +38,6 @@
   .art { position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: .625rem; background: var(--surface); container-type: inline-size; }
   .art::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff14; pointer-events: none; }
   .landscape .art { aspect-ratio: 16 / 9; }
-  .wide, .wide .art { height: 100%; }
-  .wide .art { border-radius: 0; }
   .cover {
     position: absolute;
     inset: 0;

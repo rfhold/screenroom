@@ -83,6 +83,7 @@
   }
   async function change(profile: string | null) {
     if (!connection || !known || busy) return;
+    if (!profile && !confirm('Unlink this Jellyfin profile? Playback will be unavailable until you link a profile.')) return;
     revokePlayback();
     const op = begin();
     known = false;

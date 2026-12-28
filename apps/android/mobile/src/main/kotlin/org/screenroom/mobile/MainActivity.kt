@@ -16,7 +16,6 @@ class MainActivity : ComponentActivity() {
     private var navigateBack: () -> Boolean = { false }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!BuildConfig.DEBUG) initializeAppTelemetry("android", BuildConfig.TELEMETRY_ENVIRONMENT)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -26,7 +25,8 @@ class MainActivity : ComponentActivity() {
             ScreenroomTheme {
                 BackHandler { if (!navigateBack()) finish() }
                 HomeScreen(endpoint = options.endpoint, settingsNamespace = options.namespace,
-                    debug = BuildConfig.DEBUG, registerBack = { navigateBack = it })
+                    debug = BuildConfig.DEBUG, registerBack = { navigateBack = it },
+                    onServerReady = { if (!BuildConfig.DEBUG) initializeAppTelemetry("android", BuildConfig.TELEMETRY_ENVIRONMENT) })
             }
         }
     }

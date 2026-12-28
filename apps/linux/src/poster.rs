@@ -275,60 +275,6 @@ pub fn sized(length: i32) -> i32 {
     length * ZOOM.get() / 100
 }
 
-pub fn resume_card(item: &Item, progress: Option<u8>) -> gtk::Overlay {
-    let overlay = artwork();
-    overlay.set_vexpand(false);
-    let column = crate::home::column(4);
-    column.set_width_request(sized(158));
-    column.set_height_request(sized(162) - 36);
-    column.set_margin_top(18);
-    column.set_margin_bottom(18);
-    column.set_margin_start(16);
-    column.set_margin_end(sized(108) + 10);
-    let episode = (item.kind == Kind::Episode)
-        .then(|| crate::presentation::episode_labels(&item.meta, false));
-    let title = episode
-        .as_ref()
-        .map(|labels| labels.primary.as_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&item.title);
-    let title = crate::home::label(title, "resume-title");
-    title.set_halign(gtk::Align::Fill);
-    title.set_max_width_chars(1);
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title.set_lines(2);
-    column.append(&title);
-    if let Some(episode) = episode {
-        column.append(&crate::home::label(&episode.number, "resume-meta"));
-    } else if item.year != 0 {
-        column.append(&crate::home::label(&item.year.to_string(), "resume-meta"));
-    }
-    if let Some(value) = progress.or(item.progress) {
-        let text = crate::home::label(&format!("{value}% complete"), "resume-meta");
-        text.set_valign(gtk::Align::End);
-        text.set_vexpand(true);
-        column.append(&text);
-        let bar = crate::dots::Level::new(f64::from(value) / 100.);
-        bar.set_margin_top(4);
-        column.append(&bar);
-    }
-    overlay.set_child(Some(&column));
-    if let Some(art) = &item.art {
-        let cover = picture(
-            crate::catalog::text(art, "file"),
-            &item.title,
-            sized(108),
-            sized(162),
-        );
-        cover.remove_css_class("portrait-placeholder");
-        cover.remove_css_class("artwork");
-        cover.set_halign(gtk::Align::End);
-        cover.set_valign(gtk::Align::Fill);
-        overlay.add_overlay(&cover);
-    }
-    watched(&overlay, item);
-    overlay
-}
 pub fn view_context(
     item: &Item,
     width: i32,

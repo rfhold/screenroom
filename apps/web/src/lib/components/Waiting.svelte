@@ -6,9 +6,9 @@
 <div class="waiting {shape}">
   {#if label}<p class="sr-only" role="status">{label}</p>{/if}
   {#if shape === 'shelves'}
-    {#each [6, 12] as count, row}
+    {#each [12, 12] as count}
       <span class="block title"></span>
-      <div class="cards" class:wide={!row}>{#each { length: count }}<span class="block"></span>{/each}</div>
+      <div class="cards">{#each { length: count }}<span class="block"></span>{/each}</div>
     {/each}
   {:else if shape === 'grid'}
     <div class="grid">{#each { length: 12 }}<div><span class="block poster-shape"></span><span class="block line"></span></div>{/each}</div>
@@ -42,7 +42,6 @@
   .poster-shape { aspect-ratio: 2 / 3; }
   .cards { display: flex; gap: var(--gap); overflow: hidden; margin-bottom: 2rem; }
   .cards .block { flex: none; width: var(--card); aspect-ratio: 2 / 3; }
-  .cards.wide .block { width: min(22rem, 85%); height: 11.5rem; aspect-ratio: auto; }
   .detail { display: grid; grid-template-columns: min(28%, 20rem) minmax(0, 1fr); gap: 1.25rem 4vw; align-items: center; }
   .rows .row { display: flex; justify-content: space-between; padding: .75rem 0; }
   .rows .row .line { margin: 0; }

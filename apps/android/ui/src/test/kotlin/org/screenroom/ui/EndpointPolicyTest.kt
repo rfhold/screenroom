@@ -39,9 +39,9 @@ class EndpointPolicyTest {
         assertEquals(UInt.MAX_VALUE, remotePosition(Long.MAX_VALUE, 0u))
     }
 
-    @Test fun defaultEndpointIsAllowedInBothBuildTypes() {
-        assertNull(endpointError(DEFAULT_API_ENDPOINT, true))
-        assertNull(endpointError(DEFAULT_API_ENDPOINT, false))
+    @Test fun noLaunchOverrideStartsWithoutAnEndpoint() {
+        assertNull(launchOptions(true) { null }.endpoint)
+        assertNull(launchOptions(false) { error("Release must not read extras") }.endpoint)
     }
 
     @Test fun debugAllowsOnlyExactLoopbackHttp() {

@@ -26,8 +26,17 @@ if (window.longSeason) {
   catalog.at(-1).progress = 40;
   catalog.push(...Array.from({ length: 23 }, (_, i) => title('Extra-' + i, 'Episode', 'Season')));
 }
-export const item = value => { records.set(value.id, value); return value; };
-export const getItem = async (id, context) => { window.calls.push(['get', id, context]); if (window.slowRead || id === window.slowId) await new Promise(resolve => { window.releaseRead = resolve; }); return catalog.find(x => x.id === id); };
+export const item = value => {
+  const mapped = 'progress_percent' in value ? { ...value, progress: value.progress_percent } : value;
+  records.set(mapped.id, mapped);
+  return mapped;
+};
+export const getItem = async (id, context) => {
+  window.calls.push(['get', id, context]);
+  if (window.slowRead || id === window.slowId) await new Promise(resolve => { window.releaseRead = resolve; });
+  const record = catalog.find(x => x.id === id);
+  return window.freshEpisode && id === 'Episode' ? item({ ...record, watched: true, progress_percent: 72 }) : record;
+};
 const api = {
  signIn: async ({ operation }) => operation === 'status'
    ? { mode: 'local', users: [{ id: 'viewer', display_name: 'Test viewer' }] }
@@ -49,9 +58,17 @@ const api = {
    return id === 'Season' ? { updated: 21, failed: 2 } : { updated: 1, failed: 0 };
  },
  next_episode: async () => null,
- list_libraries: async () => ({ libraries: [{ id: 'opaque-library', title: 'My library' }], next_page_token: '' }),
+ list_libraries: async () => {
+   if (window.holdLibraries) await new Promise(resolve => { window.releaseLibraries = resolve; });
+   return { libraries: [{ id: 'opaque-library', title: 'My library' }], next_page_token: '' };
+ },
  get_search_capabilities: async () => ({ sources: ['all'], types: ['Movie', 'Series', 'Episode'], methods: ['text', 'fuzzy', 'semantic'], maximum_query_length: 160 }),
- get_home: async () => [...window.watching ? [{ id: 'continue-watching', title: 'Continue watching', items: catalog.slice(0, 14).map(x => ({ ...x, id: x.id + '-watching', progress: 40 })) }] : [], { title: 'Recent', items: catalog.slice(0, 3) }],
+ get_home: async context => {
+   window.homeRequests ??= [];
+   window.homeRequests.push(context);
+   if (window.failHome) throw new Error('Unexpected Home request');
+   return [...window.watching ? [{ id: 'continue-watching', title: 'Continue watching', items: catalog.slice(0, 14).map(x => ({ ...x, id: x.id + '-watching', progress: 40 })) }] : [], { title: 'Recent', items: catalog.slice(0, 3) }];
+ },
  list_library_items: async (_context, page) => ({ items: catalog.slice(page.token ? 12 : 0, page.token ? 24 : 12), next_page_token: page.token ? '' : 'next' }),
  list_children: async (id, page) => {
    window.calls.push(['children', id, page.token]);
@@ -92,6 +109,60 @@ async function serve(t) {
   t.after(() => server.close());
   return `http://127.0.0.1:${server.httpServer.address().port}`;
 }
+
+test('Home and title reads overlap library discovery; episode selection keeps the loaded season', async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await chooseUser(page, 'Test viewer');
+  await page.addInitScript(() => {
+    window.calls = [];
+    window.holdLibraries = window.longSeason = true;
+    window.IntersectionObserver = class { observe() {} disconnect() {} };
+  });
+  await page.goto(`${origin}/?source_id=source`);
+  await page.waitForFunction(() => window.releaseLibraries && window.homeRequests?.length);
+  assert.deepEqual(await page.evaluate(() => window.homeRequests), [{ library_id: '', source_id: 'source' }]);
+  assert.equal(await page.locator('.poster-row').count(), 0);
+  await page.evaluate(() => window.releaseLibraries());
+  await page.locator('.poster-row').waitFor();
+  await page.goto(`${origin}/titles/Season?library=opaque-library&source_id=source&series=Show`);
+  await page.waitForFunction(() => window.releaseLibraries && window.calls.length === 2);
+  await page.evaluate(() => { window.holdLibraries = false; window.releaseLibraries(); });
+  const card = page.locator('.episodes .card').first();
+  await card.waitFor();
+  assert.equal(await card.locator('.watched').count(), 0);
+  assert.match(await card.getAttribute('aria-label'), /Playback progress 40%/);
+  assert.deepEqual(await page.evaluate(() => window.calls.filter(([kind]) => kind === 'get').map(call => call[1])), ['Show', 'Season']);
+  await page.evaluate(() => { window.calls = []; window.slowId = 'Episode'; window.freshEpisode = true; });
+  await card.click();
+  await page.waitForFunction(() => window.releaseRead && window.calls.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.calls.map(call => call[1]).sort()), ['Episode', 'Season', 'Show']);
+  await page.evaluate(() => window.releaseRead());
+  await page.getByRole('heading', { name: 'Episode', exact: true }).waitFor();
+  await card.locator('.watched').waitFor();
+  assert.match(await card.getAttribute('aria-label'), /Playback progress 72%/);
+  await page.locator('.episodes .card').nth(1).click();
+  await page.getByRole('heading', { name: 'Extra-0', exact: true }).waitFor();
+  assert.equal(await card.locator('.watched').count(), 1);
+  assert.match(await card.getAttribute('aria-label'), /Playback progress 72%/);
+  assert.equal(await page.evaluate(() => window.calls.some(([kind]) => kind === 'children')), false);
+});
+
+test('legacy browse routes skip Home even when its read would fail', async t => {
+  const origin = await serve(t);
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await chooseUser(page, 'Test viewer');
+  await page.addInitScript(() => { window.calls = []; window.homeRequests = []; window.failHome = true; });
+  for (const [query, name] of [['?screen=browse&library=opaque-library&title=Movie-0', 'Movie-0'], ['?screen=browse&kind=Movie', 'Movies']]) {
+    await page.goto(`${origin}/${query}`);
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.homeRequests), []);
+  }
+});
 
 test('direct episode, scoped Jellyfin confirmation, partial refresh and stale plan rejection', { timeout: 45_000 }, async t => {
   const origin = await serve(t);
@@ -402,7 +473,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 
   await page.goto(`${origin}/libraries/opaque-library`); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('library', 'main .card');
   for (const id of ['Show', 'Season', 'Movie-0']) {
     await page.goto(`${origin}/titles/${id}?library=opaque-library`); await walk(id, 'article.detail');
-    assert.equal(await page.locator('main details').count(), id === 'Movie-0' ? 1 : 0);
+    assert.equal(await page.getByRole('button', { name: 'Play on…' }).count(), id === 'Movie-0' ? 1 : 0);
     assert.equal(await page.getByRole('link', { name: /View on IMDb/ }).count(), 1);
   }
   await page.goto(`${origin}/search`); await page.getByRole('searchbox').fill('movie'); await page.locator('main .card').first().waitFor(); await everyTitle(); await walk('search', 'main .card');
@@ -413,6 +484,12 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 900, height: 700 
   await page.goto(origin);
   const shelf = page.locator('.poster-row').first();
   await shelf.locator('.card').first().focus();
+  const dimensions = await page.locator('.poster-row').evaluateAll(rows => rows.map(row => {
+    const { width, height } = row.querySelector('.art').getBoundingClientRect();
+    return [width, height, getComputedStyle(row).columnGap];
+  }));
+  assert.deepEqual(dimensions[0], dimensions[1]);
+  assert.equal(await shelf.locator('.progress span').first().evaluate(node => node.style.width), '40%');
   const offset = () => shelf.evaluate(e => e.scrollLeft);
   await page.getByRole('button', { name: 'More titles in Continue watching' }).click();
   await page.waitForFunction(() => document.querySelector('.poster-row').scrollLeft > 100);

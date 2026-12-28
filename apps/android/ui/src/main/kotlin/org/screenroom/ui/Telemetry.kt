@@ -5,7 +5,7 @@ import org.screenroom.core.recordPlaybackFirstFrame
 
 private var telemetryEnabled = false
 fun initializeAppTelemetry(platform: String, environment: String) {
-    telemetryEnabled = initializeClientTelemetry(platform, environment)
+    if (!telemetryEnabled) telemetryEnabled = initializeClientTelemetry(platform, environment)
 }
 
 internal fun recordAppFirstFrame(elapsedNanos: Long) {

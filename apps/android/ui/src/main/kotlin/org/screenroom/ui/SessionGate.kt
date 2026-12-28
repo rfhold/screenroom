@@ -39,12 +39,13 @@ internal fun AccountView.scopeChanged(next: AccountView) =
         me?.householdId != next.me?.householdId || me?.admin != next.me?.admin || me?.manager != next.me?.manager
 
 internal class AccountSession(private val client: Client, initial: AccountView, private val scope: CoroutineScope,
-    private val end: (String) -> Unit) {
+    private val end: (String) -> Unit, private val signOut: (Boolean) -> Unit) {
     var view by mutableStateOf(initial)
         private set
     var busy by mutableStateOf(false)
         private set
     var notice by mutableStateOf("")
+    var success by mutableStateOf("")
     var invitation by mutableStateOf("")
     var revision by mutableIntStateOf(0)
         private set
@@ -76,7 +77,7 @@ internal class AccountSession(private val client: Client, initial: AccountView, 
         scope.launch {
             try {
                 work()
-                notice = when (action) {
+                success = when (action) {
                     "approve" -> "Device approved."
                     "view" -> "Account refreshed."
                     else -> "Changes saved."
@@ -87,24 +88,29 @@ internal class AccountSession(private val client: Client, initial: AccountView, 
             }
             catch (e: Exception) {
                 if (!expired(e)) {
-                    if (action == "logout") end("Signed out here. Server revocation could not be confirmed.")
-                    else if (scopeChange) uncertainScope()
-                    else notice = "Could not confirm the change. Check current settings before trying again."
+                    if (scopeChange) uncertainScope()
+                    else notice = when (action) {
+                        "approve" -> "Approval unconfirmed. Check the device and request a new code if needed."
+                        "view" -> "Could not refresh your account. Check your connection and retry."
+                        else -> "Could not confirm the change. Check current settings before trying again."
+                    }
                 }
             } finally { busy = false }
         }
     }
     fun manage(action: AccountAction) = submit(action.operation, action.target) { reload(action) }
     fun approve(code: String) = submit("approve") { coreRequest { client.signIn(auth("approve", code.trim())) } }
-    fun logout() = submit("logout") { coreRequest { client.signIn(auth("logout")) }; end("") }
+    fun logout(manageServers: Boolean = false) {
+        if (!busy) signOut(manageServers)
+    }
 }
 
 @Composable
-internal fun AccountField(label: String, value: String, secret: Boolean = false, change: (String) -> Unit) {
+internal fun AccountField(label: String, value: String, secret: Boolean = false, modifier: Modifier = Modifier, change: (String) -> Unit) {
     val colors = LocalScreenroomColors.current
     var focused by remember { mutableStateOf(false) }
     Label(label, muted = true, size = 14)
-    BasicTextField(value, change, Modifier.fillMaxWidth().heightIn(min = if (LocalTelevision.current) 51.dp else 48.dp)
+    BasicTextField(value, change, modifier.fillMaxWidth().heightIn(min = if (LocalTelevision.current) 51.dp else 48.dp)
         .onFocusChanged { focused = it.isFocused }.dotControl(focused, outlined = true, plated = true)
         .padding(12.dp).semantics { contentDescription = label },
         singleLine = true, textStyle = BodyStyle.copy(color = colors.bright), cursorBrush = SolidColor(colors.cream),
@@ -114,42 +120,87 @@ internal fun AccountField(label: String, value: String, secret: Boolean = false,
 @Composable
 internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit,
     content: @Composable (String, String) -> Unit) {
-    val base = remember { Client(ClientConfig(endpoint, "", 15_000u)) }
+    val manage = LocalServer.current.manage
+    var retry by remember { mutableIntStateOf(0) }
+    val base = remember(endpoint, retry) { signInClient(endpoint) }
+    if (base == null) {
+        SideEffect { registerBack { false } }
+        SessionPanel {
+            Label(endpoint, muted = true)
+            Label("Could not open this server address.")
+            Action("Retry", icon = Symbol.REFRESH) { retry++ }
+            if (manage != null) Action("Manage servers", icon = Symbol.SERVER) { manage("") }
+        }
+        return
+    }
     DisposableEffect(base) { onDispose { base.cancelAll(); base.close() } }
     var signed by remember { mutableStateOf<SignInResult?>(null) }
     var message by remember { mutableStateOf("") }
     val identity = signed
     if (identity != null) {
+        val client = remember(base, identity) { createClientOrNull { base.withSession(identity.userId, identity.token) } }
+        if (client == null) {
+            LaunchedEffect(identity) {
+                if (signed === identity) {
+                    signed = null
+                    message = "Could not open the session. Check the server and sign in again."
+                }
+            }
+            return
+        }
         key(identity.userId) {
-            val client = remember { base.withSession(identity.userId, identity.token) }
             DisposableEffect(client) { onDispose { client.cancelAll(); client.close() } }
             val scope = rememberCoroutineScope()
             var account by remember { mutableStateOf<AccountSession?>(null) }
             var failed by remember { mutableStateOf(false) }
             var attempt by remember { mutableIntStateOf(0) }
+            var logout by remember { mutableStateOf<Boolean?>(null) }
             fun end(reason: String) { if (signed === identity) { signed = null; message = reason } }
-            LaunchedEffect(attempt) {
-                failed = false
-                try {
-                    val view = coreRequest { client.manage(accountAction("view")) }
-                    check(view.me?.id == identity.userId)
-                    account = AccountSession(client, view, scope, ::end)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    if (e is ClientException.Rpc && e.code == 16u) end("Session expired. Sign in again.")
-                    else failed = true
+            if (logout != null) {
+                SideEffect { registerBack { true } }
+                SessionPanel { Label("Signing out of $endpoint…"); DotActivity() }
+                LaunchedEffect(client) {
+                    val reason = try {
+                        coreRequest { client.signIn(auth("logout")) }
+                        ""
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        "Signed out here. Server revocation could not be confirmed."
+                    }
+                    if (signed === identity) {
+                        end(reason)
+                        if (logout == true) manage?.invoke(reason)
+                    }
                 }
-            }
-            val active = account
-            if (active != null) key(active.revision) {
-                CompositionLocalProvider(LocalAccount provides active) { content(identity.userId, identity.token) }
             } else {
-                SideEffect { registerBack { end(""); true } }
-                SessionPanel {
-                    if (!failed) Label("Loading account…") else {
-                        Label("Could not load your account.")
-                        Action("Retry") { attempt++ }
-                        Action("Back to sign in") { end("") }
+                LaunchedEffect(attempt) {
+                    failed = false
+                    try {
+                        val view = coreRequest { client.manage(accountAction("view")) }
+                        check(view.me?.id == identity.userId)
+                        account = AccountSession(client, view, scope, ::end) { logout = it }
+                    } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed = true }
+                    catch (e: Exception) {
+                        if (e is ClientException.Rpc && e.code == 16u) end("Session expired. Sign in again.")
+                        else failed = true
+                    }
+                }
+                val active = account
+                if (active != null) key(active.revision) {
+                    SuccessToast(active.success) { active.success = "" }
+                    CompositionLocalProvider(LocalAccount provides active) { content(identity.userId, identity.token) }
+                } else {
+                    SideEffect { registerBack { false } }
+                    SessionPanel {
+                        Label(endpoint, muted = true)
+                        if (!failed) Label("Loading account…") else {
+                            Label("Could not load your account.")
+                            Action("Retry") { attempt++ }
+                            ConfirmAction("Sign out", true, "Sign out of $endpoint?") { logout = false }
+                            if (manage != null) ConfirmAction("Manage servers", true, "Sign out of $endpoint to choose another server?") {
+                                logout = true
+                            }
+                        }
                     }
                 }
             }
@@ -159,8 +210,6 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
     var status by remember { mutableStateOf<SignInResult?>(null) }
     var pair by remember { mutableStateOf<SignInResult?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val tv = LocalTelevision.current
     fun enter(result: SignInResult) {
@@ -193,7 +242,7 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
     LaunchedEffect(pending, lifecycle) {
         if (pending == null) return@LaunchedEffect
         try {
-            val result = withTimeoutOrNull(pending.expiresIn.toLong() * 1000) {
+            val result = withTimeoutOrNull(pending.expiresIn.toLong().coerceIn(0, 300) * 1000) {
                 var approved: SignInResult? = null
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     while (isActive && approved == null) {
@@ -209,17 +258,30 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
             }
             if (result == null && pair === pending) { pair = null; message = "Code expired. Request a new code." }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { pair = null; message = "Could not confirm approval. Request a new code." }
+        catch (_: Exception) {
+            if (pair === pending) { pair = null; message = "Could not confirm approval. Request a new code." }
+        }
     }
     SessionPanel {
         val info = status
+        if (manage == null) SettingsRow(endpoint, Symbol.SERVER)
+        else SettingsRow(endpoint, Symbol.SERVER, value = "Servers", enabled = !busy || info == null) {
+            pair = null
+            manage("")
+        }
         if (message.isNotEmpty()) Label(message)
         when {
             pending != null -> {
-                Label("Open this address in a browser and approve this device:")
-                Label(pending.url)
-                Heading(pending.code)
-                Action("Cancel") { pair = null }
+                val link = remember(pending) { pairingLink(pending.url, pending.code) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (link != null) LocalQrCode(link)
+                    Column(Modifier.widthIn(max = 254.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Label(if (link != null) "Scan to sign in, or enter the code at this address:" else "Enter this code at:")
+                        Label(pending.url, size = 14)
+                        Heading(pending.code, small = true)
+                        Action("Cancel") { pair = null }
+                    }
+                }
             }
             info == null -> if (!busy) Action("Retry") { message = ""; send(auth("status")) }
             else -> {
@@ -230,11 +292,15 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
                             send(auth("select", user.id))
                         }
                     }
-                    Heading(if (info.needsAdmin) "Create first administrator" else "Join with an invitation", small = true)
-                    AccountField("Display name", name) { name = it }
-                    AccountField(if (info.needsAdmin) "Administrator claim" else "Invitation code", code, true) { code = it }
-                    Action("Create account", enabled = !busy && name.isNotBlank() && code.isNotBlank()) {
-                        send(auth("register", code.trim(), name.trim()))
+                    EditAction(if (info.needsAdmin) "Create first administrator" else "Join with an invitation",
+                        Symbol.PROFILE, !busy) { close ->
+                        var name by remember { mutableStateOf("") }
+                        var code by remember { mutableStateOf("") }
+                        AccountField("Display name", name) { name = it }
+                        AccountField(if (info.needsAdmin) "Administrator claim" else "Invitation code", code, true) { code = it }
+                        DialogButtons("Create account", !busy && name.isNotBlank() && code.isNotBlank(), close) {
+                            send(auth("register", code.trim(), name.trim()))
+                        }
                     }
                 } else if (info.needsAdmin) Label("Create the first administrator on the web before pairing.")
                 Action("Sign in with device code", enabled = !busy, primary = true) {
@@ -247,8 +313,8 @@ internal fun SessionGate(endpoint: String, registerBack: (() -> Boolean) -> Unit
 }
 
 @Composable
-private fun SessionPanel(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).safeDrawingPadding(),
+internal fun SessionPanel(content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).safeDrawingPadding().imePadding(),
         contentAlignment = androidx.compose.ui.Alignment.Center) {
         Column(Modifier.widthIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

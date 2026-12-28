@@ -1,6 +1,166 @@
 import { test, expect } from '@playwright/test';
 import { maintenanceServer } from './maintenance-server';
 import { bit, consumerWire, item, msg, nested, text, userId } from './public-consumer-wire';
+import { encode } from 'uqr';
+
+test('device QR contains only the public address and code; scans require approval and expire', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    await page.clock.install();
+    await page.setViewportSize({ width: 360, height: 740 });
+    const address = `${server.origin}/signin`;
+    const link = `${address}#pair=ABCD-1234`;
+    let approvals = 0;
+    await consumerWire(page, server.origin, call => {
+      if (call.method !== 'SignIn') return;
+      const action = nested(call, 1);
+      const op = action.get(1)?.toString();
+      if (op === 'status') return text(1, msg(text(1, 'local'), text(3, msg(text(1, userId), text(2, 'Viewer')))));
+      if (op === 'pair') return text(1, msg(text(4, 'private'), text(5, 'ABCD-1234'), text(6, address), bit(10, 300)));
+      if (op === 'approve') approvals++;
+    });
+    await page.goto(address);
+    await page.getByRole('button', { name: 'Use a device code' }).click();
+    const qr = page.getByLabel(/Scan to sign in/);
+    await expect(qr).toBeVisible();
+    const matrix = await qr.evaluate((node: HTMLCanvasElement) => {
+      const context = node.getContext('2d')!;
+      const modules = { length: node.width / 8 };
+      return Array.from(modules, (_, y) => Array.from(modules, (_, x) =>
+        context.getImageData(x * 8 + 4, y * 8 + 4, 1, 1).data[0] === 0));
+    });
+    expect(matrix).toEqual(encode(link, { border: 4, ecc: 'M' }).data);
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.goto(link);
+    await expect(page.getByText(/Sign in to review/)).toBeVisible();
+    await expect(page).toHaveURL(address);
+    await page.getByRole('button', { name: 'Cancel pairing' }).click();
+    await expect(page.getByText(/Sign in to review/)).toHaveCount(0);
+    await page.goto(server.origin + '/settings');
+    await page.goto(link);
+    await expect(page.getByText(/Sign in to review/)).toBeVisible();
+    await expect(page).toHaveURL(address);
+    await page.getByRole('button', { name: 'Viewer' }).click();
+    const code = page.getByLabel('Device code', { exact: true });
+    await expect(code).toHaveValue('ABCD-1234');
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.getByRole('dialog').getByRole('button', { name: 'Approve device' }).click();
+    await page.keyboard.press('Escape');
+    await expect(code).toHaveCount(0);
+    await page.getByRole('button', { name: 'Approve device' }).click();
+    await expect(code).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await page.evaluate(url => {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    }, link);
+    await expect(code).toHaveValue('ABCD-1234');
+    await expect(page).toHaveURL(`${server.origin}/settings`);
+    await page.clock.fastForward(301000);
+    await expect(code).toHaveCount(0);
+    expect(approvals).toBe(0);
+  } finally { await server.close(); }
+});
+
+test('Play on lists controllable peers for this title and restores focus after sending', async ({ page }) => {
+  const server = await maintenanceServer();
+  try {
+    const sent: string[] = [];
+    await consumerWire(page, server.origin, call => {
+      if (call.method === 'GetItem') return text(1, item('Film'));
+      if (call.method !== 'Connect') return;
+      const action = nested(call, 1);
+      if (action.get(1)?.toString() === 'list') return text(1, msg(
+        text(1, msg(text(1, 'abcdef-1'), text(2, 'TV'), bit(7))),
+        text(1, msg(text(1, '123456-2'), text(2, 'TV'), bit(7))),
+        text(1, msg(text(1, 'blocked'), text(2, 'Blocked'))),
+        text(1, msg(text(1, 'browser'), text(2, 'Here'), bit(7)))));
+      if (action.get(1)?.toString() === 'play') sent.push(`${action.get(2)}:${action.get(4)}`);
+    });
+    await page.goto(`${server.origin}/titles/Film?library=all`);
+    const play = page.getByRole('button', { name: 'Play on…' });
+    await play.click();
+    const chooser = page.getByRole('dialog', { name: /Film/ });
+    await expect(chooser).toBeVisible();
+    await expect(chooser).not.toContainText(/Here|Blocked|Recent playback/);
+    await expect(chooser.getByRole('button', { name: /TV · abcdef/ })).toBeVisible();
+    await chooser.getByRole('button', { name: /TV · 123456/ }).click();
+    await expect(chooser).toHaveCount(0);
+    await expect(play).toBeFocused();
+    expect(sent).toEqual(['123456-2:Film']);
+  } finally { await server.close(); }
+});
+
+test('history and device permissions display only confirmed changes, including after refresh', async ({ page }) => {
+  const server = await maintenanceServer();
+  let release!: () => void;
+  const refreshing = new Promise<void>(resolve => release = resolve);
+  try {
+    let accept = false, shared = false, waiting = false;
+    await consumerWire(page, server.origin, async call => {
+      if (!['Manage', 'Connect'].includes(call.method)) return;
+      const op = nested(call, 1).get(1)?.toString();
+      if (op === 'history' || op === 'allow') return false;
+      if (call.method === 'Manage') return text(1, msg(
+        text(1, msg(text(1, userId), text(2, 'Protocol user'), bit(5), text(6, 'house'))),
+        text(2, 'House'), text(6, 'browser')
+      ));
+      if (op === 'share') {
+        if (!accept) return false;
+        shared = true;
+      }
+      if (op === 'list') {
+        if (shared) { waiting = true; await refreshing; }
+        return text(1, msg(
+          text(1, msg(text(1, 'abcdef-1'), text(2, 'TV'), text(3, userId), bit(5, Number(shared)), bit(8), text(15, 'session'))),
+          text(1, msg(text(1, '123456-2'), text(2, 'TV'), text(3, userId)))));
+      }
+    });
+    await page.goto(`${server.origin}/settings`);
+    const history = page.getByLabel('Use household profile');
+    await history.click();
+    await expect(page.getByRole('alert')).toContainText('Change unconfirmed');
+    await expect(history).not.toBeChecked();
+    await page.getByRole('button', { name: 'Refresh account' }).click();
+    await expect(page.getByText('Account refreshed.')).toBeVisible();
+    await expect(history).not.toBeChecked();
+    await page.getByText('Devices and activity').click();
+    const device = page.getByRole('group', { name: /TV · abcdef/ });
+    await expect(page.getByRole('group', { name: /TV · 123456/ })).toBeVisible();
+    const share = device.getByLabel('Shared household device');
+    const allow = device.getByLabel('Allow household control');
+    for (const control of [share, allow]) {
+      await control.click();
+      await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Change unconfirmed');
+      await expect(control).not.toBeChecked();
+      await page.getByRole('button', { name: 'Refresh devices' }).click();
+      await expect(control).toBeEnabled();
+      await expect(control).not.toBeChecked();
+    }
+    let prompt = '';
+    page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+    await device.getByRole('button', { name: 'Sign out device' }).click();
+    expect(prompt).toBe('Sign out TV · abcdef?');
+    await device.getByRole('button', { name: /Stop playback/ }).click();
+    await expect(page.getByRole('dialog', { name: /Stop playback on TV · abcdef/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    accept = true;
+    await share.click();
+    await expect.poll(() => waiting).toBe(true);
+    await expect(share).not.toBeChecked();
+    await expect(share).toBeDisabled();
+    await expect(allow).toBeDisabled();
+    release();
+    await expect(share).toBeEnabled();
+    await expect(share).toBeChecked();
+    const effective = device.getByLabel('Household control is on while shared');
+    await expect(effective).toBeChecked();
+    await expect(effective).toBeDisabled();
+  } finally { release(); await server.close(); }
+});
 
 test('manager demotion removes private history even if the next device list fails', async ({ page }) => {
   const server = await maintenanceServer();
@@ -109,11 +269,19 @@ test('account selection, signed activity, approval, history switch and sign-out'
     await expect.poll(() => requests).toContain('pulse');
     await page.getByText('Devices and activity').click();
     await expect(page.getByText(/Television/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    const playback = page.getByRole('button', { name: 'Your profile' });
+    await playback.click();
+    await page.getByLabel('Audio language').fill('en');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(playback).toBeFocused();
+    expect(requests).toContain('defaults');
+    await page.getByRole('button', { name: 'Approve device' }).click();
     await page.getByLabel('Device code', { exact: true }).fill('1234-ABCD');
     page.once('dialog', dialog => dialog.accept());
-    await page.getByRole('button', { name: 'Approve device' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Approve device' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Device approved.' })).toBeVisible();
-    await page.getByLabel('Use household profile').check();
+    await page.getByLabel('Use household profile').click();
     await expect(page.getByText('Household watch history and playback')).toBeVisible();
     await page.getByRole('link', { name: 'Libraries', exact: true }).click();
     await expect(page.getByText('Shared films')).toBeVisible();
@@ -122,6 +290,7 @@ test('account selection, signed activity, approval, history switch and sign-out'
     expect(headers.every(value => value === `Bearer ${token}`)).toBe(true);
     expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]))).not.toContain(token);
     await page.getByRole('link', { name: 'Settings', exact: true }).click();
+    page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('button', { name: 'Viewer' })).toBeVisible();
     expect(requests.filter(op => op === 'logout')).toHaveLength(1);

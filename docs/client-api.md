@@ -49,6 +49,8 @@ Application icons, system glyphs, themes, protocol-control labels, and generic i
 
 Call `AccountService.SignIn` with `status` before personal reads. A device can request `pair`, show the returned code and URL, then `poll` with its private transaction while the user approves the code in a signed-in browser. Never put the polling secret or session token in a URL. Use `with_session` to construct a fresh client. Send its bearer token only to the configured origin, including artwork requests. Clear personal views, pending commands and caches on account changes. Revoke the session with `logout`.
 
+Pairing screens also render a QR code locally. It points to the sign-in page with the short approval code in the URL fragment (`/signin#pair=XXXX-XXXX`). The browser removes the fragment and asks the signed-in user to confirm the code. Scanning alone grants no access. The original five-minute expiry applies even if someone scans the code again.
+
 `Manage` returns role-scoped membership, playback defaults and library sync status. `Connect` publishes foreground device activity and returns pending commands. Use the current session ID for transport controls. Household managers can review household history and stop a session with a message. Other members can control shared devices or personal devices that explicitly allow control. Delivery requires an open app.
 Refresh invalidates core reads and requests fresh data. Shells report actual request outcomes, not synthetic counters or library-sync success.
 
@@ -62,7 +64,9 @@ bash scripts/backend.sh wait
 ```
 
 The [backend guide](backend.md#persistent-local-instance) defines dependencies, lifecycle ownership, model configuration, and non-destructive restart behavior.
-Native apps and standalone Web builds default to `https://preview-screenroom.holdenitdown.net`. Deployed Web builds use their own origin.
+Native apps start with an empty address field and remember the selected Screenroom server on the device.
+Switching servers requires a new sign-in. A connection failure leaves the selected address unchanged.
+Standalone Web builds default to `https://preview-screenroom.holdenitdown.net`. Deployed Web builds use their own origin.
 To use the local instance, set the platform's endpoint override. Use `http://127.0.0.1:50051` where the platform allows loopback HTTP; Apple and Android release builds require HTTPS.
 Public artwork URLs must use the configured API origin.
 Standalone client suites attach to the persistent descriptor; they do not start a substitute API server.

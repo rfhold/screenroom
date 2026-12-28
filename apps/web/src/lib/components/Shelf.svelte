@@ -10,7 +10,6 @@
     refresh: () => void;
   } = $props();
   const id = $props.id();
-  const wide = $derived(row.id === 'continue-watching');
   const grid = $derived(row.id === 'catalog');
   let shelf = $state<HTMLDivElement>();
   let previous = $state(false);
@@ -48,8 +47,8 @@
     <div class="row-error"><p role="alert">{row.readError}</p><button onclick={refresh}>Retry</button></div>
   {/if}
   {#if row.items.length}
-    <div bind:this={shelf} class:grid class:poster-row={!grid} class:wide onscroll={measure}>
-      {#each row.items as item (item.id)}<PosterCard {item} {wide} href={itemHref(location, item)} />{/each}
+    <div bind:this={shelf} class:grid class:poster-row={!grid} onscroll={measure}>
+      {#each row.items as item (item.id)}<PosterCard {item} href={itemHref(location, item)} />{/each}
     </div>
   {/if}
 </section>
@@ -75,7 +74,6 @@
     overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
-  .wide { grid-auto-columns: min(22rem, 85cqw); }
   @media (pointer: coarse) {
     header { margin-bottom: .75rem; min-height: 2rem; }
   }

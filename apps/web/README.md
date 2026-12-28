@@ -15,11 +15,13 @@ The client starts with an endpoint and timeout. After sign-in it creates a fresh
 
 ## Accounts and households
 
-Screenroom checks the server's sign-in mode before loading personal content. Open `/signin` to set up the first administrator with the server's claim code. Trusted local servers offer a user picker. Passkey registration requires a claim or invitation code. OIDC redirects to the configured provider and returns to `/signin`. Only the temporary OIDC verifier goes into session storage. Browser session tokens stay in memory, so a reload requires sign-in again.
+Screenroom checks the server's sign-in mode before loading personal content. Open `/signin` to set up the first administrator with the server's claim code. Trusted local servers offer a user picker. Passkey registration requires a claim or invitation code. OIDC redirects to the configured provider and returns to `/signin`. Session storage carries the temporary verifier and any pending device code and expiry across that redirect. Browser session tokens stay in memory, so a reload requires sign-in again.
+
+To pair a screen, choose **Use a device code**. Scan the locally generated QR code on another device or open the displayed address and enter the code under **Settings → Approve device**. Sign in if prompted, check that the codes match and confirm the account. The QR link prefills the code for up to five minutes. Cancel to discard it.
 
 In **Settings**, approve a device only when you recognize the code it displays. **Sign out** ends this session. Household managers can invite members and edit household defaults. Server administrators can manage accounts, change household assignments, and link personal Jellyfin profiles. To link the household profile, enable household history before opening **Jellyfin profile**. Switching history clears the current catalog and playback state.
 
-Device playback defaults override user preferences, which override household defaults. Use **Devices and activity** to inspect recent playback, share a device, allow control of a personal device, or control available sessions. Managers can stop household playback with a message. **Play on…** sends a title to an open device. The browser checks for commands every five seconds while visible.
+Under **Playback defaults**, open **This device**, **Your profile** or **Household** to edit a scope. Device playback defaults override user preferences, which override household defaults. Use **Devices and activity** to inspect recent playback, share a device, allow control of a personal device, or control available sessions. Managers can stop household playback with a message. Choose **Play on…** on a title and select an available device to send it there. The browser checks for commands every five seconds while visible.
 
 ## Playback
 

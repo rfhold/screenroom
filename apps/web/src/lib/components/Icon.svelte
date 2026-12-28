@@ -1,5 +1,9 @@
 <script module lang="ts">
   export const paths = {
+    devices: 'M13 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h15a2 2 0 0 1 2 2v2M9 17v4m-4 0h8m3-11h6v11h-6Z',
+    pair: 'M3 3h6v6H3ZM15 3h6v6h-6ZM3 15h6v6H3Zm12 0h2v2h-2Zm6 0v3m-6 3h6',
+    edit: 'm4 15 12-12 5 5L9 20l-6 1Zm9-9 5 5',
+    logout: 'M11 4H4v16h7m-1-8h12m-5-5 5 5-5 5',
     shows: 'M7 2l5 5 5-5M4 7h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V9q0-2 2-2Z',
     collections: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
     eye: 'M2 12q10-16 20 0-10 16-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',

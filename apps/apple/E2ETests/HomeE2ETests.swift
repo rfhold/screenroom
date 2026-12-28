@@ -213,6 +213,14 @@ final class HomeE2ETests: XCTestCase {
         XCTAssertTrue(episode.waitForExistence(timeout: 10), "The discovered season must contain an episode")
         let overview = app.buttons["season.overview"]
         XCTAssertTrue(overview.isSelected)
+        #if os(tvOS)
+        let seasonHeader = app.buttons["navigation.back"]
+        let synopsis = app.buttons["detail.synopsis"]
+        let entry = synopsis.exists && synopsis.isEnabled ? synopsis : seasonHeader
+        XCTAssertTrue(entry.wait(for: \.hasFocus, toEqual: true, timeout: 3))
+        XCTAssertGreaterThanOrEqual(seasonHeader.frame.minY, app.frame.minY)
+        XCTAssertLessThan(seasonHeader.frame.maxY, app.frame.minY + app.frame.height * 0.2)
+        #endif
         let episodeID = String(episode.identifier.dropFirst(5))
         activate(episode)
         XCTAssertTrue(app.buttons["breadcrumb.\(seriesID)"].exists)

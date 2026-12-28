@@ -22,12 +22,16 @@ const positions = new Map<string, {
 let restoring = '';
 let enterContent = false;
 export function savePages<T extends { id: string }>(key: string, value: PageSnapshot<T>) {
+  pages.delete(key);
   if (value.entries.length > 1000) return;
-  pages.delete(key); pages.set(key, value);
+  pages.set(key, value);
   while (pages.size > 8) pages.delete(pages.keys().next().value!);
 }
+export function visiblePages<T extends { id: string }>(key: string) {
+  return pages.get(key) as PageSnapshot<T> | undefined;
+}
 export function savedPages<T extends { id: string }>(key: string, viewKey = key): PageSnapshot<T> | undefined {
-  return restoring === viewKey ? pages.get(key) as PageSnapshot<T> | undefined : undefined;
+  return restoring === viewKey ? visiblePages<T>(key) : undefined;
 }
 export function rememberView(key: string) {
   const element = document.activeElement;

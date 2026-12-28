@@ -23,6 +23,8 @@ budget = source[source.index("struct OperationTimeout:"):
 fakes = tests[tests.index("private final class InvalidationProbe"):
               tests.index("private final class ProfileClient:")]
 home_start = source.index('            } else if screen == "Home" {')
+home_request = source[source.index('            if home && homeProfileRevision'):
+                      source.index('            if (libraries.isEmpty && capabilities == nil)')]
 home_body = source[home_start + len('            } else if screen == "Home" {'):
                    source.index('            } else if screen == "Library"', home_start)]
 home = r'''
@@ -39,7 +41,9 @@ home = r'''
         generation += 1
         let current = generation
         let requestedScope = SourceLibraryScope(sourceId: "", libraryId: "")
-''' + home_body + "\n    }\n}\n"
+        let home = true
+        let profileRevision = jellyfinProfile.revision
+''' + home_request + home_body + "\n    }\n}\n"
 
 stubs = r'''
 import Foundation

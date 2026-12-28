@@ -31,6 +31,10 @@ private final class DelayedClient: Client, @unchecked Sendable {
 }
 
 private final class LoopingClient: Client, @unchecked Sendable {
+    override func getHome(scope: SourceLibraryScope) async throws -> [HomeRow] { [] }
+    override func getSearchCapabilities() async throws -> SearchCapabilities {
+        SearchCapabilities(methods: [], types: [], sources: [], semanticDescription: "", maximumQueryLength: 100)
+    }
     init() { super.init(noHandle: NoHandle()) }
     required init(unsafeFromHandle handle: UInt64) { fatalError("LoopingClient is a test-only transport") }
     override func listLibraries(sourceId: String, page: Page) async throws -> LibraryPage {
@@ -450,10 +454,25 @@ private struct CatalogStateTests {
 
     @MainActor
     static func operationRegressions() async throws {
-        for (delays, expectedCancellation, absent) in [
-            (["libraries": Duration.milliseconds(60), "capabilities": .milliseconds(60)], "capabilities", "home"),
-            (["item:movie": .milliseconds(60), "credits": .milliseconds(60)], "credits", "unused"),
-            (["item:movie": .milliseconds(10), "credits": .milliseconds(10), "children": .milliseconds(200)], "children", "unused")
+        for item in [nil, "season"] as [String?] {
+            let keys = item == nil ? ["libraries", "capabilities", "home"] : ["item:season", "credits", "children"]
+            let probe = ReadProbe(Dictionary(uniqueKeysWithValues: keys.map { ($0, Duration.milliseconds(200)) }))
+            let store = CatalogStore(client: TimedClient(probe), operationTimeout: .milliseconds(350))
+            let start = ContinuousClock.now
+            await store.load(screen: "Home", library: "all", itemID: item)
+            let calls = await probe.calls
+            precondition(keys.allSatisfy(calls.contains) && store.error.isEmpty && !store.loading)
+            print("Concurrent \(keys) completed in \(ContinuousClock.now - start)")
+        }
+        let failedItem = ReadProbe(["item:bad": .milliseconds(40), "credits": .seconds(2), "children": .seconds(2)], failures: ["item:bad"])
+        let failedStore = CatalogStore(client: TimedClient(failedItem))
+        await failedStore.load(screen: "Home", library: "all", itemID: "bad")
+        let cancelledReads = await failedItem.cancelled
+        precondition(Set(cancelledReads) == ["credits", "children"] && !failedStore.error.isEmpty)
+        for (delays, expectedCancellation) in [
+            (["libraries": Duration.milliseconds(60), "capabilities": .milliseconds(200)], "capabilities"),
+            (["item:movie": .milliseconds(60), "credits": .milliseconds(200)], "credits"),
+            (["item:movie": .milliseconds(10), "credits": .milliseconds(10), "children": .milliseconds(200)], "children")
         ] {
             let probe = ReadProbe(delays)
             let store = CatalogStore(client: TimedClient(probe), operationTimeout: .milliseconds(100))
@@ -463,7 +482,7 @@ private struct CatalogStateTests {
             await store.load(screen: "Home", library: "movies", itemID: bootstrap ? nil : "movie")
             let calls = await probe.calls; let cancelled = await probe.cancelled
             precondition(store.error.contains("timed out") && !store.loading && store.detail == nil && store.credits.isEmpty && store.children.isEmpty)
-            precondition(cancelled == [expectedCancellation] && !calls.contains(absent))
+            precondition(cancelled == [expectedCancellation])
             if !bootstrap { precondition(calls.contains("children") && calls.contains("credits")) }
             precondition(ContinuousClock.now - started < .seconds(1))
             try await Task.sleep(for: .milliseconds(150))

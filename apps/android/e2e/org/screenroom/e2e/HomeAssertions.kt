@@ -66,7 +66,8 @@ internal fun <T> withClient(block: suspend (Client) -> T): T = runBlocking(Dispa
 
 private fun accountNamespace(prefix: String) = withClient { client ->
     val view = client.manage(AccountAction("view", "", "", false, null, ""))
-    "$prefix-${argument("SCREENROOM_API_ENDPOINT").hashCode()}-${requireNotNull(view.me).id}-${view.sharedHistory}"
+    org.screenroom.ui.accountSettingsNamespace(prefix, argument("SCREENROOM_API_ENDPOINT"), requireNotNull(view.me).id,
+        view.sharedHistory, launchOverride = true)
 }
 
 private fun discover(): RealSelection = withClient { client ->

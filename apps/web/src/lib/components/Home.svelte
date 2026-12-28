@@ -64,7 +64,7 @@
     return () => { cancel(); clearInterval(interval); document.removeEventListener('visibilitychange', visibility); };
   });
   import { categories } from '../core/navigation';
-  import { rememberView, restoreView, returning, viewReady, clearViews, invalidatePages, savePages, savedPages } from '../core/view-history';
+  import { rememberView, restoreView, returning, viewReady, clearViews, invalidatePages, savePages, savedPages, visiblePages } from '../core/view-history';
   import { registerPlayback } from '../core/playback-lifecycle';
   import { focusControl, moveFocus, remoteKey, returnToContent, selectControl } from '../core/remote';
   import { numberedChildren } from '../core/card-labels';
@@ -75,7 +75,7 @@
   import LoadMore from './LoadMore.svelte';
   import { OwnedReads } from '../core/owned-reads';
   import { MetadataOperation, MetadataCancelled } from '../core/operation.mjs';
-  import { href, itemHref, personHref, libraryHref, readLocation, resolveLocation, grantPlayback, consumePlayback, retainPlaybackIntent, clearPlaybackIntent, safeReturn, type Location } from '../core/navigation';
+  import { href, itemHref, personHref, libraryHref, readLocation, loadRoute, grantPlayback, consumePlayback, retainPlaybackIntent, clearPlaybackIntent, safeReturn, type Location } from '../core/navigation';
   import PlaybackScreen from './PlaybackScreen.svelte';
   import type { SearchCapabilities } from '../../../../../target/client-core/wasm/screenroom_client_core';
   import PosterCard from './PosterCard.svelte';
@@ -126,6 +126,7 @@
   let watchMessage = $state('');
   let watchSuccess = $state<boolean>();
   const seasonDepths = new Map<string, number>();
+  let seasonView: { key: string; season: string } | undefined;
   let selectingEpisode = $state(false);
   let row = $state<HTMLDivElement>();
   let frameWidth = $state(0);
@@ -213,6 +214,7 @@
     else if (navigation.type === 'link' || seasonReturn === navigation.from.url.pathname + navigation.from.url.search || (navigation.to?.url.pathname.startsWith('/play/') && !navigation.from.url.pathname.startsWith('/play/')) || (page.state as { filter?: boolean }).filter) depth++;
   });
   beforeNavigate(navigation => {
+    if (navigation.to?.url.pathname === '/signin' && navigation.to.url.hash.startsWith('#pair=')) return;
     if (!navigation.shallow && navigation.to?.url.href !== navigation.from?.url.href) {
       retainPlaybackIntent(navigation.to ? navigation.to.url.pathname + navigation.to.url.search : '');
       if (navigation.from) rememberView(navigation.from.url.pathname + navigation.from.url.search);
@@ -298,12 +300,16 @@
     const key = remoteKey(event);
     if (!key) return;
     keyboard = true;
-    const dialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+    const dialog = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).at(-1);
     const active = document.activeElement;
     if (key === 'Back') {
       event.preventDefault();
       if (event.repeat) return;
-      if (dialog) { history.back(); return; }
+      if (dialog) {
+        if (dialog.hasAttribute('data-sheet')) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+        else history.back();
+        return;
+      }
       const disclosure = active?.closest('details[open]');
       if (disclosure instanceof HTMLDetailsElement) {
         disclosure.open = false;
@@ -375,15 +381,23 @@
       if (refreshing) c.invalidate_reads();
       const prefs = await loadSettings(operation);
       const sourceId = url.searchParams.get('source_id') ?? prefs.scope?.source_id ?? '';
-      const [availableRecords, capabilities] = await operation.read(() => Promise.all([
+      const viewKey = url.pathname + url.search;
+      const restoringHome = homeScope?.library_id === '' && homeScope.source_id === sourceId && returning(viewKey);
+      const inlineSeason = selectingEpisode && !refreshing && !watchBusy && location.path.at(-1)?.kind === 'Season'
+        ? location : undefined;
+      const [availableRecords, capabilities, route, home] = await operation.read(() => Promise.all([
         collectPages(async page => { const response = await c.list_libraries(sourceId, page); return { entries: response.libraries, next_page_token: response.next_page_token }; }, undefined, entry => entry.id, operation),
         operation.read(() => c.get_search_capabilities()),
+        loadRoute(url, prefs, operation, inlineSeason),
+        url.pathname === '/' && readLocation(url, []).screen === 'home' && !restoringHome
+          ? observeOperation('home', traceParent => operation.read(() => c.get_home(scope('all', sourceId), traceParent)))
+          : undefined,
       ]));
       const available = [{ id: 'all', title: 'All libraries' }, ...availableRecords];
       operation.check();
       if (current !== generation) return;
       configure(available, capabilities);
-      const next = await resolveLocation(url, operation);
+      const next = readLocation(route.url, route.selected);
       operation.check();
       if (current !== generation) return;
       const context = scope(next.library.id, next.sourceId);
@@ -412,10 +426,10 @@
         }
       }
       if (next.screen === 'home') {
-        if (sameHome && returning(url.pathname + url.search)) {
+        if (restoringHome && sameHome) {
           rows = homeRows;
         } else {
-          const response = await observeOperation('home', traceParent => operation.read(() => c.get_home(context, traceParent)));
+          const response = home ?? await observeOperation('home', traceParent => operation.read(() => c.get_home(context, traceParent)));
           operation.check();
           rows = response.map(row => ({ id: row.id, title: row.title, readError: row.read_error ? progressError(row.read_error) : '', items: row.items.map(record => { operation.check(); return item(record); }) }));
         }
@@ -428,7 +442,6 @@
           const response = await observeOperation('catalog', traceParent => reads.read(() => next.path.length ? owned.list_children(next.path.at(-1)!.id, page, context, traceParent) : owned.list_library_items(context, page, traceParent)));
           return { entries: response.items, next_page_token: response.next_page_token };
         }, isCurrent);
-        const viewKey = url.pathname + url.search;
         const parent = next.path.at(-1);
         const seasonKey = parent?.kind === 'Season' ? JSON.stringify([context.source_id, context.library_id, parent.id]) : undefined;
         const depth = seasonKey ? seasonDepths.get(seasonKey) ?? 1 : 1;
@@ -436,16 +449,29 @@
           const value = pages.snapshot();
           savePages(viewKey, value);
           if (seasonKey) {
+            seasonView = { key: viewKey, season: seasonKey };
             seasonDepths.delete(seasonKey);
             seasonDepths.set(seasonKey, value.seen.length);
             if (seasonDepths.size > 32) seasonDepths.delete(seasonDepths.keys().next().value!);
           }
         }
-        const snapshot = refreshing ? undefined : savedPages<Parameters<typeof item>[0]>(viewKey);
-        if (snapshot) pages.restore(snapshot);
+        const visible = inlineSeason && seasonView && seasonView.season === seasonKey && next.title?.kind === 'Episode'
+          ? visiblePages<Parameters<typeof item>[0]>(seasonView.key) : undefined;
+        const snapshot = refreshing ? undefined : visible?.entries.some(entry => entry.id === next.title?.id)
+          ? visible : savedPages<Parameters<typeof item>[0]>(viewKey);
+        const episode = next.title?.kind === 'Episode' ? next.title : undefined;
+        if (snapshot) {
+          pages.restore(snapshot);
+          if (episode) {
+            pages.entries = pages.entries.map(entry => entry.id === episode.id
+              ? { ...entry, watched: episode.watched ?? null, progress_percent: episode.progress ?? null }
+              : entry);
+          }
+        }
         let disposed = false;
         cancelPages = () => { if (disposed) return; disposed = true; pages.cancel(); reads.dispose(); };
-        const display = () => pages.entries.map(item).filter(record => (next.path.length || !record.parent) && (!next.category || next.category === record.kind));
+        const display = () => pages.entries.map(entry => snapshot && episode?.id === entry.id ? episode : item(entry))
+          .filter(record => (next.path.length || !record.parent) && (!next.category || next.category === record.kind));
         loadMore = async () => {
           if (!isCurrent() || pages.loading || !pages.more) return;
           loadingMore = true; pageError = '';

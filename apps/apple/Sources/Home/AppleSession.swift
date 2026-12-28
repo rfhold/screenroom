@@ -41,17 +41,61 @@ final class AppleSession {
     private(set) var devices: DeviceView?
     private(set) var busy = false
     private(set) var message = ""
+    private(set) var notice = ""
+    private(set) var deviceError = ""
+    private var noticeTask: Task<Void, Never>?
+    private var pairDeadline = ContinuousClock.now
     private(set) var invitation = ""
     private var service: Client?
     private var token = ""
     private var generation = 0
     private var deviceRevision = 0
     private var accountRevision = 0
-    private var bootstrap = CatalogStore(signInOnly: true)
+    private var bootstrap: CatalogStore?
+    private(set) var servers = Servers()
+    private(set) var managingServers = false
+    var endpoint: String? { Servers.overrideAddress ?? servers.selected }
+    var canChooseServer: Bool { Servers.overrideAddress == nil }
+
+    init() {
+        if canChooseServer {
+            do { servers = try Servers.read() }
+            catch { message = "Couldn’t restore your server list. Check the app’s saved settings." }
+        }
+        if let endpoint { bootstrap = CatalogStore(signInOnly: true, server: endpoint) }
+        else { managingServers = true }
+    }
+
+    func showServers() {
+        guard canChooseServer, catalog == nil, !busy else { return }
+        cancelPair()
+        message = ""
+        managingServers = true
+    }
+
+    func updateServer(_ address: String, remove: Bool = false) {
+        guard canChooseServer, catalog == nil, !busy, managingServers else { return }
+        do {
+            let previous = endpoint
+            servers = try servers.updating(address, remove: remove)
+            message = ""
+            if previous != endpoint {
+                generation += 1
+                status = nil
+                pairing = nil
+                bootstrap = endpoint.map { CatalogStore(signInOnly: true, server: $0) }
+            }
+            if !remove { managingServers = false }
+        } catch let error as URLError where error.code == .badURL {
+            message = "Enter an HTTPS server address without a path or credentials."
+        } catch {
+            message = "Couldn’t save the server list. Check storage or remove an unused server."
+        }
+    }
     var canLink: Bool { account?.me?.admin == true }
 
     func authenticate(_ action: SignInAction) async {
-        guard !busy, catalog == nil else { return }
+        guard !busy, catalog == nil, !managingServers, let bootstrap else { return }
         guard let client = bootstrap.client else { message = bootstrap.error; return }
         let current = generation
         busy = true
@@ -66,9 +110,9 @@ final class AppleSession {
                 status = result
             case "pair":
                 guard !result.transaction.isEmpty, !result.code.isEmpty, result.expiresIn > 0,
-                      let url = URLComponents(string: result.url), url.host != nil, url.user == nil, url.query == nil, url.fragment == nil,
-                      url.password == nil, url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host ?? ""))
+                      PairingLink.payload(address: result.url, code: result.code) != nil
                 else { throw SessionError.invalid }
+                pairDeadline = ContinuousClock.now.advanced(by: .seconds(min(300, Int(result.expiresIn))))
                 pairing = result
             default: try await start(result, client: client, current: current)
             }
@@ -81,15 +125,17 @@ final class AppleSession {
     private enum SessionError: Error { case invalid }
 
     func poll(_ pair: SignInResult) async {
-        guard let client = bootstrap.client else { return }
+        guard let client = bootstrap?.client else { return }
         let current = generation
-        let deadline = ContinuousClock.now.advanced(by: .seconds(Int(pair.expiresIn)))
+        let deadline = pairDeadline
         do {
             while ContinuousClock.now < deadline {
                 try await Task.sleep(for: .seconds(3))
                 guard generation == current, pairing?.transaction == pair.transaction else { return }
+                guard ContinuousClock.now < deadline else { throw SessionError.invalid }
                 let result = try await client.signIn(action: .request("poll", transaction: pair.transaction))
                 guard generation == current, !Task.isCancelled, pairing?.transaction == pair.transaction else { return }
+                guard ContinuousClock.now < deadline else { throw SessionError.invalid }
                 if !result.token.isEmpty {
                     try await start(result, client: client, current: current)
                     return
@@ -107,6 +153,13 @@ final class AppleSession {
         generation += 1
         busy = false
         pairing = nil
+    }
+
+    func expirePair(_ pair: SignInResult) async {
+        do { try await Task.sleep(until: pairDeadline, clock: .continuous) } catch { return }
+        guard !Task.isCancelled, pairing?.transaction == pair.transaction else { return }
+        cancelPair()
+        message = "This code expired. Request a new code."
     }
 
     private func start(_ result: SignInResult, client: Client, current: Int) async throws {
@@ -131,19 +184,20 @@ final class AppleSession {
             account?.me?.householdId != me.householdId {
             let effective = view.sharedHistory ? view.sharedUserId : me.id
             guard !effective.isEmpty else { throw SessionError.invalid }
-            let next = CatalogStore(account: (me.id, token, effective))
+            let next = CatalogStore(account: (me.id, token, effective), server: endpoint)
             guard next.client != nil, next.profileClient != nil else { throw SessionError.invalid }
             catalog?.invalidate()
             catalog = next
             deviceRevision += 1
             devices = nil
+            deviceError = ""
             invitation = ""
         }
         account = view
         if !view.invitation.isEmpty { invitation = view.invitation }
     }
 
-    func signOut(expired: Bool = false) async {
+    func signOut(expired: Bool = false, chooseServer: Bool = false) async {
         let previous = service
         generation += 1
         let current = generation
@@ -153,13 +207,16 @@ final class AppleSession {
         account = nil
         service = nil
         devices = nil
+        deviceError = ""
+        noticeTask?.cancel()
+        notice = ""
         status = nil
         pairing = nil
         invitation = ""
         token = ""
         message = ""
         busy = true
-        bootstrap = CatalogStore(signInOnly: true)
+        bootstrap = CatalogStore(signInOnly: true, server: endpoint)
         var uncertain = false
         if !expired, let previous {
             do { _ = try await previous.signIn(action: .request("logout")) }
@@ -167,7 +224,9 @@ final class AppleSession {
         }
         guard current == generation else { return }
         busy = false
-        await authenticate(.request("status"))
+        if chooseServer && canChooseServer { managingServers = true }
+        else { await authenticate(.request("status")) }
+        guard current == generation else { return }
         if expired { message = "Session expired. Sign in again." }
         if uncertain { message = "Signed out here. The server did not confirm device revocation." }
     }
@@ -178,8 +237,18 @@ final class AppleSession {
         } else { self.message = message }
     }
 
-    func change(_ action: AccountAction) async {
-        guard !busy, let service else { return }
+    private func notify(_ text: String) {
+        noticeTask?.cancel()
+        notice = text
+        noticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.notice = ""
+        }
+    }
+
+    @discardableResult
+    func change(_ action: AccountAction) async -> Bool {
+        guard !busy, let service else { return false }
         accountRevision += 1
         let current = generation
         busy = true
@@ -187,30 +256,35 @@ final class AppleSession {
         defer { if generation == current { busy = false } }
         do {
             let result = try await service.manage(action: action)
-            guard generation == current else { return }
+            guard generation == current else { return false }
             try install(result, token: token, reset: action.operation == "profile" && action.target == account?.me?.id)
-            if action.operation != "view" { message = "Saved." }
+            notify(action.operation == "view" ? "Account refreshed." : "Saved.")
+            return true
         } catch {
-            guard generation == current else { return }
+            guard generation == current else { return false }
             if action.operation == "history" || action.operation == "move" && action.target == account?.me?.id {
                 await signOut()
             } else {
                 await failure(error, message: "Couldn’t confirm this change. Refresh the account before another attempt.")
             }
+            return false
         }
     }
 
-    func approve(_ code: String) async {
-        guard !busy, let service else { return }
+    func approve(_ code: String) async -> Bool {
+        guard !busy, let service else { return false }
         let current = generation
         busy = true
         message = ""
         defer { if current == generation { busy = false } }
         do {
             _ = try await service.signIn(action: .request("approve", code: code))
-            if current == generation { message = "Device approved." }
+            guard current == generation else { return false }
+            notify("Device approved.")
+            return true
         } catch {
             if current == generation { await failure(error, message: "Couldn’t confirm device approval. Check the other device.") }
+            return false
         }
     }
 
@@ -222,27 +296,34 @@ final class AppleSession {
             let result = try await service.connect(action: .request("list"))
             guard current == deviceRevision, !Task.isCancelled else { return }
             devices = result
+            deviceError = ""
         } catch {
             guard current == deviceRevision, !Task.isCancelled else { return }
             devices = nil
-            await failure(error, message: "Couldn’t load devices and history.")
+            deviceError = "Couldn’t load devices and history. Check your connection and retry."
+            if let error = error as? ClientError, case .Rpc(let code, _) = error, code == 16 {
+                await signOut(expired: true)
+            }
         }
     }
 
-    func send(_ action: DeviceAction) async {
-        guard !busy, let service else { return }
+    @discardableResult
+    func send(_ action: DeviceAction) async -> Bool {
+        guard !busy, let service else { return false }
         let current = generation
         busy = true
         message = ""
         defer { if current == generation { busy = false } }
         do {
             _ = try await service.connect(action: action)
-            guard generation == current else { return }
-            message = ["revoke", "allow", "share"].contains(action.operation) ? "Saved." : "Command sent."
+            guard generation == current else { return false }
+            notify(["revoke", "allow", "share"].contains(action.operation) ? "Saved." : "Command sent.")
             await refreshDevices()
+            return generation == current
         } catch {
-            guard generation == current else { return }
+            guard generation == current else { return false }
             await failure(error, message: "Couldn’t confirm the request. Check the device before another attempt.")
+            return false
         }
     }
 
@@ -274,51 +355,68 @@ struct AccountRoot: View {
         Group {
             if let store = session.catalog {
                 HomeView(store: store).id(ObjectIdentifier(store))
+                    .overlay(alignment: .bottom) { AccountNotice() }
+            } else if session.managingServers {
+                ServerPicker(session: session)
             } else {
                 SignInScreen(session: session)
             }
         }
         .environment(session)
-        .task { await session.authenticate(.request("status")) }
+        .task(id: session.managingServers) {
+            if !session.managingServers && session.status == nil {
+                await session.authenticate(.request("status"))
+            }
+        }
     }
 }
 
 private struct SignInScreen: View {
     let session: AppleSession
-    @State private var name = ""
-    @State private var code = ""
+    @State private var registering = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
                 DotGlyph(symbol: "play.fill", size: 66)
                 Text("Sign in to Screenroom").font(ScreenroomTheme.heading)
+                if let address = session.endpoint, !address.isEmpty, !session.canChooseServer {
+                    Text(address).font(ScreenroomTheme.caption)
+                }
+                if let address = session.endpoint, session.canChooseServer, session.pairing == nil {
+                    Button { session.showServers() } label: {
+                        HStack {
+                            Label(address, systemImage: "server.rack").lineLimit(2)
+                            Image(systemName: "chevron.down")
+                        }
+                        .font(ScreenroomTheme.caption)
+                    }
+                    .buttonStyle(DotButtonStyle(kind: .link))
+                    .accessibilityIdentifier("server.manage")
+                    .accessibilityHint("Switch or manage servers")
+                }
                 if let pair = session.pairing {
-                    Text("Open this address in a browser and approve this device.")
-                    Text(pair.url).font(ScreenroomTheme.body).privacySensitive()
-                    Text(pair.code).font(ScreenroomTheme.heading.monospaced()).privacySensitive()
+                    PairingCode(address: pair.url, code: pair.code)
                     Button("Cancel") { session.cancelPair() }
                         .task(id: pair.transaction) { await session.poll(pair) }
+                        .task(id: pair.transaction) { await session.expirePair(pair) }
                 } else if let status = session.status {
                     if status.mode == "local" {
                         ForEach(status.users, id: \.id) { user in
                             Button(user.displayName) { Task { await session.authenticate(.request("select", code: user.id)) } }
                                 .accessibilityIdentifier("signin.user.\(user.id)")
                         }
-                        Text(status.needsAdmin ? "Create the first administrator" : "Join with an invitation")
-                        TextField("Your name", text: $name)
-                        SecureField(status.needsAdmin ? "Administrator claim code" : "Invitation code", text: $code)
-                        Button("Create account") {
-                            let request = SignInAction.request("register", name: name, code: code)
-                            code = ""
-                            Task { await session.authenticate(request) }
-                        }.disabled(name.isEmpty || code.isEmpty)
+                        let title = status.needsAdmin ? "Create the first administrator" : "Join with an invitation"
+                        Button(title) { registering = true }
+                            .sheet(isPresented: $registering) {
+                                RegistrationSheet(title: title, needsAdmin: status.needsAdmin)
+                            }
                     } else {
                         Text(status.mode == "oidc" ? "Use your organization’s sign-in page." : "Use your passkey in a browser.")
                     }
-                    Button("Get a device code") {
+                    Button {
                         Task { await session.authenticate(.request("pair", name: AppleSession.platform)) }
-                    }
+                    } label: { Label("Get a device code", systemImage: "qrcode") }
                 } else if !session.busy {
                     Button("Retry") { Task { await session.authenticate(.request("status")) } }
                         .accessibilityIdentifier("core.retry")
@@ -338,5 +436,25 @@ private struct SignInScreen: View {
         .buttonStyle(DotButtonStyle())
         .font(ScreenroomTheme.body)
         .foregroundStyle(ScreenroomTheme.text)
+    }
+}
+
+private struct RegistrationSheet: View {
+    @Environment(AppleSession.self) private var session
+    let title: String
+    let needsAdmin: Bool
+    @State private var name = ""
+    @State private var code = ""
+
+    var body: some View {
+        AccountSheet(title: title) {
+            AccountField(label: "Your name", text: $name)
+            SecureField(needsAdmin ? "Administrator claim code" : "Invitation code", text: $code)
+            Button("Create account") {
+                let request = SignInAction.request("register", name: name, code: code)
+                code = ""
+                Task { await session.authenticate(request) }
+            }.disabled(name.isEmpty || code.isEmpty)
+        }
     }
 }

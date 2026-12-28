@@ -82,27 +82,36 @@ export function readLocation(url: { pathname?: string; searchParams: Pick<URLSea
   return { screen, category, library, path, query: (p.get('q') ?? '').slice(0, capabilities?.maximum_query_length ?? 160), types, methods, source, sourceId: p.get('source_id') || '', title, notFound,
     mode: mode === 'Titles' || mode === 'People' ? mode : 'All', person };
 }
-export async function resolveLocation(url: URL, operation = new MetadataOperation()): Promise<Location> {
+export async function loadRoute(url: URL, settings: Awaited<ReturnType<typeof loadSettings>>, operation: MetadataOperation, visibleSeason?: Location) {
   url = new URL(url);
   url.search = routeParameters(url).toString();
   url.pathname = '/';
-  const settings = await loadSettings(operation);
   operation.check();
   if (!url.searchParams.has('source')) url.searchParams.set('source', settings.source);
   if (!url.searchParams.has('methods') && settings.methods) url.searchParams.set('methods', Object.entries({ titleOnly: settings.methods.title_only, text: settings.methods.text, fuzzy: settings.methods.fuzzy, semantic: settings.methods.semantic }).filter(([, value]) => value).map(([key]) => key).join(','));
   const context = scope(url.searchParams.get('library') || 'all', url.searchParams.get('source_id') ?? settings.scope?.source_id ?? '');
   if (context.source_id) url.searchParams.set('source_id', context.source_id);
-  const selected = (await operation.read(() => Promise.all(['series', 'season', 'title'].map(async key => { const id = url.searchParams.get(key); return id ? getItem(id, context, operation) : undefined; })))).filter((entry): entry is Item => !!entry);
+  const ids = new Set(['series', 'season', 'title'].map(key => url.searchParams.get(key)).filter((id): id is string => !!id));
+  const requested = new Set(ids);
+  if (visibleSeason && visibleSeason.sourceId === context.source_id &&
+      visibleSeason.library.id === (url.searchParams.get('library') || 'all')) {
+    for (const entry of visibleSeason.path) ids.add(entry.id);
+  }
+  // An open season supplies IDs for parallel reads. Only the fresh parent chain establishes ancestry.
+  const results = await operation.read(() => Promise.all([...ids].map(id => getItem(id, context, operation))));
+  const selected = results.filter((entry): entry is Item => !!entry && requested.has(entry.id));
+  async function includeParent(id: string) {
+    const parent = ids.has(id) ? results.find(entry => entry?.id === id) : await getItem(id, context, operation);
+    if (parent && !selected.includes(parent)) selected.push(parent);
+    return parent;
+  }
   const title = selected.find(entry => entry.id === url.searchParams.get('title'));
   if (title?.parent) {
-    const parent = await getItem(title.parent, context, operation);
-    if (parent) {
-      selected.push(parent);
-      if (parent.parent) { const ancestor = await getItem(parent.parent, context, operation); if (ancestor) selected.push(ancestor); }
-    }
+    const parent = await includeParent(title.parent);
+    if (parent?.parent) await includeParent(parent.parent);
   }
   operation.check();
-  return readLocation(url, selected);
+  return { url, selected };
 }
 export function href(location: Location, changes: Partial<Location> = {}): string {
   const next = { ...location, ...changes };

@@ -129,12 +129,22 @@ internal class CoreStore(endpoint: String, private val userId: String, private v
     suspend fun bootstrap(scope: SourceLibraryScope) = readOperation { coroutineScope {
         val request = bootstrapRequests.next()
         val capabilitiesRead = async { coreRequest { client.getSearchCapabilities() } }
-        val homeRead = async {
-            coreRequest { client.getHome(scope) }.map {
-                HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }, it.id)
+        val (_, libraries) = readTogether(
+            primary = {
+                coreRequest { client.getHome(scope) }.map {
+                    HomeSection(it.title, it.items.map(Item::ui), it.readError?.let { error -> progressError(error.code) }, it.id)
+                }
+            },
+            secondary = {
+                collectPages { token -> coreRequest { client.listLibraries(scope.sourceId, org.screenroom.core.Page(100u, token)) }
+                    .let { it.libraries to it.nextPageToken } }
+            },
+            onPrimary = { rows ->
+                if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
+                homeRows = rows
+                homeScope = scope
             }
-        }
-        val libraries = collectPages { token -> coreRequest { client.listLibraries(scope.sourceId, org.screenroom.core.Page(100u, token)) }.let { it.libraries to it.nextPageToken } }
+        )
         val caps = capabilitiesRead.await().let { it.copy(types = it.types.map { type -> type.replaceFirstChar(Char::uppercase) }) }
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
@@ -142,32 +152,31 @@ internal class CoreStore(endpoint: String, private val userId: String, private v
         if (source.isNotEmpty() && source != preferences.source) update(source = source)
         currentCoroutineContext().ensureActive()
         if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
-        val rows = homeRead.await()
-        currentCoroutineContext().ensureActive()
-        if (!bootstrapRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded bootstrap")
         capabilities = caps
         this@CoreStore.libraries = listOf(MediaLibrary("all", "All libraries")) + libraries
-        homeRows = rows
-        homeScope = scope
     } }
     suspend fun detail(id: String, library: String, parents: Boolean = true): TitleDetail = readOperation { coroutineScope {
         val request = profileRequests.capture()
         val scope = requestScope(library)
-        val item = coreRequest { client.getItem(id, scope) }.ui()
-        val ancestors = async {
-            if (parents) loadParentChain(item, { it.id }, { it.parent }) { coreRequest { client.getItem(it, scope) }.ui() }
-            else emptyList()
-        }
-        val credits = collectPages { token ->
-            val result = coreRequest { client.listCredits(id, org.screenroom.core.Page(100u, token), scope) }
-            result.credits to result.nextPageToken
-        }
+        val (detail, credits) = readTogether(
+            primary = {
+                val item = coreRequest { client.getItem(id, scope) }.ui()
+                val chain = if (parents) loadParentChain(item, { it.id }, { it.parent }) {
+                    coreRequest { client.getItem(it, scope) }.ui()
+                } else emptyList()
+                TitleDetail(item, chain)
+            },
+            secondary = {
+                collectPages { token ->
+                    val result = coreRequest { client.listCredits(id, org.screenroom.core.Page(100u, token), scope) }
+                    result.credits to result.nextPageToken
+                }
+            }
+        )
         val (cast, crew) = credits.partition { it.department.equals("cast", true) }
-        val full = item.copy(cast = cast, crew = crew)
-        val chain = ancestors.await()
         currentCoroutineContext().ensureActive()
         if (!profileRequests.current(request)) throw kotlinx.coroutines.CancellationException("Superseded detail")
-        TitleDetail(full, chain)
+        detail.copy(item = detail.item.copy(cast = cast, crew = crew))
     } }
     suspend fun update(types: Set<String>? = null, methods: Methods? = null, source: String? = null, library: String? = null) = preferenceLock.withLock {
         saving = true

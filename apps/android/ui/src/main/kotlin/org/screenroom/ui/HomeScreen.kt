@@ -80,6 +80,11 @@ private class FocusReturn(
     var focusQuery by mutableStateOf(false)
 }
 private val LocalFocusReturn = compositionLocalOf<FocusReturn?> { null }
+
+@Composable
+internal fun DialogFocusScope(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalFocusReturn provides null, content = content)
+}
 private class EntryRead(val entry: String, val epoch: Int, val pages: EntryPages<Title>, val people: EntryPages<Person>)
 private val LocalEntryRead = staticCompositionLocalOf<EntryRead> { error("Missing navigation read owner") }
 
@@ -115,28 +120,41 @@ private class NearestVisibleFocus(val margin: Float) : BringIntoViewSpec {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(television: Boolean = false, endpoint: String = DEFAULT_API_ENDPOINT, settingsNamespace: String = "default", debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {}) {
-    val configurationError = remember(endpoint, debug) { endpointError(endpoint, debug) }
-    if (configurationError != null) {
-        Column(Modifier.fillMaxSize().background(LocalScreenroomColors.current.background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Heading("Invalid server address")
-            StatusLabel("Screenroom needs a valid server address to open the catalog.", muted = false)
-        }
-        return
-    }
+fun HomeScreen(television: Boolean = false, endpoint: String? = null, settingsNamespace: String = "default",
+    debug: Boolean = false, settings: SettingsStore? = null, registerBack: (() -> Boolean) -> Unit = {},
+    onServerReady: () -> Unit = {}) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    key(endpoint, settingsNamespace, settings) {
+    key(endpoint, settingsNamespace, debug, settings) {
         CompositionLocalProvider(LocalTelevision provides television) {
-            SessionGate(endpoint, registerBack) { id, token ->
-                val account = LocalAccount.current
-                val namespace = "$settingsNamespace-${endpoint.hashCode()}-$id-${account.view.sharedHistory}"
-                val settingsStore = remember(namespace) { settings ?: SettingsStore(context, namespace) }
-                val store = remember(settingsStore) { CoreStore(endpoint, id, settingsStore, token) }
-                DisposableEffect(store) { onDispose { store.artworkRequests.close(); store.client.cancelAll(); store.client.close() } }
-                CompositionLocalProvider(LocalCore provides store, LocalWatchJobs provides rememberCoroutineScope()) {
-                    CoreHomeScreen(television, registerBack)
+            ServerGate(endpoint, settingsNamespace, debug, registerBack) { origin -> key(origin) {
+                LaunchedEffect(Unit) { onServerReady() }
+                SessionGate(origin, registerBack) { id, token ->
+                    val account = LocalAccount.current
+                    val shared = account.view.sharedHistory
+                    val settingsStore = remember(id, shared) {
+                        val namespace = accountSettingsNamespace(settingsNamespace, origin, id, shared, endpoint != null)
+                        settings?.takeIf { debug && endpoint != null } ?: SettingsStore(context, namespace)
+                    }
+                    var attempt by remember { mutableIntStateOf(0) }
+                    val store = remember(settingsStore, attempt) { createClientOrNull { CoreStore(origin, id, settingsStore, token) } }
+                    if (store == null) {
+                        SideEffect { registerBack { false } }
+                        SessionPanel {
+                            Label("Could not open the catalog for $origin.")
+                            Action("Retry", icon = Symbol.REFRESH) { attempt++ }
+                            ConfirmAction("Sign out", true, "Sign out of $origin?") { account.logout() }
+                            if (endpoint == null) ConfirmAction("Manage servers", true, "Sign out of $origin to choose another server?") {
+                                account.logout(manageServers = true)
+                            }
+                        }
+                    } else {
+                        DisposableEffect(store) { onDispose { store.artworkRequests.close(); store.client.cancelAll(); store.client.close() } }
+                        CompositionLocalProvider(LocalCore provides store, LocalWatchJobs provides rememberCoroutineScope()) {
+                            CoreHomeScreen(television, registerBack)
+                        }
+                    }
                 }
-            }
+            } }
         }
     }
 }
@@ -158,13 +176,19 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     val entryPages = remember { EntryPages<Title>(id = { it.id }) }
     val peoplePages = remember { EntryPages<Person>(id = { it.id }) }
     val readEpoch by store.readRefresh.generation.collectAsState()
+    var remoteNotice by remember { mutableStateOf("") }
     DisposableEffect(store) { onDispose { playback?.stop("client_changed") } }
     fun play(item: Title, library: String, startPolicy: PlaybackStartPolicy) {
         if (playback != null || recovery.visible?.cleanupOpen == true) return
+        val client = createClientOrNull { store.profileClient() }
+        if (client == null) {
+            remoteNotice = "Could not open the playback session. Try again."
+            return
+        }
         playbackOwner = recovery.capture()
         presentation.fullscreen = false
         playingItem = item
-        playback = NativePlayback(context, store.profileClient(), item.id, store.requestScope(library), startPolicy)
+        playback = NativePlayback(context, client, item.id, store.requestScope(library), startPolicy)
     }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -183,8 +207,8 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     val history = remember { NavigationHistory<Page>() }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val preferredTypes = store.capabilities?.allowedTypes(store.preferences.types).orEmpty()
-    val needsCatalog = page.screen == "home" || page.screen != "profile" && store.capabilities == null
-    val loadingHome = loading && needsCatalog
+    val needsCatalog = page.screen == "home" || page.screen in setOf("search", "browse", "category") && store.capabilities == null
+    val loadingHome = loading && needsCatalog && (page.screen != "home" || store.homeScope != homeScope)
     val refresh: () -> Unit = { store.refreshReads(); reload++ }
     val recovering = recovery.visible
     LaunchedEffect(recovering) {
@@ -289,7 +313,6 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
             else -> false }
     }
     SideEffect { registerBack(back) }
-    var remoteNotice by remember { mutableStateOf("") }
     DevicePulse(playback, playingItem) { command ->
         val current = playback
         val owner = recovery.capture()
@@ -411,7 +434,9 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                 StatusLabel("Loading catalog…", Modifier.testTag("data-loading"), busy = true)
                 repeat(2) { LoadingPosters() }
             }
-            else if (needsCatalog && error != null && store.homeScope != homeScope) PageReadError(error!!, "Retry") { reload++ }
+            else if (needsCatalog && error != null && (store.homeScope != homeScope || page.screen != "home")) {
+                PageReadError(error!!, "Retry") { reload++ }
+            }
             else when (page.screen) {
                 "profile" -> {
                     ProfileSettings(back = { back() }, onReplacing = {
@@ -438,17 +463,11 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                             val rowScroll = rememberScrollState()
                             RailHeading(name, rowScroll)
                             if (rowError != null) PageReadError(rowError, "Retry", actionDescription = "Retry $name", retry = refreshCatalog)
-                            if (items.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val wide = id == "continue-watching"
-                                val width = when {
-                                    wide && maxWidth < 540.dp -> minOf(252.dp, (maxWidth - 36.dp).coerceAtLeast(120.dp))
-                                    wide -> if (television) 226.dp else 304.dp
-                                    television -> 114.dp
-                                    else -> 136.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
-                                }
+                            if (items.isNotEmpty()) {
+                                val width = if (television) 114.dp else 136.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rowScroll), horizontalArrangement = Arrangement.spacedBy(cardGap())) {
                                     items.forEachIndexed { position, item -> key(item.id) {
-                                        PosterCard(item, width, wide = wide, focusKey = "$id:${item.id}",
+                                        PosterCard(item, width, focusKey = "$id:${item.id}",
                                             initial = index == first && position == 0,
                                             modifier = if (television && position == 0) Modifier.focusProperties { left = sidebarFocus } else Modifier
                                         ) { navigate(Page("detail", page.library, item.id)) }
@@ -587,7 +606,7 @@ internal fun Heading(text: String, small: Boolean = false) {
 internal fun Action(label: String, modifier: Modifier = Modifier, selected: Boolean? = null, enabled: Boolean = true,
     visible: String = label, quiet: Boolean = false, checked: Boolean? = null, hideChildSemantics: Boolean = visible != label,
     icon: Symbol? = null, primary: Boolean = false, initial: Boolean = false, focusKey: String = label,
-    forward: Boolean = false, click: () -> Unit) {
+    forward: Boolean = false, wrapLabel: Boolean = false, click: () -> Unit) {
     var focus by remember { mutableStateOf(false) }
     val colors = LocalScreenroomColors.current
     val showFocus = keyboardNavigation() && focus
@@ -613,6 +632,7 @@ internal fun Action(label: String, modifier: Modifier = Modifier, selected: Bool
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Glyph(icon, ink, Modifier.size(if (primary) 26.dp else 20.dp))
         val text = when {
+            wrapLabel -> Modifier
             forward -> Modifier.weight(1f)
             checked != null || selected != null -> Modifier.weight(1f, fill = false)
             else -> Modifier
@@ -685,7 +705,7 @@ private fun catalogItemTestTag(id: String): String = "screenroom_item_" +
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, initial: Boolean = false, seasonContext: Boolean = false,
-    wide: Boolean = false, focusKey: String = item.id, open: () -> Unit) {
+    focusKey: String = item.id, open: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val labels = item.labels(seasonContext)
     val colors = LocalScreenroomColors.current
@@ -695,13 +715,9 @@ private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, in
         .testTag(catalogItemTestTag(item.id))
         .semantics { testTagsAsResourceId = true; contentDescription = item.accessibility(seasonContext) }
         .clickable(role = Role.Button, onClick = open)
-    val secondary = if (!wide && item.kind in setOf("Movie", "Series"))
+    val secondary = if (item.kind in setOf("Movie", "Series"))
         listOfNotNull(item.year.takeIf { it > 0u }?.toString(), item.kind).joinToString(" · ")
     else listOfNotNull(labels.number, labels.subtitle.takeUnless { it == "0" && item.kind == "Movie" }).joinToString(" · ")
-    if (wide) {
-        ContinueCard(item, labels.primary, secondary, width, card.focusRing(show))
-        return
-    }
     Column(card, verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.focusRing(show).clearAndSetSemantics {}) { Poster(item, width, decorative = true, landscape = seasonContext) }
         Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -712,37 +728,6 @@ private fun PosterCard(item: Title, width: Dp, modifier: Modifier = Modifier, in
                 style = BodyStyle.copy(color = if (seasonContext) colors.text else colors.secondary,
                     fontSize = if (tv) 12.sp else 14.sp, lineHeight = if (tv) 15.sp else 20.sp),
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun ContinueCard(item: Title, title: String, subtitle: String, width: Dp, modifier: Modifier) {
-    val colors = LocalScreenroomColors.current
-    val tv = LocalTelevision.current
-    val shape = RoundedCornerShape(10.dp)
-    Box(modifier.clip(shape).background(colors.surface).border(1.dp, colors.line, shape)) {
-        Box(Modifier.matchParentSize().clearAndSetSemantics {}) {
-            if (item.artwork != null) {
-                ArtImage(item.artwork, Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.35f), "")
-            }
-            item.record.watched?.let { WatchedBadge(it, item.progress) }
-        }
-        Column(Modifier.fillMaxWidth(if (item.artwork == null) 1f else .65f).heightIn(min = width * .525f)
-            .padding(if (tv) 10.dp else 14.dp).clearAndSetSemantics {},
-            verticalArrangement = Arrangement.SpaceBetween) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                BasicText(title.ifBlank { "Episode" }, style = BodyStyle.copy(color = colors.bright, fontWeight = FontWeight.SemiBold,
-                    fontSize = if (tv) 15.sp else 17.sp, lineHeight = if (tv) 18.sp else 21.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (subtitle.isNotBlank()) BasicText(subtitle, style = BodyStyle.copy(color = colors.secondary,
-                    fontSize = if (tv) 12.sp else 14.sp, lineHeight = if (tv) 15.sp else 19.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            item.progress?.let { progress ->
-                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Label("$progress% complete", size = if (tv) 12 else 13, muted = true)
-                    DotLevel(progress / 100f)
-                }
-            }
         }
     }
 }
@@ -1127,14 +1112,20 @@ private fun ProfileSettings(back: () -> Unit, onReplacing: () -> Unit, onChanged
     }
     BoxWithConstraints(Modifier.fillMaxWidth().widthIn(max = 1160.dp)) {
         val split = maxWidth >= 820.dp
+        val tabs = listOf("Profile" to Symbol.PROFILE, "Household" to Symbol.HOME,
+            "Playback" to Symbol.PLAY, "Devices" to Symbol.SERVER) +
+            if (account.view.me?.admin == true) listOf("Administration" to Symbol.SETTINGS) else emptyList()
         val categories: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Heading("Settings")
-                SettingsRow("Back", Symbol.BACK, Modifier.focusRequester(backFocus), initial = true, click = back)
-                val tabs = listOf("Profile" to Symbol.PROFILE, "Household" to Symbol.HOME,
-                    "Playback" to Symbol.PLAY, "Devices" to Symbol.SERVER) +
-                    if (account.view.me?.admin == true) listOf("Administration" to Symbol.SETTINGS) else emptyList()
-                tabs.forEach { (title, icon) -> SettingsRow(title, icon, chosen = tab == title) { tab = title } }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Action("Back", Modifier.focusRequester(backFocus), visible = "", icon = Symbol.BACK, initial = true, click = back)
+                    Heading("Settings")
+                }
+                if (split) {
+                    tabs.forEach { (title, icon) -> SettingsRow(title, icon, chosen = tab == title) { tab = title } }
+                } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tabs.forEach { (title, icon) -> Action(title, icon = icon, selected = tab == title, wrapLabel = true) { tab = title } }
+                }
             }
         }
         val profile: @Composable (Modifier) -> Unit = { modifier ->
@@ -1161,7 +1152,7 @@ private fun ProfileSettings(back: () -> Unit, onReplacing: () -> Unit, onChanged
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     title: String, icon: Symbol, modifier: Modifier = Modifier, value: String = "", chosen: Boolean = false,
     enabled: Boolean = true, initial: Boolean = false, focusKey: String = title, click: (() -> Unit)? = null,
 ) {
@@ -1188,7 +1179,12 @@ private fun SettingsRow(
 @Composable
 private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
     val store = LocalCore.current
-    val client = remember(store) { store.profileClient() }
+    var attempt by remember { mutableIntStateOf(0) }
+    val client = remember(store, attempt) { createClientOrNull { store.profileClient() } }
+    if (client == null) {
+        PageReadError("Could not open the profile session.", "Retry") { attempt++ }
+        return
+    }
     val scope = rememberCoroutineScope()
     var sources by remember { mutableStateOf(emptyList<org.screenroom.core.JellyfinSource>()) }
     var profiles by remember { mutableStateOf(emptyList<org.screenroom.core.JellyfinProfile>()) }
@@ -1272,7 +1268,7 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
         StatusLabel(error, inset, muted = false)
         SettingsRow("Check linked profile", Symbol.REFRESH, enabled = !busy) { scope.launch { load() } }
     }
-    if (status.isNotEmpty()) StatusLabel(status, inset)
+    SuccessToast(status) { status = "" }
     if (sources.isNotEmpty()) {
         val group = inset.padding(top = 14.dp).semantics { heading() }
         Label("Server", group, muted = true, size = 14)
@@ -1294,13 +1290,15 @@ private fun JellyfinSettings(onReplacing: () -> Unit, onChanged: () -> Unit) {
                     chosen -> "Selected"
                     else -> ""
                 }, chosen = chosen, enabled = !busy, focusKey = "profile:${entry.id}") { selected = entry.id }
-                if (chosen && !linked) SettingsRow("Link profile", Symbol.FILTER, value = entry.displayName, enabled = !busy) {
-                    change(entry.id)
+                if (chosen && !linked) {
+                    if (link == null) SettingsRow("Link profile", Symbol.FILTER, value = entry.displayName, enabled = !busy) {
+                        change(entry.id)
+                    } else ConfirmAction("Link profile", !busy, "Replace the linked profile with ${entry.displayName}?") { change(entry.id) }
                 }
             } }
             if (link != null) {
                 Spacer(inset.fillMaxWidth().height(1.dp).background(LocalScreenroomColors.current.line))
-                SettingsRow("Unlink profile", Symbol.CLOSE, enabled = !busy) { change(null) }
+                ConfirmAction("Unlink profile", !busy, "Disconnect the current profile from this server?") { change(null) }
             }
             AssignProfile(account, source, profiles.firstOrNull { it.id == selected })
         }

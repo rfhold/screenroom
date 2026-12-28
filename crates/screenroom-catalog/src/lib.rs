@@ -26,6 +26,11 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    // Leave at least half the configured pool available for other requests.
+    fn can_overlap(&self, reads: u32) -> bool {
+        self.access_pool.options().get_max_connections() / 2 >= reads
+    }
+
     pub fn new(
         pool: PgPool,
         origin: String,
@@ -70,6 +75,18 @@ impl Catalog {
     }
 }
 
+async fn read_pair<A, B, E>(
+    parallel: bool,
+    first: impl Future<Output = Result<A, E>>,
+    second: impl Future<Output = Result<B, E>>,
+) -> Result<(A, B), E> {
+    if parallel {
+        tokio::try_join!(first, second)
+    } else {
+        Ok((first.await?, second.await?))
+    }
+}
+
 pub(crate) fn status(error: screenroom_backend::Error) -> Status {
     use screenroom_backend::Error;
     match error {
@@ -89,6 +106,56 @@ pub use transport::serve;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn read_pairs_follow_pool_budget_and_keep_input_order() {
+        for size in 1..=8 {
+            let pool = screenroom_backend::sqlx::postgres::PgPoolOptions::new()
+                .max_connections(size)
+                .connect_lazy("postgres://localhost/unused")
+                .unwrap();
+            let service = Catalog::new(pool, "https://example.com".into(), None, None).unwrap();
+            assert_eq!(service.can_overlap(4), size >= 8);
+            let second_finished = std::cell::Cell::new(false);
+            let pair = read_pair(
+                service.can_overlap(2),
+                async {
+                    tokio::task::yield_now().await;
+                    assert_eq!(second_finished.get(), size >= 4);
+                    Ok::<_, ()>("first")
+                },
+                async {
+                    second_finished.set(true);
+                    Ok("second")
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(pair, ("first", "second"));
+        }
+    }
+
+    #[tokio::test]
+    async fn required_failure_drops_pending_sibling() {
+        let (sender, mut receiver) = tokio::sync::oneshot::channel::<()>();
+        let result = read_pair(
+            true,
+            async {
+                tokio::task::yield_now().await;
+                Err::<(), _>("catalog")
+            },
+            async move {
+                let _sender = sender;
+                std::future::pending::<Result<(), &str>>().await
+            },
+        )
+        .await;
+        assert_eq!(result, Err("catalog"));
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+    }
+
     #[tokio::test]
     async fn public_origin_is_explicit_and_has_no_path_or_credentials() {
         let pool = screenroom_backend::sqlx::postgres::PgPoolOptions::new()

@@ -2,167 +2,268 @@ import SwiftUI
 
 struct AccountPane: View {
     @Environment(AppleSession.self) private var session
-    @Environment(CatalogStore.self) private var catalog
     let section: String
     let account: AccountView
     let me: AccountMember
-    @State private var code = ""
-    @State private var name = ""
-    @State private var household = ""
-    @State private var memberID = ""
-    @State private var pending: AccountAction?
-    @State private var explanation = ""
-
-    private func change(_ action: AccountAction) {
-        Task { await session.change(action) }
-    }
-
-    private func confirm(_ label: String, _ action: AccountAction) -> some View {
-        Button(label) {
-            explanation = label
-            pending = action
-        }
-    }
+    @State private var editingName = false
+    @State private var editingHousehold = false
+    @State private var approving = false
+    @State private var signingOut = false
+    @State private var changeServer = false
+    @State private var switchingHistory = false
+    @State private var leaving = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(section).font(ScreenroomTheme.section).accessibilityAddTraits(.isHeader)
             if session.busy { LoadingLabel("Updating…") }
-            if !session.message.isEmpty { Text(session.message).foregroundStyle(ScreenroomTheme.status) }
+            if !session.message.isEmpty { Text(session.message).foregroundStyle(ScreenroomTheme.error) }
             switch section {
             case "Profile": profile
-            case "Household": householdPane
+            case "Household": household
             case "Administration":
                 if me.admin { members(account.users, administrative: true) }
             case "Playback": defaults
             case "Devices", "History": DevicePane(history: section == "History")
             default: EmptyView()
             }
-            Button("Refresh account") { change(.request("view")) }
+            if section != "Devices" && section != "History" {
+                Divider()
+                AccountRow("Refresh account", "arrow.clockwise") {
+                    Task { await session.change(.request("view")) }
+                }
+            }
         }
         .disabled(session.busy)
-        .onChange(of: section) { _, _ in
-            memberID = ""
-            name = ""
-            code = ""
-            pending = nil
+    }
+
+    @ViewBuilder private var profile: some View {
+        AccountRow(me.name, "person.crop.circle", detail: "Edit display name") { editingName = true }
+            .sheet(isPresented: $editingName) {
+                NameEditor(member: me)
+            }
+        if me.admin { Text("Server administrator").font(ScreenroomTheme.caption) }
+        if me.manager { Text("Household administrator").font(ScreenroomTheme.caption) }
+        if !account.household.isEmpty {
+            let target = account.sharedHistory ? "personal" : "household"
+            AccountRow("Watch history", "clock", detail: account.sharedHistory ? account.household : "Personal") {
+                switchingHistory = true
+            }
+            .alert("Use \(target) history?", isPresented: $switchingHistory) {
+                Button("Switch") {
+                    Task { await session.change(.request("history", enabled: !account.sharedHistory)) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
         }
-        .alert(explanation + "?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-               presenting: pending) { action in
-            Button("Confirm") { change(action) }
+        Divider()
+        approval
+        if session.canChooseServer, let address = session.endpoint {
+            AccountRow("Servers", "server.rack", detail: address) { changeServer = true }
+                .accessibilityIdentifier("settings.servers")
+                .alert("Sign out to manage servers?", isPresented: $changeServer) {
+                    Button("Sign out and continue") { Task { await session.signOut(chooseServer: true) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("You can choose a different server or edit your saved list. Each server has its own sign-in.")
+                }
+        }
+        AccountRow("Sign out", "rectangle.portrait.and.arrow.right", detail: "Switch accounts on this device") {
+            signingOut = true
+        }
+        .accessibilityIdentifier("account.logout")
+        .alert("Sign out of this device?", isPresented: $signingOut) {
+            Button("Sign out", role: .destructive) { Task { await session.signOut() } }
             Button("Cancel", role: .cancel) {}
         }
     }
 
-    @ViewBuilder private var profile: some View {
-        Text(me.name).font(ScreenroomTheme.section)
-        if me.admin { Text("Server administrator") }
-        if me.manager { Text("Household administrator") }
-        TextField("New display name", text: $name)
-        Button("Save name") { change(.request("name", target: me.id, value: name)) }.disabled(name.isEmpty)
-        if !account.household.isEmpty {
-            Text(account.sharedHistory ? "History: \(account.household)" : "History: personal")
-            confirm(account.sharedHistory ? "Use personal history" : "Use household history",
-                    .request("history", enabled: !account.sharedHistory))
-        }
-        Text("Approve only a code from a device you trust.")
-        TextField("Device code", text: $code).privacySensitive()
-        Button("Approve device") {
-            let value = code.trimmingCharacters(in: .whitespacesAndNewlines)
-            code = ""
-            Task { await session.approve(value) }
-        }.disabled(code.isEmpty)
-        Button("Sign out or switch accounts") { Task { await session.signOut() } }
-            .accessibilityIdentifier("account.logout")
+    private var approval: some View {
+        AccountRow("Approve device", "qrcode") { approving = true }
+            .sheet(isPresented: $approving) {
+                AccountEdit(title: "Approve device", label: "Device code", submit: "Approve",
+                            hint: "Enter the code from a device you trust. Approval grants access to your account.") {
+                    await session.approve($0)
+                }
+            }
     }
 
-    @ViewBuilder private var householdPane: some View {
-        if me.householdId.isEmpty || me.admin || me.manager {
-            TextField("Household name", text: $household)
-            Button(me.householdId.isEmpty ? "Create household" : "Rename household") {
-                change(.request(me.householdId.isEmpty ? "create" : "rename", value: household))
-            }.disabled(household.isEmpty)
+    @ViewBuilder private var household: some View {
+        let create = me.householdId.isEmpty
+        if !create { Text(account.household).font(ScreenroomTheme.section) }
+        if create || me.admin || me.manager {
+            let title = create ? "Create household" : "Rename household"
+            AccountRow(title, create ? "house" : "pencil") { editingHousehold = true }
+                .sheet(isPresented: $editingHousehold) {
+                    AccountEdit(title: title, label: "Household name", text: account.household) {
+                        await session.change(.request(create ? "create" : "rename", value: $0))
+                    }
+                }
         }
         if me.admin || me.manager {
-            Button("Create invitation") { change(.request("invite")) }
+            AccountRow("Create invitation", "person.badge.plus") {
+                Task { await session.change(.request("invite")) }
+            }
             if !session.invitation.isEmpty {
-                Text("Single-use invitation")
+                Text("Single-use invitation").font(ScreenroomTheme.caption)
                 Text(session.invitation).font(ScreenroomTheme.body.monospaced()).privacySensitive()
                     #if !os(tvOS)
                     .textSelection(.enabled)
                     #endif
             }
         }
-        if !me.householdId.isEmpty {
-            Text(account.household).font(ScreenroomTheme.section)
+        if !create {
+            Divider()
+            Text("Members").font(ScreenroomTheme.caption).accessibilityAddTraits(.isHeader)
             members(account.members, administrative: false)
-            confirm("Leave \(account.household)", .request("move", target: me.id))
+            Divider()
+            AccountRow("Leave household", "rectangle.portrait.and.arrow.right") { leaving = true }
+                .alert("Leave \(account.household)?", isPresented: $leaving) {
+                    Button("Leave", role: .destructive) {
+                        Task { await session.change(.request("move", target: me.id)) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                }
         }
     }
 
     private func members(_ values: [AccountMember], administrative: Bool) -> some View {
         ForEach(values, id: \.id) { member in
-            let role = member.manager ? "Household administrator" : "Member"
-            let label = [member.name, member.admin ? "Server administrator" : "", member.householdId.isEmpty ? "" : role,
-                         member.enabled ? "" : "Disabled"].filter { !$0.isEmpty }.joined(separator: " · ")
-            if administrative || me.manager && !member.admin {
-                Button(label) { memberID = memberID == member.id ? "" : member.id; name = "" }
-                    .buttonStyle(DotButtonStyle(kind: .row, selected: memberID == member.id))
-                if member.id == memberID { memberActions(member, administrative: administrative) }
-            } else { Text(label) }
-        }
-    }
-
-    @ViewBuilder private func memberActions(_ member: AccountMember, administrative: Bool) -> some View {
-        if !member.householdId.isEmpty {
-            confirm(member.manager ? "Remove household administrator role from \(member.name)" : "Make \(member.name) a household administrator",
-                    .request("manager", target: member.id, enabled: !member.manager))
-            if member.id != me.id && (administrative || !member.manager) {
-                confirm("Remove \(member.name) from household", .request("move", target: member.id))
-            }
-        }
-        if administrative {
-            TextField("New name for \(member.name)", text: $name)
-            Button("Save name") { change(.request("name", target: member.id, value: name)) }.disabled(name.isEmpty)
-            confirm(member.admin ? "Remove server administrator role from \(member.name)" : "Make \(member.name) a server administrator",
-                    .request("admin", target: member.id, enabled: !member.admin))
-            if member.id != me.id {
-                confirm(member.enabled ? "Disable \(member.name)" : "Enable \(member.name)",
-                        .request("enabled", target: member.id, enabled: !member.enabled))
-            }
-            ForEach(account.households, id: \.id) { home in
-                if member.householdId == home.id { Text("Household: \(home.displayName)") }
-                else {
-                    confirm("Move \(member.name) to \(home.displayName)", .request("move", target: member.id, value: home.id))
-                }
-            }
-            let profile = catalog.jellyfinProfile
-            if profile.known, !profile.source.isEmpty {
-                Text("Jellyfin · \(profile.sources.first { $0.id == profile.source }?.displayName ?? "Selected server")")
-                ForEach(profile.profiles, id: \.id) { choice in
-                    confirm("Link \(choice.displayName) to \(member.name)",
-                            .request("profile", target: member.id, value: profile.source, profileID: choice.id))
-                }
-                confirm("Unlink \(member.name)’s Jellyfin profile", .request("profile", target: member.id, value: profile.source))
-            } else { Text("Select a Jellyfin server in Profile to assign a profile.") }
+            MemberRow(member: member, account: account, me: me, administrative: administrative)
         }
     }
 
     @ViewBuilder private var defaults: some View {
-        Text("Device choices override personal choices. Personal choices override household defaults.")
+        Text("This device takes priority over personal preferences, then household defaults.")
+            .font(ScreenroomTheme.caption)
         if let value = account.effective {
             Text("Audio: \(value.audio.isEmpty ? "auto" : value.audio) · Subtitles: \(value.subtitles.isEmpty ? "auto" : value.subtitles) · Autoplay: \(value.autoplay == "off" ? "off" : "on") · \(value.bitrateKbps == 0 ? "Automatic bitrate" : "\(value.bitrateKbps) kbps")")
         }
-        if let value = account.deviceDefaults { DefaultsEditor(title: "This device", scope: "device", value: value) }
-        if let value = account.userDefaults { DefaultsEditor(title: "Personal", scope: "user", value: value) }
-        if !me.householdId.isEmpty, me.admin || me.manager, let value = account.householdDefaults {
-            DefaultsEditor(title: "Household", scope: "household", value: value)
+        Divider()
+        if let value = account.deviceDefaults {
+            DefaultsRow(title: "This device", icon: "tv", scope: "device", value: value)
         }
+        if let value = account.userDefaults {
+            DefaultsRow(title: "Personal", icon: "person", scope: "user", value: value)
+        }
+        if !me.householdId.isEmpty, me.admin || me.manager, let value = account.householdDefaults {
+            DefaultsRow(title: "Household", icon: "house", scope: "household", value: value)
+        }
+    }
+}
+
+private struct NameEditor: View {
+    @Environment(AppleSession.self) private var session
+    let member: AccountMember
+
+    var body: some View {
+        AccountEdit(title: "Edit name", label: "Display name", text: member.name) {
+            await session.change(.request("name", target: member.id, value: $0))
+        }
+    }
+}
+
+private struct MemberRow: View {
+    @Environment(AppleSession.self) private var session
+    @Environment(CatalogStore.self) private var catalog
+    let member: AccountMember
+    let account: AccountView
+    let me: AccountMember
+    let administrative: Bool
+    @State private var showingActions = false
+    @State private var editingName = false
+    @State private var pending: AccountAction?
+    @State private var explanation = ""
+
+    var body: some View {
+        let role = member.manager ? "Household administrator" : "Member"
+        let detail = [member.admin ? "Server administrator" : "", member.householdId.isEmpty ? "" : role,
+                      member.enabled ? "" : "Disabled"].filter { !$0.isEmpty }.joined(separator: " · ")
+        if administrative || me.manager && !member.admin {
+            AccountRow(member.name, "person", detail: detail) { showingActions = true }
+                .sheet(isPresented: $showingActions) {
+                    AccountSheet(title: member.name, close: "Done") {
+                        if administrative {
+                            AccountRow("Edit name", "pencil") { editingName = true }
+                                .sheet(isPresented: $editingName) { NameEditor(member: member) }
+                        }
+                        householdActions
+                        if administrative { serverActions }
+                    }
+                    .alert(explanation + "?", isPresented: Binding(get: { pending != nil }, set: {
+                        if !$0 { pending = nil }
+                    }), presenting: pending) { action in
+                        Button("Confirm", role: .destructive) { Task { await session.change(action) } }
+                        Button("Cancel", role: .cancel) {}
+                    }
+                }
+        } else {
+            Text([member.name, detail].filter { !$0.isEmpty }.joined(separator: " · "))
+        }
+    }
+
+    private func confirm(_ label: String, _ icon: String, _ action: AccountAction) -> some View {
+        AccountRow(label, icon) {
+            explanation = "\(label) for \(member.name)"
+            pending = action
+        }
+    }
+
+    @ViewBuilder private var householdActions: some View {
+        if !member.householdId.isEmpty {
+            confirm(member.manager ? "Remove household administrator role" : "Grant household administrator role", "person.badge.key",
+                    .request("manager", target: member.id, enabled: !member.manager))
+            if member.id != me.id && (administrative || !member.manager) {
+                confirm("Remove from household", "person.badge.minus", .request("move", target: member.id))
+            }
+        }
+    }
+
+    @ViewBuilder private var serverActions: some View {
+        confirm(member.admin ? "Remove server administrator role" : "Grant server administrator role", "key",
+                .request("admin", target: member.id, enabled: !member.admin))
+        if member.id != me.id {
+            confirm(member.enabled ? "Disable account" : "Enable account", "person.crop.circle.badge.checkmark",
+                    .request("enabled", target: member.id, enabled: !member.enabled))
+        }
+        Divider()
+        ForEach(account.households, id: \.id) { home in
+            if member.householdId == home.id { Text("Household: \(home.displayName)") }
+            else {
+                confirm("Move to \(home.displayName)", "house", .request("move", target: member.id, value: home.id))
+            }
+        }
+        Divider()
+        let profile = catalog.jellyfinProfile
+        if profile.known, !profile.source.isEmpty {
+            Text("Jellyfin · \(profile.sources.first { $0.id == profile.source }?.displayName ?? "Selected server")")
+            ForEach(profile.profiles, id: \.id) { choice in
+                confirm("Link \(choice.displayName)", "link",
+                        .request("profile", target: member.id, value: profile.source, profileID: choice.id))
+            }
+            confirm("Unlink Jellyfin profile", "link.badge.minus", .request("profile", target: member.id, value: profile.source))
+        } else { Text("Select a Jellyfin server in Profile to assign a profile.") }
+    }
+}
+
+private struct DefaultsRow: View {
+    let title: String
+    let icon: String
+    let scope: String
+    let value: PlaybackDefaults
+    @State private var editing = false
+
+    var body: some View {
+        AccountRow(title, icon) { editing = true }
+            .sheet(isPresented: $editing) {
+                DefaultsEditor(title: title, scope: scope, value: value)
+            }
     }
 }
 
 private struct DefaultsEditor: View {
     @Environment(AppleSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
     let title: String
     let scope: String
     let value: PlaybackDefaults
@@ -172,13 +273,14 @@ private struct DefaultsEditor: View {
     @State private var bitrate = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(ScreenroomTheme.section)
+        AccountSheet(title: title) {
             Text("Leave a field blank to inherit its value. Use language tags or auto. Subtitles also accept off.")
                 .font(ScreenroomTheme.caption)
-            TextField("Audio language", text: $audio)
-            TextField("Subtitle language", text: $subtitles)
-            TextField("Bitrate in kbps", text: $bitrate)
+            AccountField(label: "Audio language", text: $audio)
+            AccountField(label: "Subtitle language", text: $subtitles)
+            AccountField(label: "Bitrate in kbps", text: $bitrate)
+            let invalid = !bitrate.isEmpty && UInt32(bitrate) == nil
+            if invalid { Text("Enter a whole number or leave the field blank.").foregroundStyle(ScreenroomTheme.error) }
             Text("Autoplay next episode")
             HStack {
                 ForEach(["", "on", "off"], id: \.self) { option in
@@ -187,110 +289,18 @@ private struct DefaultsEditor: View {
                         .accessibilityAddTraits(autoplay == option ? .isSelected : [])
                 }
             }
-            Button("Save \(title.lowercased()) defaults") {
-                let settings = PlaybackDefaults(audio: audio.lowercased(), subtitles: subtitles.lowercased(), autoplay: autoplay, bitrateKbps: UInt32(bitrate) ?? 0)
-                Task { await session.change(.request("defaults", target: scope, settings: settings)) }
-            }.disabled(!bitrate.isEmpty && UInt32(bitrate) == nil)
-        }.onChange(of: value, initial: true) { _, value in
+            Button("Save") {
+                let settings = PlaybackDefaults(audio: audio.lowercased(), subtitles: subtitles.lowercased(),
+                                                autoplay: autoplay, bitrateKbps: UInt32(bitrate) ?? 0)
+                Task {
+                    if await session.change(.request("defaults", target: scope, settings: settings)) { dismiss() }
+                }
+            }.disabled(invalid).buttonStyle(DotButtonStyle(kind: .primary))
+        }.onAppear {
             audio = value.audio
             subtitles = value.subtitles
             autoplay = value.autoplay
             bitrate = value.bitrateKbps == 0 ? "" : String(value.bitrateKbps)
         }
-    }
-}
-
-struct DevicePane: View {
-    @Environment(AppleSession.self) private var session
-    @Environment(\.scenePhase) private var phase
-    var history = false
-    var item: CatalogItem?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: ScreenroomTheme.gap) {
-            if let list = session.devices {
-                if history {
-                    if list.history.isEmpty { Text("No recent playback.") }
-                    ForEach(list.history.indices, id: \.self) { index in
-                        let entry = list.history[index]
-                        Text(entry.title).font(ScreenroomTheme.section)
-                        Text("\(entry.userName) · \(entry.name) · \(entry.positionMs / 1000)s · \(entry.updated)")
-                    }
-                } else {
-                    let values = list.devices.filter { item == nil || $0.canControl && $0.id != session.account?.deviceId }
-                    if values.isEmpty { Text("No available devices. Open Screenroom on another device.") }
-                    ForEach(values, id: \.id) { device in
-                        if let item {
-                            Button("\(device.name) · \(device.userName)") {
-                                Task { await session.send(.request("play", target: device.id, item: item.id)) }
-                            }
-                        } else { DeviceRow(device: device) }
-                    }
-                }
-            } else if session.message.isEmpty {
-                CatalogSkeleton(shape: .settings, rows: 3)
-            }
-            Button("Refresh devices") { Task { await session.refreshDevices() } }
-        }
-        .disabled(session.busy)
-        .task(id: phase) {
-            guard phase == .active else { return }
-            while !Task.isCancelled {
-                await session.refreshDevices()
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
-        }
-    }
-}
-
-private struct DeviceRow: View {
-    @Environment(AppleSession.self) private var session
-    let device: DeviceInfo
-    @State private var message = ""
-    @State private var revoke = false
-
-    private func send(_ operation: String, state: String = "", position: UInt32 = 0) {
-        let action = DeviceAction.request(operation, target: device.id, state: state, position: position,
-                                          message: operation == "stop" ? message : "", session: device.sessionId)
-        Task { await session.send(action) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let here = device.id == session.account?.deviceId
-            Text("\(device.name) · \(device.userName)\(here ? " · This device" : "")").font(ScreenroomTheme.section)
-            Text([device.state, device.title, device.shared ? "Shared" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
-            if device.userId == session.account?.me?.id {
-                if session.account?.me?.householdId.isEmpty == false {
-                    Button(device.shared ? "Make personal" : "Share with household") { send("share", state: device.shared ? "off" : "on") }
-                    Button(device.allowControl ? "Withdraw control permission" : "Allow household control") {
-                        send("allow", state: device.allowControl ? "off" : "on")
-                    }
-                }
-                if !here {
-                    Button("Revoke device") { revoke = true }
-                        .alert("Sign out \(device.name)?", isPresented: $revoke) {
-                            Button("Revoke", role: .destructive) { send("revoke") }
-                            Button("Cancel", role: .cancel) {}
-                        }
-                }
-            }
-            if !device.sessionId.isEmpty {
-                Text("\(device.positionMs / 1000)s / \(device.durationMs / 1000)s")
-                if device.canControl {
-                    Button(device.state == "paused" ? "Resume" : "Pause") { send(device.state == "paused" ? "resume" : "pause") }
-                    Button("Back 10 seconds") { send("seek", position: UInt32(clamping: Int64(device.positionMs) - 10000)) }
-                    Button("Forward 10 seconds") {
-                        let target = UInt32(clamping: Int64(device.positionMs) + 10000)
-                        send("seek", position: device.durationMs == 0 ? target : min(device.durationMs, target))
-                    }
-                }
-                if device.canStop {
-                    TextField("Optional stop message", text: $message)
-                    Button("Stop playback") { send("stop") }.disabled(message.count > 300)
-                }
-            }
-        }
-        .onChange(of: device.sessionId) { _, _ in message = "" }
     }
 }

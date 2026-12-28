@@ -217,6 +217,7 @@ struct JellyfinProfileView<SearchPane: View>: View {
     let back: () -> Void
     @ViewBuilder let searchPane: () -> SearchPane
     @State private var section = "Profile"
+    @State private var confirmingUnlink = false
     @FocusState private var focus: String?
     private enum Action { case load(String?), change(String?) }
     @State private var action = Action.load(nil)
@@ -241,7 +242,7 @@ struct JellyfinProfileView<SearchPane: View>: View {
                         #if os(tvOS) || os(macOS)
                         .focusSection()
                         #endif
-                    ScrollView { pane }
+                    ScrollView { pane }.id(section)
                         #if os(tvOS) || os(macOS)
                         .focusSection()
                         #endif
@@ -250,11 +251,20 @@ struct JellyfinProfileView<SearchPane: View>: View {
                 .padding(.horizontal, 44)
                 .frame(maxWidth: 1160 * ScreenroomTheme.scale)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        categories
-                        pane
-                    }.padding(16)
+                VStack(spacing: 12) {
+                    HStack {
+                        Button(action: back) { Image(systemName: "chevron.left") }
+                            .accessibilityLabel("Back").accessibilityIdentifier("settings.back")
+                        Text("Settings").font(ScreenroomTheme.section).accessibilityIdentifier("page.title")
+                        Spacer()
+                        Menu {
+                            sectionChoices
+                        } label: {
+                            Label(section, systemImage: "chevron.up.chevron.down")
+                        }
+                        .accessibilityIdentifier("settings.sections")
+                    }.padding(.horizontal, 16)
+                    ScrollView { pane.padding(.horizontal, 16) }.id(section)
                 }
             }
         }
@@ -280,6 +290,12 @@ struct JellyfinProfileView<SearchPane: View>: View {
                 .buttonStyle(DotButtonStyle(kind: .row))
                 .focused($focus, equals: "settings.back")
                 .accessibilityIdentifier("settings.back")
+            sectionChoices
+        }
+    }
+
+    @ViewBuilder private var sectionChoices: some View {
+        Group {
             category("Profile", "person.fill", "profiles")
             if session.account != nil {
                 category("Household", "person.3.fill", "household")
@@ -421,9 +437,17 @@ struct JellyfinProfileView<SearchPane: View>: View {
             }
             if profile.link != nil {
                 ScreenroomTheme.hairline.frame(height: 1).padding(12)
-                Button { request(.change(nil)) } label: {
+                Button { confirmingUnlink = true } label: {
                     row("Unlink profile", icon: "delete.left.fill")
                 }.accessibilityIdentifier("settings.unlink")
+                .alert("Unlink \(profile.currentProfile)?", isPresented: $confirmingUnlink) {
+                    Button("Unlink", role: .destructive) { request(.change(nil)) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(session.account?.sharedHistory == true
+                         ? "This disconnects the Jellyfin profile for everyone using household history."
+                         : "Screenroom will stop using this profile for your watch history.")
+                }
             }
         }
     }

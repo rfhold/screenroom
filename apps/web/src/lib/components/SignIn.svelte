@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { beforeNavigate, goto } from '$app/navigation';
+  import { encode } from 'uqr';
+  import { clearPair, pendingPair, pairingLink, receivePair } from '../core/pairing';
   import { page } from '$app/state';
   import { changeSession, newClient } from '../core/client';
   import { configuredServer } from '../core/config';
@@ -12,6 +14,7 @@
 
   const server = configuredServer();
   const verifierKey = `screenroom.signin:${server.endpoint}`;
+  const pairKey = `${verifierKey}:pair`;
   const abort = new AbortController();
   let status = $state<SignInResult>();
   let account = $state<Account>();
@@ -20,6 +23,19 @@
   let name = $state('');
   let code = $state('');
   let pair = $state<SignInResult>();
+  const link = $derived(pair && pairingLink(pair.url, pair.code));
+  function drawCode(canvas: HTMLCanvasElement, content: string) {
+    const { data, size } = encode(content, { border: 4, ecc: 'M' });
+    const context = canvas.getContext('2d');
+    if (!context) { canvas.hidden = true; return; }
+    canvas.width = canvas.height = size * 8;
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = '#000';
+    data.forEach((row, y) => row.forEach((dark, x) => {
+      if (dark) context.fillRect(x * 8, y * 8, 8, 8);
+    }));
+  }
   let auth: Client;
   let principal = '', token = '';
   let revision = $state(0);
@@ -27,6 +43,24 @@
   let expires = 0;
   let callback = '';
   let closing = false;
+
+  function discardPair() {
+    clearPair();
+    try { sessionStorage.removeItem(pairKey); } catch { /* Storage may be disabled. */ }
+  }
+
+  function reviewPair(url: URL) {
+    clearTimeout(polling);
+    pair = undefined;
+    receivePair(url);
+    void goto(account ? '/settings' : '/signin', { replace: true });
+  }
+  beforeNavigate(navigation => {
+    const url = navigation.to?.url;
+    if (!url || url.origin !== location.origin || url.pathname !== '/signin' || url.search || !url.hash.startsWith('#pair=')) return;
+    navigation.cancel();
+    reviewPair(url);
+  });
 
   function update(next: AccountView) {
     if (closing || abort.signal.aborted || next.me?.id !== principal) return;
@@ -44,6 +78,7 @@
   async function exit(revoke: boolean) {
     if (closing) return;
     closing = true;
+    discardPair();
     const api = revoke ? newClient(4000) : null;
     account = undefined;
     status = undefined;
@@ -68,7 +103,7 @@
     try {
       const view = await manage(api, 'view');
       if (abort.signal.aborted || !view.me || view.me.id !== result.user_id) throw new Error();
-      if (page.url.pathname === '/signin') await goto('/settings', { replace: true });
+      if (page.url.pathname === '/signin' || $pendingPair) await goto('/settings', { replace: true });
       principal = result.user_id;
       token = result.token;
       pair = undefined;
@@ -124,6 +159,7 @@
       const result = await signIn(auth, operation, { name: operation === 'pair' ? 'Web browser' : name.trim(), code: input.trim() });
       code = '';
       if (operation === 'pair') {
+        discardPair();
         expires = Date.now() + result.expires_in * 1000;
         pair = result;
         polling = setTimeout(poll, 3000);
@@ -131,6 +167,8 @@
         const url = new URL(result.url);
         if (url.protocol !== 'https:' || !result.transaction) throw new Error();
         sessionStorage.setItem(verifierKey, result.transaction);
+        if ($pendingPair) sessionStorage.setItem(pairKey, JSON.stringify($pendingPair));
+        else sessionStorage.removeItem(pairKey);
         location.assign(url);
       } else if (status.mode === 'passkey') {
         const credential = await passkey(result.options, operation === 'register', abort.signal);
@@ -140,7 +178,20 @@
     finally { busy = false; }
   }
   onMount(() => {
+    window.addEventListener('hashchange', () => {
+      if (location.pathname === '/signin' && location.hash.startsWith('#pair=')) reviewPair(new URL(location.href));
+    }, { signal: abort.signal });
     if (page.url.pathname === '/signin' && page.url.search) {
+      try {
+        const saved = sessionStorage.getItem(pairKey);
+        sessionStorage.removeItem(pairKey);
+        if (saved) {
+          const { code, expires } = JSON.parse(saved);
+          if (typeof code === 'string' && typeof expires === 'number') {
+            receivePair(new URL(`/signin#pair=${code}`, location.origin), expires);
+          }
+        }
+      } catch { clearPair(); }
       callback = page.url.search;
       void goto('/signin', { replace: true }).then(() => start());
     } else void start();
@@ -156,10 +207,15 @@
     {#if error}<p role="alert">{error}</p>{/if}
     {#if pair}
       <h2>Sign in on another device</h2>
-      <p>Open {pair.url} and approve this code in Settings.</p>
+      {#if link}<canvas use:drawCode={link} aria-label="Scan to sign in and review the device code"></canvas>{/if}
+      <p>{link ? 'Scan or open' : 'Open'} {pair.url} and choose Settings → Approve device.</p>
       <strong>{pair.code}</strong>
       <button disabled={busy} onclick={() => { clearTimeout(polling); pair = undefined; }}>Cancel</button>
     {:else if status}
+      {#if $pendingPair}
+        <p>Sign in to review device code <b>{$pendingPair.code}</b>.</p>
+        <button onclick={discardPair}>Cancel pairing</button>
+      {/if}
       <h2>{status.needs_admin ? 'Create the first administrator' : status.mode === 'local' ? 'Choose a user' : 'Sign in'}</h2>
       {#if status.mode === 'local'}
         {#each status.users as user}
@@ -189,7 +245,8 @@
   main { width: min(92%, 26rem); margin: 9vh auto; padding: 1.5rem; overflow-wrap: anywhere; }
   h1 { display: flex; align-items: center; gap: .75rem; font-size: 1.5rem; }
   h2, h3, p { margin: 0; }
-  strong { font-size: 2rem; letter-spacing: .1em; }
+  canvas { width: min(100%, 16rem); justify-self: center; image-rendering: pixelated; }
+  strong { font-size: 2rem; letter-spacing: .1em; text-align: center; }
   label { gap: .5rem; }
   input { min-width: 0; width: 100%; }
 </style>

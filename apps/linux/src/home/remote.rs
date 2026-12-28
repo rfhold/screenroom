@@ -3,6 +3,30 @@ use crate::{backend, playback_state::clock};
 use gtk::glib;
 use screenroom_client_core::{ClientError, DeviceAction, DeviceInfo, DeviceView};
 
+fn play_target(d: &DeviceInfo, here: &str, item: &str) -> Option<DeviceAction> {
+    (d.id != here && d.can_control).then(|| DeviceAction {
+        item_id: item.to_owned(),
+        ..device("play", d)
+    })
+}
+
+#[test]
+fn chooser_only_sends_the_selected_title_to_a_controllable_remote_device() {
+    let mut d = DeviceInfo {
+        id: "other".into(),
+        session_id: "target-session".into(),
+        ..Default::default()
+    };
+    assert!(play_target(&d, "here", "episode").is_none());
+    d.can_control = true;
+    assert!(play_target(&d, "other", "episode").is_none());
+    let request = play_target(&d, "here", "episode").unwrap();
+    assert_eq!(request.operation, "play");
+    assert_eq!(request.target, "other");
+    assert_eq!(request.item_id, "episode");
+    assert_eq!(request.session_id, "target-session");
+}
+
 fn device(op: &str, d: &DeviceInfo) -> DeviceAction {
     DeviceAction {
         operation: op.into(),
@@ -281,6 +305,169 @@ impl App {
                 .show(Some(&window));
         }
     }
+    pub(super) fn play_menu(self: &Rc<Self>, item: &catalog::Item) -> gtk::MenuButton {
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&dots::Activity::new()));
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(|controller, key, _, _| {
+            use gtk::{gdk::Key, glib::Propagation};
+            let Some(menu) = controller.widget() else {
+                return Propagation::Proceed;
+            };
+            if matches!(key, Key::Up | Key::Down) {
+                menu.child_focus(if key == Key::Up {
+                    gtk::DirectionType::TabBackward
+                } else {
+                    gtk::DirectionType::TabForward
+                });
+            } else if navigation::select(key)
+                && let Some(button) = menu
+                    .root()
+                    .and_then(|r| r.focus())
+                    .and_downcast::<gtk::Button>()
+                && button.is_ancestor(&menu)
+            {
+                button.emit_clicked();
+            } else {
+                return Propagation::Proceed;
+            }
+            Propagation::Stop
+        });
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        popover.add_controller(keys);
+        let menu = gtk::MenuButton::builder()
+            .label("Play on…")
+            .popover(&popover)
+            .build();
+        accessible_label(&menu, "Play on…");
+        let title = item.title.clone();
+        let id = item.id.clone();
+        let weak = Rc::downgrade(self);
+        popover.connect_map(move |popover| {
+            let Some(app) = weak.upgrade() else { return };
+            let body = column(8);
+            let heading = label(&title, "row-heading");
+            heading.set_max_width_chars(32);
+            body.append(&heading);
+            let choices = column(6);
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .min_content_width(260)
+                .max_content_height(320)
+                .propagate_natural_height(true)
+                .child(&choices)
+                .build();
+            body.append(&scroll);
+            let target = id.clone();
+            let list = choices.clone();
+            let refresh = app.button("Refresh devices", move |app| {
+                app.choose_device(&list, target.clone())
+            });
+            body.append(&refresh);
+            popover.set_child(Some(&body));
+            refresh.grab_focus();
+            app.choose_device(&choices, id.clone());
+        });
+        let weak = menu.downgrade();
+        popover.connect_closed(move |_| {
+            if let Some(button) = weak.upgrade() {
+                button.grab_focus();
+            }
+        });
+        menu
+    }
+    fn choose_device(self: &Rc<Self>, choices: &gtk::Box, item: String) {
+        clear(choices);
+        let Ok(client) = self.client.clone() else {
+            choices.append(&label(
+                "Couldn’t connect. Check your connection.",
+                "warning",
+            ));
+            return;
+        };
+        let loading = dots::Activity::new();
+        choices.append(&loading);
+        let guard = loading.downgrade();
+        let generation = self.generation.get();
+        let scope = self.scope();
+        let task = backend::runtime().spawn(client.connect(DeviceAction {
+            operation: "list".into(),
+            ..Default::default()
+        }));
+        self.session.track(&task);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(app) = weak.upgrade() else { return };
+            let Some(list) = guard
+                .upgrade()
+                .and_then(|w| w.parent())
+                .and_downcast::<gtk::Box>()
+                .filter(|w| w.is_mapped())
+            else {
+                return;
+            };
+            clear(&list);
+            if !app.generation.is_current(generation) || app.scope() != scope {
+                list.append(&label("The library changed. Reopen this title.", "warning"));
+                return;
+            }
+            let view = match result {
+                Ok(Ok(view)) => view,
+                Ok(Err(ClientError::Rpc { code: 16, .. })) => {
+                    app.expired();
+                    return;
+                }
+                _ => {
+                    list.append(&label(
+                        "Couldn’t load devices. Check your connection.",
+                        "warning",
+                    ));
+                    return;
+                }
+            };
+            let here = app.session.view.borrow().device_id.clone();
+            let Some(popover) = list
+                .ancestor(gtk::Popover::static_type())
+                .and_downcast::<gtk::Popover>()
+            else {
+                return;
+            };
+            for d in view.devices {
+                let Some(request) = play_target(&d, &here, &item) else {
+                    continue;
+                };
+                let popup = popover.downgrade();
+                let scope = scope.clone();
+                let name = format!(
+                    "{} · {} · {}",
+                    d.name,
+                    d.user_name,
+                    d.id.chars().take(6).collect::<String>()
+                );
+                let choice = app.button(&name, move |app| {
+                    let Some(popover) = popup.upgrade().filter(|p| p.is_mapped()) else {
+                        return;
+                    };
+                    popover.popdown();
+                    if app.generation.is_current(generation) && app.scope() == scope {
+                        app.send_device(request.clone());
+                    } else {
+                        app.toast("The library changed. Reopen this title.");
+                    }
+                });
+                list.append(&choice);
+            }
+            if let Some(first) = list.first_child() {
+                first.grab_focus();
+            } else {
+                list.append(&label(
+                    "Open Screenroom on another device, then refresh.",
+                    "muted",
+                ));
+            }
+        });
+    }
     pub(super) fn list_devices(self: &Rc<Self>) {
         self.send_device(DeviceAction {
             operation: "list".into(),
@@ -288,16 +475,30 @@ impl App {
         });
     }
     fn send_device(self: &Rc<Self>, request: DeviceAction) {
+        let play = request.operation == "play";
         if self.device_busy.replace(true) {
+            if play {
+                self.toast("Another device request is in progress. Try again.");
+            }
             return;
         }
         let read = request.operation == "list";
         let Ok(client) = self.client.clone() else {
             self.device_busy.set(false);
+            self.toast("Couldn’t connect. Check your connection.");
             return;
         };
         if read && self.devices.first_child().is_none() {
             self.devices.append(&dots::Loading::new(Shape::Profile));
+        }
+        if self
+            .devices
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w.is_ancestor(&self.devices))
+            && let Some(tab) = self.settings_tab.upgrade()
+        {
+            tab.grab_focus();
         }
         self.devices.set_sensitive(false);
         let task = backend::runtime().spawn(client.connect(request));
@@ -311,10 +512,18 @@ impl App {
             match result {
                 Ok(Ok(view)) if read => app.render_devices(view),
                 Ok(Ok(_)) => {
-                    app.status.set_text("Request sent.");
-                    app.list_devices();
+                    app.toast("Request sent");
+                    if !play || app.devices.is_mapped() {
+                        app.list_devices();
+                    }
                 }
                 Ok(Err(ClientError::Rpc { code: 16, .. })) => app.expired(),
+                _ if play => {
+                    app.toast("Couldn’t confirm playback. Check the other device.");
+                    if app.devices.is_mapped() {
+                        app.list_devices();
+                    }
+                }
                 _ => {
                     clear(&app.devices);
                     app.devices.append(&label(
@@ -333,24 +542,13 @@ impl App {
     fn render_devices(self: &Rc<Self>, view: DeviceView) {
         let parent = &self.devices;
         clear(parent);
-        let item = self.remote_item.borrow();
         let account = self.session.view.borrow();
         let Some(me) = &account.me else { return };
-        parent.append(&label(
-            if item.is_some() {
-                "Play on another device"
-            } else {
-                "Devices and activity"
-            },
-            "row-heading",
-        ));
+        parent.append(&label("Devices and activity", "row-heading"));
         parent.append(&self.button("Refresh devices", |app| app.list_devices()));
         let mut count = 0;
         for d in view.devices {
             let here = d.id == account.device_id;
-            if item.is_some() && (here || !d.can_control) {
-                continue;
-            }
             count += 1;
             let row = column(8);
             row.add_css_class("profile");
@@ -372,18 +570,20 @@ impl App {
                 &format!("{}  {}  {}", d.state, d.title, clock(d.position_ms.into())),
                 "muted",
             ));
-            if let Some(id) = item.as_ref() {
-                row.append(&self.device_button(
-                    &format!("Play on {name}"),
-                    DeviceAction {
-                        item_id: id.clone(),
-                        ..device("play", &d)
-                    },
-                ));
-            } else {
+            {
                 let actions = flow();
                 if d.user_id == me.id {
                     if !me.household_id.is_empty() {
+                        if d.shared {
+                            row.append(&label(
+                                if d.allow_control {
+                                    "Household control stays on after you make this device personal. Turn it off separately."
+                                } else {
+                                    "Household members can control shared devices. Make it personal to stop sharing control."
+                                },
+                                "muted",
+                            ));
+                        }
                         for (op, flag, yes, no) in [
                             ("share", d.shared, "Make personal", "Share device"),
                             (
@@ -393,6 +593,9 @@ impl App {
                                 "Allow household control",
                             ),
                         ] {
+                            if d.shared && op == "allow" {
+                                continue;
+                            }
                             actions.insert(
                                 &self.device_button(
                                     if flag { yes } else { no },
@@ -406,8 +609,17 @@ impl App {
                         }
                     }
                     if !here {
+                        let revoke = device("revoke", &d);
+                        let target = name.clone();
                         actions.insert(
-                            &self.device_button("Sign out device", device("revoke", &d)),
+                            &self.button("Sign out device", move |app| {
+                                let request = revoke.clone();
+                                app.confirm(
+                                    "Sign out device",
+                                    &format!("End the session on {target}?"),
+                                    move |app| app.send_device(request.clone()),
+                                );
+                            }),
                             -1,
                         );
                     }
@@ -424,15 +636,21 @@ impl App {
                         actions.insert(&self.device_button("Forward 10 s", seek(&d, 10)), -1);
                     }
                     if d.can_stop {
-                        let message = account::field(&row, "Stop message", "");
-                        message.set_max_length(300);
                         let stop = device("stop", &d);
                         actions.insert(
                             &self.button("Stop playback", move |app| {
-                                app.send_device(DeviceAction {
-                                    message: message.text().into(),
-                                    ..stop.clone()
-                                })
+                                let form = column(8);
+                                form.append(&label(&name, "row-heading"));
+                                let message = account::field(&form, "Message (optional)", "");
+                                message.set_max_length(300);
+                                let stop = stop.clone();
+                                app.dialog("Stop playback", "Stop", &form, move |app| {
+                                    app.send_device(DeviceAction {
+                                        message: message.text().into(),
+                                        ..stop.clone()
+                                    });
+                                    Ok(())
+                                });
                             }),
                             -1,
                         );
@@ -447,9 +665,6 @@ impl App {
                 "No available devices. Open Screenroom on the other device and refresh.",
                 "muted",
             ));
-        }
-        if item.is_some() {
-            return;
         }
         parent.append(&label("Recent playback", "row-heading"));
         if view.history.is_empty() {

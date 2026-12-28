@@ -1,7 +1,7 @@
-use crate::{Catalog, mapping, page, status};
+use crate::{Catalog, mapping, page, read_pair, status};
 use screenroom_backend::{
     Uuid,
-    catalog::{CreditCursor, Recent},
+    catalog::{CreditCursor, Recent, Scope},
 };
 use screenroom_proto::catalog::v1::*;
 use tonic::{Request, Response, Status};
@@ -32,36 +32,14 @@ impl browse_service_server::BrowseService for Catalog {
         let deadline = crate::progress::Deadline::from_metadata(request.metadata())?;
         let r = request.into_inner();
         let scope = page::scope(&r.source_id, &r.library_id)?;
-        let mut titles = self.catalog.list(&scope, None, 50).await.map_err(status)?;
-        let catalog_titles = titles.len();
-        let mut counts = Vec::with_capacity(RECENT_ROWS.len());
-        for (recent, ..) in RECENT_ROWS {
-            let rows = self
-                .catalog
-                .recent(&scope, recent, RECENT_TITLES)
-                .await
-                .map_err(status)?;
-            counts.push(rows.len());
-            titles.extend(rows);
-        }
-        // Read together, so five rows cost one look at posters and watched state.
-        let mut items = self
-            .hydrate_items(&scope, titles, user.as_deref())
-            .await?
-            .into_iter();
-        let catalog: Vec<_> = items.by_ref().take(catalog_titles).collect();
-        let recent: Vec<_> = RECENT_ROWS
-            .into_iter()
-            .zip(counts)
-            .map(|((_, id, title), count)| HomeRow {
-                id: id.into(),
-                title: title.into(),
-                items: items.by_ref().take(count).collect(),
-                read_error: None,
-            })
-            .filter(|row| !row.items.is_empty())
-            .collect();
-        let (progress, read_error) = match self.continue_watching(user, &scope, deadline).await {
+        // Both branches can hydrate two reads at once. Only progress is optional.
+        let (mut rows, progress) = read_pair(
+            self.can_overlap(4),
+            self.home_rows(&scope, user.as_deref()),
+            async { Ok(self.continue_watching(user.clone(), &scope, deadline).await) },
+        )
+        .await?;
+        let (progress, read_error) = match progress {
             Ok(items) => (items, None),
             Err(_) => (
                 vec![],
@@ -71,19 +49,15 @@ impl browse_service_server::BrowseService for Catalog {
                 }),
             ),
         };
-        let mut rows = vec![HomeRow {
-            id: "continue-watching".into(),
-            title: "Continue watching".into(),
-            items: progress,
-            read_error,
-        }];
-        rows.extend(recent);
-        rows.push(HomeRow {
-            id: "catalog".into(),
-            title: "Catalog".into(),
-            items: catalog,
-            read_error: None,
-        });
+        rows.insert(
+            0,
+            HomeRow {
+                id: "continue-watching".into(),
+                title: "Continue watching".into(),
+                items: progress,
+                read_error,
+            },
+        );
         Ok(Response::new(GetHomeResponse { rows }))
     }
     async fn list_libraries(
@@ -265,19 +239,18 @@ impl catalog_service_server::CatalogService for Catalog {
         let binding = page::binding("children", &r.parent_id, &scope);
         let mut parent_scope = scope.clone();
         parent_scope.kinds.clear();
-        let season_parent = self
-            .catalog
-            .get(&parent_scope, &r.parent_id)
-            .await
-            .map_err(status)?
+        let (size, after) = page::decode::<String>(r.page.as_ref(), &binding)?;
+        let (parent, mut rows) = read_pair(
+            self.can_overlap(2),
+            self.catalog.get(&parent_scope, &r.parent_id),
+            self.catalog
+                .children(&scope, &r.parent_id, after.as_deref(), size + 1),
+        )
+        .await
+        .map_err(status)?;
+        let season_parent = parent
             .filter(|parent| parent.kind == "season")
             .map(|parent| parent.item_id);
-        let (size, after) = page::decode::<String>(r.page.as_ref(), &binding)?;
-        let mut rows = self
-            .catalog
-            .children(&scope, &r.parent_id, after.as_deref(), size + 1)
-            .await
-            .map_err(status)?;
         let more = rows.len() > size as usize;
         rows.truncate(size as usize);
         let next_page_token = if more {
@@ -435,6 +408,51 @@ fn invalid_notice() -> Status {
 }
 
 impl Catalog {
+    async fn home_rows(&self, scope: &Scope, user: Option<&str>) -> Result<Vec<HomeRow>, Status> {
+        let [movies, added_movies, shows, added_shows] =
+            RECENT_ROWS.map(|(recent, ..)| self.catalog.recent(scope, recent, RECENT_TITLES));
+        let ((mut titles, movies, added_movies), (shows, added_shows)) = read_pair(
+            self.can_overlap(2),
+            async {
+                Ok((
+                    self.catalog.list(scope, None, 50).await?,
+                    movies.await?,
+                    added_movies.await?,
+                ))
+            },
+            async { Ok((shows.await?, added_shows.await?)) },
+        )
+        .await
+        .map_err(status)?;
+        let catalog_titles = titles.len();
+        let counts = [movies, added_movies, shows, added_shows].map(|rows| {
+            let count = rows.len();
+            titles.extend(rows);
+            count
+        });
+        // Read together, so five rows cost one look at posters and watched state.
+        let mut items = self.hydrate_items(scope, titles, user).await?.into_iter();
+        let catalog = items.by_ref().take(catalog_titles).collect();
+        let mut rows: Vec<_> = RECENT_ROWS
+            .into_iter()
+            .zip(counts)
+            .map(|((_, id, title), count)| HomeRow {
+                id: id.into(),
+                title: title.into(),
+                items: items.by_ref().take(count).collect(),
+                read_error: None,
+            })
+            .filter(|row| !row.items.is_empty())
+            .collect();
+        rows.push(HomeRow {
+            id: "catalog".into(),
+            title: "Catalog".into(),
+            items: catalog,
+            read_error: None,
+        });
+        Ok(rows)
+    }
+
     async fn hydrate_credits(
         &self,
         scope: &screenroom_backend::catalog::Scope,

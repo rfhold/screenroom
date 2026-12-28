@@ -5,11 +5,17 @@ The Rust client core retrieves configured real catalog data, search results, and
 The shell embeds a GStreamer player and uses gateway media URLs only.
 The shared core handles account RPCs. The app keeps session credentials in memory and never contacts providers directly.
 The [wire contract](../../docs/client-api.md) places catalog RPCs in `screenroom.catalog.v1` and UserService in `screenroom.user.v1`.
-The app starts with an endpoint and timeout. The shared core binds a fresh client to each signed-in account. Scoped requests preserve source/library context through details and continuation pages.
+The app waits for your first server choice before it makes requests. The shared core binds each session to that server. Scoped requests preserve source/library context through details and continuation pages.
+
+## Servers
+
+Enter a Screenroom hostname, IP address or HTTPS origin. Include the port if necessary, for example `media.example.org:8443`. Choose **Connect**. The app remembers this choice and opens sign-in directly next time. It never tries another address automatically.
+
+At sign-in, **Servers** lets you add, select or remove addresses. To replace an address, add the new one and remove the old one. If you remove the active server, choose another address to continue. From **Settings** → **Account** → **Servers**, confirm sign-out first. The app ends playback and signs out on the old server before you switch.
 
 ## Interface
 
-- Home shows populated server rows and uses wide cards for Continue watching. Mapped local users receive provider progress or explicit read errors.
+- Home uses the same poster size and spacing for every row, including **Continue watching**. Posters show playback progress when available.
 - If a Home row fails, **Retry Home** reloads all Home rows. The other rows stay usable.
 - Open Settings from either sidebar layout. Server administrators can choose a Jellyfin profile for their current history or assign a profile to another account. Left focuses Back. Back or Escape returns to the catalog.
 - If the profile list fails to load, choose **Retry loading profiles**.
@@ -41,19 +47,27 @@ The app starts with an endpoint and timeout. The shared core binds a fresh clien
 
 ## Accounts and devices
 
-On trusted local servers, pick an account or enter a display name and an invitation. The first administrator needs the server claim code. On passkey and OIDC servers, choose **Get device code**, visit the displayed address in your browser and approve the code. Settings also accepts a code from another device. Sign out before handing the app to another person. Closing the app discards the local session.
+On trusted local servers, pick an account or enter a display name and an invitation. The first administrator needs the server claim code. Sign out before you hand the app to another person. The app discards the local session on exit.
 
-Settings lets you create a household, switch between personal and household history, and set playback defaults. Device overrides take priority over user and household defaults. Leave a field blank to inherit its value. Set autoplay to `off` to skip the next-episode countdown. Administrators can invite members, manage roles and review the activity their role allows.
+For browser sign-in, choose **Get device code**. Scan the QR code or visit the address and enter the code manually. Sign in and confirm the code. Screenroom draws the QR code locally. It contains the server’s HTTPS `/signin` address and the short code in the URL fragment. HTTP works only for loopback addresses. The address and code remain available for manual entry.
 
-While the window is active the app reports playback approximately every five seconds. Use **Play on…** on a movie or episode to send it to an open device. In Settings, refresh devices to see recent activity, change sharing and control permissions, sign out another device, pause, resume, seek or stop with a message. Available controls depend on the permissions the server returns.
+Choose **Play on…** on a movie or episode. The menu lists other devices you can control. Open Screenroom on the other device and choose **Refresh devices** if it does not appear.
+
+Settings groups actions by purpose:
+
+- **Account**: Edit your name, create a household or switch between personal and household history. Administrators can invite members and manage roles.
+- **Devices**: Choose **Approve device** to enter a code from another screen. Review activity, change permissions or sign out another device. You can also pause, resume, seek or stop playback with an optional message. The server determines which controls you see. The active window reports playback about every five seconds.
+- **Playback**: Choose video quality for this session or edit defaults. Device overrides take priority over account and household defaults. Leave a field blank to inherit its value. Choose **Autoplay off** to skip the next-episode countdown.
+- **Jellyfin**: Server administrators can link profiles and assign them to other accounts.
 
 The app uses native GTK widgets and server artwork without a web view. A missing poster shows the title over a faint dot pattern.
 `src/theme.css` holds the dot theme: a black background, near-black plates, warm white for the person's place, blue for status and progress, and coral for problems.
 `src/dots.rs` draws levels, numerals, icons, activity and loading blocks. Activity and loading blocks animate while visible when GTK animations are enabled. The dot pattern stays behind loaded artwork.
 Navigation state resets when the process exits. Device-local preferences survive app and backend restarts independently.
-The default settings path is `$XDG_CONFIG_HOME/screenroom/settings.json`, or `$HOME/.config/screenroom/settings.json`.
+The base settings path is `$XDG_CONFIG_HOME/screenroom/settings.json`, or `$HOME/.config/screenroom/settings.json`.
 `SCREENROOM_SETTINGS_PATH` overrides the path; `SCREENROOM_E2E_SETTINGS_NAMESPACE` isolates test files.
-**Settings** shows read and write failures above the Jellyfin profile. A failed save preserves your choices for this session.
+The `.servers` file beside it stores only addresses and the last selection. Each server has separate search preferences. Additional preference files use a suffix from the server address checksum. Screenroom preserves older files without a server identifier and starts with fresh preferences. If you remove an address, its preferences remain available when you add it again.
+**Settings** shows read and write failures above the current section. A failed save preserves your choices for this session.
 Choose **Retry saving settings** there. If the retry succeeds, focus returns to **Back**.
 Old settings files ignore the obsolete subtitle field; player track choices remain session-local.
 The shared core normalizes saved `tmdb` to `all` and preserves unrelated valid settings.
@@ -126,13 +140,14 @@ cargo test --manifest-path apps/linux/Cargo.toml --locked --no-default-features 
 ```
 
 The native run needs a desktop session and the persistent backend.
-All builds default to `https://preview-screenroom.holdenitdown.net`.
-Set `SCREENROOM_API_ENDPOINT` to override the default.
+There is no default server. Debug builds also accept HTTP on loopback addresses.
+Set `SCREENROOM_API_ENDPOINT` to pin a server for this launch. That setting bypasses the picker and leaves the saved server list and selection intact.
 If you set `SCREENROOM_ENDPOINT` or `SCREENROOM_E2E_API_ENDPOINT`, it must match the selected endpoint.
 Every server must support account sign-in. Local mode requires an explicit choice from the accounts the server returns. Web setup owns provider credentials and initial connection configuration.
 The catalog client allows 15 seconds per request. The separate profile client allows three seconds.
 `src/main.rs` owns application setup; `src/home.rs` owns navigation, the sidebar, grids, and details.
 `src/backend.rs` loads core metadata pages and decodes artwork.
+Home loads rows, libraries and search capabilities in parallel. Once the app knows the season, it requests episodes and series details together. The app waits for all required reads before it displays the page.
 Library IDs, titles, order, Home rows and membership come from server responses, not local media-kind filters. Navigation retains stable library and item IDs across reordered records.
 Library IDs are opaque; literal `movies` and `tv` values imply no special behavior.
 Library, child and search grids show the first 100 results, then offer Load more when more results are available.

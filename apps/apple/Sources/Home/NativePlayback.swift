@@ -1593,6 +1593,19 @@ private struct NativePlaybackContent: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
+            .background {
+                if chrome.visible {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.black.opacity(0.88), .black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(maxHeight: geometry.safeAreaInsets.top + layout.target + layout.inset * 2 + 24)
+                        Spacer(minLength: 0)
+                        LinearGradient(colors: [.clear, .black.opacity(0.6), .black.opacity(0.92)], startPoint: .top, endPoint: .bottom)
+                            .frame(maxHeight: geometry.safeAreaInsets.bottom + layout.footerHeight)
+                    }
+                    .ignoresSafeArea(.container)
+                    .allowsHitTesting(false)
+                }
+            }
             #if os(tvOS)
             .onAppear {
                 focusedControl = layout.restoredFocus(chrome.revealFocus, canSeek: scrubBounds.canSeek)
@@ -1917,7 +1930,6 @@ private struct NativePlaybackContent: View {
                 .accessibilityFocused($accessibleControl, equals: "title")
         }
         .padding(layout.inset).padding(.bottom, layout.compactHeight ? 0 : 24)
-        .background(LinearGradient(colors: [.black.opacity(0.88), .black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
         #if os(tvOS)
         .focusSection()
         #endif
@@ -2114,7 +2126,6 @@ private struct NativePlaybackContent: View {
         .padding(.horizontal, layout.inset)
         .padding(.vertical, television && layout.minimalHeight ? 0 : layout.inset)
         .padding(.top, layout.compactHeight ? 0 : 20)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.6), .black.opacity(0.92)], startPoint: .top, endPoint: .bottom))
         #if os(tvOS)
         .focusSection()
         #endif
