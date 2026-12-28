@@ -97,8 +97,24 @@ Both feeds need direct access to Forgejo.
 ## Publish native downloads
 
 Run `just package macos` to build the notarized ZIP, then `just publish macos` to upload it to `https://git.holdenitdown.net/api/packages/rfhold/generic/screenroom`. Publication does not rebuild or notarize the package.
-To upload a built mobile package, run `just publish ios`, `just publish tvos`, `just publish android`, or `just publish android-tv`. Add `--dry-run` to validate it without an upload.
-Mobile uploads and full archives use the same generic repository by default. For these commands, set `SCREENROOM_PACKAGE_URL` to change the destination to an approved generic package URL without a version suffix.
+For Obtainium, build `just package android` and `just package android-tv` from the same clean commit.
+Push the signed `native-v<version>-<build>` tag first. On the signing host, set `ANDROID_HOME`
+and run `just publish android --dry-run` to validate both unsigned packages and the local tag.
+Either `just publish android` or `just publish android-tv` publishes **both** APKs together.
+Supply a repository-write `FORGEJO_ACCESS_TOKEN` and point `SCREENROOM_ANDROID_SIGNING_DIR`
+at a private temporary directory containing the shared Android `keystore` (decoded),
+`key-alias`, `store-password` and `key-password` files. Keep these outside the checkout
+and remove them after signing. The publisher checks the shared certificate fingerprint,
+verifies each uploaded APK before publishing the draft, and refuses to overwrite conflicts.
+If interrupted, inspect the draft and attachments before taking further action.
+
+In Obtainium, add `https://git.holdenitdown.net/rfhold/screenroom`, override the source
+to **Forgejo (Codeberg)** and filter APK names with `^screenroom-android-[0-9]` for mobile
+or `^screenroom-android-tv-` for TV. Switching from a debug signer requires uninstalling
+the old app first, which clears local app data.
+
+To upload a built Apple mobile package, run `just publish ios` or `just publish tvos`. Add `--dry-run` to validate it without an upload.
+Apple mobile uploads and full archives use the same generic repository by default. For these commands, set `SCREENROOM_PACKAGE_URL` to change the destination to an approved generic package URL without a version suffix.
 The generic destination must reject writes to files that already exist.
 
 For a complete generic archive, gather all eight target directories from the same commit, then run `just publish-archive --dry-run` followed by `just publish-archive`.

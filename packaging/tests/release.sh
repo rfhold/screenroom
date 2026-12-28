@@ -5,7 +5,7 @@ need just jq shasum
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{bin,remote,packaging,target/packages/v1.2.3-4}
-cp "$root/packaging/"{common,publish-archive}.sh "$work/packaging/"
+cp "$root/packaging/"{common,publish-archive,publish-android}.sh "$work/packaging/"
 cp "$root/justfile" "$work/"
 printf 'version=1.2.3\nbuild=4\n' >"$work/packaging/release.env"
 release="$work/target/packages/v1.2.3-4"
@@ -57,7 +57,7 @@ EOF
 chmod +x "$work/bin/"*
 
 publish() { (cd -- "$work" && just publish-archive "$@"); }
-mobile() { (cd -- "$work" && just publish android "$@"); }
+mobile() { bash "$work/packaging/publish-archive.sh" android "$@"; }
 expect_failure() {
     if "$@" >"$work/error" 2>&1; then die "unexpected success: $*"; fi
 }
@@ -75,6 +75,70 @@ for target in "${targets[@]}"; do
         >"$dir/manifest.json"
 done
 
+(
+    export ANDROID_HOME="$work/sdk" FORGEJO_ACCESS_TOKEN=fixture-token
+    export SCREENROOM_ANDROID_SIGNING_DIR="$work/keys"
+    tools="$ANDROID_HOME/build-tools/36.0.0"
+    mkdir -p "$tools" "$work/keys"
+    echo key >"$work/keys/key-alias"
+    printf '#!/bin/bash\necho %s\n' "$commit" >"$tools/git"
+    cat >"$tools/aapt" <<'EOF'
+#!/bin/bash
+id=tv.screenroom
+if [[ $3 == *-android-tv-* ]]; then id+=.tv; fi
+echo "package: name='$id' versionCode='4' versionName='1.2.3'"
+echo "native-code: 'arm64-v8a' 'x86_64'"
+EOF
+    cat >"$tools/apksigner" <<'EOF'
+#!/bin/bash
+set -eu
+[[ ! ${FORGEJO_ACCESS_TOKEN+x} ]]
+if [[ $1 == sign ]]; then cp "${@: -1}" "${@: -2:1}"; exit; fi
+[[ $2 == --print-certs ]] || exit 1
+echo "Signer #1 certificate SHA-256 digest: ${PIN:-e486329e1aa2f187321915164ea2c609074ba9682ed2393d6260378ba269fa1d}"
+EOF
+    printf '#!/bin/bash\nexit 0\n' >"$tools/zipalign"
+    cat >"$tools/curl" <<'EOF'
+#!/bin/bash
+set -eu
+url=${!#}
+release='{"id":1,"tag_name":"native-v1.2.3-4","draft":false,"prerelease":false,"assets":[{"name":"screenroom-android-1.2.3-4.apk"},{"name":"screenroom-android-tv-1.2.3-4.apk"}]}'
+if [[ $2 == -fsS ]]; then
+    if [[ $url == */download/* ]]; then
+        cat "$(dirname "$6")/signed/${url##*/}" >"$6"
+    else echo "$release"; fi
+    exit
+fi
+read -r auth
+[[ $auth == 'Authorization: token fixture-token' ]]
+while [[ $1 != --output ]]; do shift; done
+out=$2
+echo "$url" >>"$RECORD"
+case $url in
+    */releases/tags/*) printf 404 ;;
+    */tags/*) printf '{"id":"%s","commit":{"sha":"%s"}}' abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd >"$out"; printf 200 ;;
+    */releases) echo "${release/false/true}" >"$out"; printf 201 ;;
+    */assets?name=*) echo "${url##*=}" >"$RECORD.name"; echo '{"id":2}' >"$out"; printf 201 ;;
+    */assets/2)
+        name=$(cat "$RECORD.name")
+        echo "{\"name\":\"$name\",\"size\":$(wc -c <"$(dirname "$out")/signed/$name")}" >"$out"
+        printf 200 ;;
+    */releases/1) printf 200 ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$tools"/*
+    export PATH="$tools:$PATH" RECORD="$work/android-requests"
+    cd "$work"
+    just publish android-tv --dry-run >/dev/null
+    [[ ! -e $RECORD ]]
+    PIN=wrong expect_failure just publish android
+    grep -q 'unexpected Android release signer' "$work/error"
+    ! grep -q '/assets?' "$RECORD"
+    just publish android >/dev/null
+    [[ $(grep -c '/assets?' "$RECORD") == 2 ]]
+    grep -q '/releases/1$' "$RECORD"
+)
 plan=$(publish --dry-run)
 [[ $plan == *'release.json (last)' && ! -e $RECORD ]]
 mv "$release" "$work/linked-release"

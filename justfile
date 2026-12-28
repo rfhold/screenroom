@@ -38,8 +38,10 @@ publish platform mode="":
         macos:) exec bash packaging/macos/package.sh --upload ;;
         linux:) exec bash packaging/publish-linux.sh ;;
         linux:--dry-run) exec bash packaging/publish-linux.sh --dry-run ;;
-        ios:|tvos:|android:|android-tv:) exec bash packaging/publish-archive.sh {{ quote(platform) }} ;;
-        ios:--dry-run|tvos:--dry-run|android:--dry-run|android-tv:--dry-run)
+        android:|android-tv:|android:--dry-run|android-tv:--dry-run)
+            exec bash packaging/publish-android.sh {{ quote(mode) }} ;;
+        ios:|tvos:) exec bash packaging/publish-archive.sh {{ quote(platform) }} ;;
+        ios:--dry-run|tvos:--dry-run)
             exec bash packaging/publish-archive.sh {{ quote(platform) }} --dry-run ;;
         *) echo 'usage: just publish macos | just publish PLATFORM [--dry-run] (linux, ios, tvos, android, android-tv)' >&2; exit 1 ;;
     esac
