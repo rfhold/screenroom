@@ -28,6 +28,8 @@ private actor PlaybackProbe {
     var delayCreate = false
     var createGate: CheckedContinuation<Void, Never>?
     var delayReport = false
+    var localOnly = false
+    var invalidReceipt: String?
     var reportGate: CheckedContinuation<Void, Never>?
     var typedCreateFailure: PlaybackErrorCode?
 
@@ -44,6 +46,10 @@ private actor PlaybackProbe {
         case "delay": delayCreate = true
         case "noTransport": session.transport = nil
         case "delayReport": delayReport = true
+        case "localOnly": localOnly = true
+        case "sequence", "accepted", "state", "revision", "failure", "outcome", "capability", "media", "source", "pending":
+            localOnly = true
+            invalidReceipt = operation
         default: preconditionFailure()
         }
     }
@@ -65,7 +71,23 @@ private actor PlaybackProbe {
         if delayReport { await withCheckedContinuation { reportGate = $0 } }
         if failReport { failReport = false; throw CocoaError(.fileReadUnknown) }
         session.lastAcceptedSequence = request.sequence
-        return ReportPlaybackEventResponse(acceptedSequence: request.sequence, reportOutcome: .confirmed, session: session)
+        session.state = request.paused ? .paused : .playing
+        session.reportOutcome = localOnly ? .notSent : .confirmed
+        var response = ReportPlaybackEventResponse(acceptedSequence: request.sequence, reportOutcome: session.reportOutcome, session: session)
+        switch invalidReceipt {
+        case "sequence": response.session?.lastAcceptedSequence = 0
+        case "accepted": response.acceptedSequence = 0
+        case "state": response.session?.state = .ready
+        case "revision": response.session?.transportRevision = 2
+        case "failure": response.session?.failureCode = .profileChanged
+        case "outcome": response.reportOutcome = .confirmed
+        case "capability": response.session?.controlCapability = "changed"
+        case "media": response.session?.transport?.mediaUrl = "https://example.invalid/changed"
+        case "source": response.session?.selectedSource = PlaybackMediaSource(id: "other", displayName: "Media")
+        case "pending": response.session?.pendingOperation = PlaybackOperation(requestId: nil, sequence: request.sequence, outcome: .pending)
+        default: break
+        }
+        return response
     }
     func update(_ request: UpdatePlaybackSessionRequest) throws -> UpdatePlaybackSessionResponse {
         updates.append(request)
@@ -81,8 +103,9 @@ private actor PlaybackProbe {
         stops.append(request)
         if failStop { failStop = false; throw CocoaError(.fileReadUnknown) }
         session.state = .stopped
+        session.lastAcceptedSequence = request.finalSequence
         session.cleanupPending = pendingCleanup
-        session.reportOutcome = uncertainStop ? .uncertain : .confirmed
+        session.reportOutcome = uncertainStop ? .uncertain : (localOnly ? .notSent : .confirmed)
         pendingCleanup = false
         uncertainStop = false
         return StopPlaybackSessionResponse(session: session)
@@ -121,6 +144,78 @@ private final class MediaProbe {
 
 @main
 struct NativePlaybackTests {
+    @MainActor
+    static func localHistoryChecks() async {
+        let lost = URLError(.networkConnectionLost)
+        for pauseDuringRecovery in [true, false] {
+            let probe = PlaybackProbe()
+            await probe.fail("localOnly")
+            let media = MediaProbe()
+            let owner = media.owner(probe)
+            await owner.prepareOnPresentation()
+            precondition(!owner.paused && !owner.blocked && owner.historyUnconfirmed && owner.message.isEmpty)
+            await owner.heartbeat()
+            await owner.seek(by: 10)
+            await owner.check()
+            precondition(owner.position == 50_000 && owner.historyUnconfirmed && media.installs == 1)
+            let recovery = Task { await owner.mediaFailed(lost) }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !owner.busy {
+                precondition(ContinuousClock.now < deadline)
+                await Task.yield()
+            }
+            if pauseDuringRecovery { await owner.handleRemotePlayPause() }
+            await recovery.value
+            precondition(media.installs == 2 && owner.position == 50_000 && !owner.blocked)
+            precondition(owner.paused == pauseDuringRecovery)
+            if !pauseDuringRecovery { await owner.toggle() }
+            await owner.toggle()
+            if pauseDuringRecovery { await probe.fail("cleanup") }
+            await owner.finish()
+            let reports = await probe.reports
+            let stops = await probe.stops
+            precondition(reports.map(\.kind) == [.started, .heartbeat, .progress, .seeked, .paused, .resumed])
+            precondition(reports.map(\.sequence) == [1, 2, 3, 4, 5, 6])
+            precondition(stops.count == 1 && stops[0].finalSequence == 6)
+            precondition(owner.finished && owner.canReleaseAfterStop && !owner.canRetryStop && owner.message.contains("history"))
+        }
+
+        let probe = PlaybackProbe()
+        await probe.fail("localOnly")
+        let owner = MediaProbe().owner(probe)
+        await owner.start()
+        await probe.fail("delayReport")
+        let heartbeat = Task { await owner.heartbeat() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await probe.reportGate == nil {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        let pause = Task { await owner.handleRemotePlayPause() }
+        while !owner.paused {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        await probe.releaseReport()
+        await heartbeat.value
+        await pause.value
+        let reports = await probe.reports
+        precondition(owner.paused && !owner.blocked && reports.map(\.kind) == [.started, .heartbeat, .paused])
+        await owner.close()
+
+        for defect in ["sequence", "accepted", "state", "revision", "failure", "outcome", "capability", "media", "source", "pending"] {
+            let invalid = PlaybackProbe()
+            await invalid.fail(defect)
+            let blocked = MediaProbe().owner(invalid)
+            await blocked.start()
+            await blocked.check()
+            await blocked.toggle()
+            let attempts = await invalid.reports
+            precondition(blocked.paused && blocked.blocked && attempts.count == 1)
+            await blocked.close()
+        }
+    }
+
     @MainActor
     static func recoveryChecks() async {
         for playing in [true, false] {
@@ -293,6 +388,7 @@ struct NativePlaybackTests {
         precondition(zoom.map(\.scale) == [1.1, 1.2, 1.3, 1.4, 1.5])
         precondition(zoom.allSatisfy { $0.gravity == .resizeAspect })
         await episodeChecks()
+        await localHistoryChecks()
         await recoveryChecks()
         precondition(DotLevel.lit(0, fraction: 0.5) == 0)
         precondition(DotLevel.lit(20, fraction: 0) == 0)

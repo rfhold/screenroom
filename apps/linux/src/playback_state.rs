@@ -34,10 +34,37 @@ pub fn session_blocked(session: &screenroom_client_core::PlaybackSession) -> boo
         || session.failure_code.is_some()
         || session.cleanup_pending
         || session.pending_operation.is_some()
-        || matches!(
+        || !matches!(
             session.report_outcome,
-            Outcome::Pending | Outcome::Uncertain | Outcome::Failed
+            Outcome::NotSent | Outcome::Confirmed
         )
+}
+
+pub fn accepted_report(
+    current: &screenroom_client_core::PlaybackSession,
+    sequence: u32,
+    paused: bool,
+    response: &screenroom_client_core::ReportPlaybackEventResponse,
+) -> bool {
+    use screenroom_client_core::PlaybackState as State;
+    let expected = if paused {
+        State::Paused
+    } else {
+        State::Playing
+    };
+    response.accepted_sequence == sequence
+        && response.session.as_ref().is_some_and(|next| {
+            !session_blocked(next)
+                && next.state == expected
+                && next.last_accepted_sequence == sequence
+                && next.report_outcome == response.report_outcome
+                && next.session_id == current.session_id
+                && next.control_capability == current.control_capability
+                && next.transport_revision == current.transport_revision
+                && next.transport == current.transport
+                && next.tracks == current.tracks
+                && next.selected_source == current.selected_source
+        })
 }
 
 pub fn milliseconds(value: &str) -> Option<u64> {
@@ -374,6 +401,95 @@ mod tests {
         assert_eq!(timeline.seek(300_001), None);
     }
     #[test]
+    fn locally_accepted_start_and_pause_keep_transport_usable_without_history_confirmation() {
+        use screenroom_client_core::{
+            PlaybackReportOutcome as Outcome, PlaybackSession, PlaybackState as State,
+            PlaybackTransport, ReportPlaybackEventResponse,
+        };
+        let mut current = PlaybackSession {
+            state: State::Ready,
+            transport: Some(PlaybackTransport {
+                revision: 2,
+                ..Default::default()
+            }),
+            transport_revision: 2,
+            session_id: "session".into(),
+            control_capability: "control".into(),
+            report_outcome: Outcome::NotSent,
+            ..Default::default()
+        };
+        let mut reports = Reports::default();
+        for (sequence, state) in [(1, State::Playing), (2, State::Paused)] {
+            let paused = state == State::Paused;
+            assert_eq!(
+                reports.next(sequence == 1, current.last_accepted_sequence),
+                Some(sequence)
+            );
+            let next = PlaybackSession {
+                state,
+                last_accepted_sequence: sequence,
+                ..current.clone()
+            };
+            let mut reply = ReportPlaybackEventResponse {
+                accepted_sequence: sequence,
+                report_outcome: Outcome::NotSent,
+                session: Some(next.clone()),
+            };
+            assert!(accepted_report(&current, sequence, paused, &reply));
+            assert!(!accepted_report(&current, sequence, !paused, &reply));
+            reply.accepted_sequence -= 1;
+            assert!(!accepted_report(&current, sequence, paused, &reply));
+            reply.accepted_sequence = sequence;
+            for invalid in [
+                PlaybackSession {
+                    last_accepted_sequence: sequence - 1,
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    state: State::Ready,
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    transport_revision: 3,
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    transport: Some(PlaybackTransport {
+                        media_url: "https://example.invalid/replaced".into(),
+                        ..next.transport.clone().unwrap()
+                    }),
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    control_capability: "different".into(),
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    selected_source: Some(Default::default()),
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    failure_code: Some(screenroom_client_core::PlaybackErrorCode::ProfileChanged),
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    pending_operation: Some(Default::default()),
+                    ..next.clone()
+                },
+                PlaybackSession {
+                    report_outcome: Outcome::Confirmed,
+                    ..next.clone()
+                },
+            ] {
+                reply.session = Some(invalid);
+                assert!(!accepted_report(&current, sequence, paused, &reply));
+            }
+            current = next;
+        }
+        assert_eq!(reports.final_sequence(current.last_accepted_sequence), 3);
+    }
+
+    #[test]
     fn uncertain_terminal_and_missing_transport_sessions_never_play() {
         use screenroom_client_core::{
             PlaybackReportOutcome as Outcome, PlaybackSession, PlaybackState as State,
@@ -400,7 +516,12 @@ mod tests {
                 ..ready.clone()
             }));
         }
-        for report_outcome in [Outcome::Pending, Outcome::Uncertain, Outcome::Failed] {
+        for report_outcome in [
+            Outcome::Pending,
+            Outcome::Uncertain,
+            Outcome::Failed,
+            Outcome::Unspecified,
+        ] {
             assert!(session_blocked(&PlaybackSession {
                 report_outcome,
                 ..ready.clone()

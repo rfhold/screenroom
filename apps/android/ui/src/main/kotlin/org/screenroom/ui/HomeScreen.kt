@@ -214,9 +214,9 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
     LaunchedEffect(recovering) {
         if (recovering != null && recovering.cleanupOpen) {
             snapshotFlow { recovering.stopOutcome }.first {
-                it == StopOutcome.CONFIRMED || it == StopOutcome.RECOVERY_EXPIRED
+                it.released || it == StopOutcome.RECOVERY_EXPIRED
             }
-            if (recovery.visible === recovering && recovering.stopOutcome == StopOutcome.CONFIRMED) refresh()
+            if (recovery.visible === recovering && recovering.stopOutcome.released) refresh()
         }
     }
     val refreshCatalog: () -> Unit = { status = "Refreshing catalog…"; refresh() }
@@ -324,7 +324,7 @@ private fun CoreHomeScreen(television: Boolean, registerBack: (() -> Boolean) ->
                     target.id == command.itemId && target.kind in setOf("Movie", "Episode")) {
                     if (current != null) {
                         current.stop("remote_play")
-                        withTimeoutOrNull(8000) { snapshotFlow { current.stopOutcome }.first { it == StopOutcome.CONFIRMED } }
+                        withTimeoutOrNull(8000) { snapshotFlow { current.stopOutcome }.first { it.released } }
                         if (current === playback) exitPlayer(current, playbackOwner)
                     }
                     if (playback == null && page.entry == entry && recovery.current(owner) && recovery.visible?.cleanupOpen != true) {
@@ -814,7 +814,7 @@ private fun Detail(item: Title, tv: Boolean, library: String, watch: WatchAction
                 if (resume != null) stateDescription = "$resume% complete"
             },
                 icon = Symbol.PLAY, primary = true, initial = true, focusKey = "play") { play(PlaybackStartPolicy.RESUME) }
-            if (resume != null) Action("Start over") { play(PlaybackStartPolicy.BEGINNING) }
+            if (resume != null || item.progress == null) Action("Start over") { play(PlaybackStartPolicy.BEGINNING) }
             SendToDevice(item)
             }
             WatchActions(item, library, watch, refresh)
@@ -877,7 +877,7 @@ private fun EpisodeHeader(item: Title, tv: Boolean, library: String, watch: Watc
                 if (episode) Action(if (resume == null) "Play" else "Resume", Modifier.testTag("play-title").semantics {
                     if (resume != null) stateDescription = "$resume% complete"
                 }, icon = Symbol.PLAY, primary = true, initial = true, focusKey = "play") { play(PlaybackStartPolicy.RESUME) }
-                if (episode && resume != null) Action("Start over", visible = "", icon = Symbol.REFRESH) { play(PlaybackStartPolicy.BEGINNING) }
+                if (episode && (resume != null || item.progress == null)) Action("Start over", visible = "", icon = Symbol.REFRESH) { play(PlaybackStartPolicy.BEGINNING) }
                 if (episode) SendToDevice(item)
                 WatchActions(item, library, watch, refresh)
                 Action(if (expanded) "Less information" else "More information", visible = "", initial = !episode,

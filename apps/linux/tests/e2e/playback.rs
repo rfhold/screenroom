@@ -5322,6 +5322,7 @@ async fn close_player(session: &Arc<Session>, evidence: &mut Evidence) -> Result
         let notice = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 for message in [
+                    "Playback stopped. Watch history sync runs in the background.",
                     "Playback stopped. Your progress may not have been saved.",
                     "Playback stopped. Your progress was saved.",
                 ] {

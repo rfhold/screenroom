@@ -2661,7 +2661,7 @@ impl App {
         self.play_button.replace(primary.downgrade());
         accessible_label(&primary, play);
         action_slot(playback, Some(primary.upcast_ref()));
-        if play == "Resume" {
+        if play == "Resume" || progress.is_none() {
             let id = item.id.clone();
             let title = item.title.clone();
             action_slot(

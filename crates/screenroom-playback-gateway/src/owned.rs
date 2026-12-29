@@ -55,7 +55,7 @@ impl OwnedTasks {
         self.state.lock().await.closed = true;
     }
 
-    async fn wait_empty(&self) {
+    pub(crate) async fn wait_empty(&self) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);

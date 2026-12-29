@@ -54,6 +54,9 @@ pub(crate) fn path(session: Uuid, revision: u32, resource: Uuid, capability: &st
 }
 
 pub(crate) fn outcome(operation: Option<&Operation>) -> i32 {
+    if operation.is_some_and(Operation::local_receipt) {
+        return PlaybackReportOutcome::NotSent as i32;
+    }
     match operation.map(|o| o.status.as_str()) {
         Some("pending") => PlaybackReportOutcome::Pending as i32,
         Some("confirmed") => PlaybackReportOutcome::Confirmed as i32,

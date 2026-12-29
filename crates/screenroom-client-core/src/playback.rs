@@ -338,7 +338,11 @@ impl Client {
             return Err(bad_response());
         }
         self.validate_playback_session(&session)?;
-        if mutation && session.report_outcome == PlaybackReportOutcome::Confirmed {
+        if mutation
+            && (session.report_outcome == PlaybackReportOutcome::Confirmed
+                || matches!(op, "playback_report" | "playback_stop")
+                    && session.report_outcome == PlaybackReportOutcome::NotSent)
+        {
             self.invalidate_reads();
         }
         bridge(response)
@@ -447,12 +451,11 @@ impl Client {
             }
             "playback_get" => rpc!(get_playback_session, pb::GetPlaybackSessionRequest),
             "playback_update" => rpc!(update_playback_session, pb::UpdatePlaybackSessionRequest),
-            "playback_report"
-                if value["kind"].as_i64() == Some(pb::PlaybackEventKind::Heartbeat as i64) =>
-            {
+            "playback_report" => {
                 let event: pb::ReportPlaybackEventRequest = bridge(value)?;
+                let heartbeat = event.kind == pb::PlaybackEventKind::Heartbeat as i32;
                 let report = self.request(event.clone())?;
-                match timeout(10_000, async {
+                match timeout(if heartbeat { 10_000 } else { 7_000 }, async {
                     client
                         .report_playback_event(report)
                         .await
@@ -462,12 +465,12 @@ impl Client {
                 {
                     Ok(response) => bridge(response.into_inner()),
                     Err(ClientError::DeadlineExceeded | ClientError::Unavailable { .. }) => {
-                        // A heartbeat renews the lease only. Never infer personal writes from a read.
+                        // Recover only the accepted local sequence. Never replay a personal write.
                         let check = pb::GetPlaybackSessionRequest {
                             session_id: event.session_id.clone(),
                             control_capability: event.control_capability.clone(),
                         };
-                        let session = client
+                        let mut session = client
                             .get_playback_session(self.request(check)?)
                             .await
                             .map_err(|_| ClientError::PlaybackUncertain)?
@@ -478,8 +481,11 @@ impl Client {
                                     && s.control_capability == event.control_capability
                                     && s.transport_revision == event.transport_revision
                                     && s.last_accepted_sequence == event.sequence
-                                    && s.report_outcome
-                                        == pb::PlaybackReportOutcome::Confirmed as i32
+                                    && [
+                                        pb::PlaybackReportOutcome::Confirmed as i32,
+                                        pb::PlaybackReportOutcome::NotSent as i32,
+                                    ]
+                                    .contains(&s.report_outcome)
                                     && s.pending_operation.is_none()
                                     && s.failure_code.is_none()
                                     && !s.cleanup_pending
@@ -491,6 +497,9 @@ impl Client {
                                         } as i32
                             })
                             .ok_or(ClientError::PlaybackUncertain)?;
+                        if !heartbeat {
+                            session.report_outcome = pb::PlaybackReportOutcome::NotSent as i32;
+                        }
                         bridge(pb::ReportPlaybackEventResponse {
                             accepted_sequence: event.sequence,
                             report_outcome: session.report_outcome,
@@ -500,7 +509,6 @@ impl Client {
                     Err(error) => Err(error),
                 }
             }
-            "playback_report" => rpc!(report_playback_event, pb::ReportPlaybackEventRequest),
             "playback_stop" => rpc!(stop_playback_session, pb::StopPlaybackSessionRequest),
             _ => Err(invalid("unknown playback operation")),
         }

@@ -238,7 +238,10 @@ final class NativePlayback {
     }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var backgroundReport = false
+    private var recovering = false
     var showsBusy: Bool { busy && (!backgroundReport || closed) }
+    var toggleUnavailable: Bool { blocked || closed || (showsBusy && !(recovering && !paused)) }
+    private(set) var historyUnconfirmed = false
     private(set) var waitingForMedia = false
     var buffering: Bool { waitingForMedia && !paused && !blocked && !closed && !showsBusy }
     private(set) var message = ""
@@ -288,8 +291,11 @@ final class NativePlayback {
     }
 
     private func confirmedStop(_ value: PlaybackSession) -> Bool {
-        value.state == .stopped && value.reportOutcome == .confirmed &&
-            !value.cleanupPending && value.pendingOperation == nil
+        value.state == .stopped && (value.reportOutcome == .confirmed || value.reportOutcome == .notSent) &&
+            (!value.cleanupPending || value.reportOutcome == .notSent) &&
+            value.pendingOperation == nil && value.failureCode == nil &&
+            value.lastAcceptedSequence == stopRequest?.finalSequence &&
+            value.transportRevision == stopRequest?.transportRevision
     }
     private var presented = false
     private var startupTime: TimeInterval?
@@ -471,14 +477,19 @@ final class NativePlayback {
     }
 
     private func usable(_ value: PlaybackSession) -> Bool {
-        !personalUncertain && ![PlaybackState.uncertain, .failed, .expired, .stopped, .stopping].contains(value.state)
-            && ![PlaybackReportOutcome.uncertain, .pending, .failed].contains(value.reportOutcome)
-            && value.pendingOperation == nil
+        !personalUncertain && [PlaybackState.ready, .playing, .paused].contains(value.state)
+            && (value.reportOutcome == .confirmed || value.reportOutcome == .notSent)
+            && value.pendingOperation == nil && value.failureCode == nil && !value.cleanupPending
+            && value.transport?.revision == value.transportRevision
     }
 
     private func accept(_ value: PlaybackSession) throws {
         if let current = session {
-            guard value.sessionId == current.sessionId, value.transportRevision >= current.transportRevision else {
+            guard value.sessionId == current.sessionId, value.controlCapability == current.controlCapability,
+                  value.transportRevision >= current.transportRevision,
+                  value.transport == nil || value.selectedSource?.id == current.selectedSource?.id,
+                  value.transport == nil || current.transport == nil || value.transportRevision != current.transportRevision
+                    || value.transport?.mediaUrl == current.transport?.mediaUrl else {
                 throw CocoaError(.coderReadCorrupt)
             }
         }
@@ -549,7 +560,7 @@ final class NativePlayback {
         await loadSubtitles(value)
         guard !closed, generation == current else { return }
         blocked = false
-        paused = true
+        if recoveryPosition == nil { paused = true }
         message = ""
         beginLoop()
     }
@@ -608,25 +619,27 @@ final class NativePlayback {
     }
 
     func mediaFailed(_ error: Error?) async {
-        guard !busy, !blocked, !closed, !previewing else { return }
+        let current = generation
+        let revision = installedRevision
+        await waitForBackgroundReport()
+        guard !Task.isCancelled, current == generation, revision == installedRevision,
+              !busy, !blocked, !closed, !previewing else { return }
         if !recoveryUsed, Self.transient(error), let value = session, usable(value),
            updateRequest == nil, value.transport?.revision == installedRevision, position >= offset {
             recoveryUsed = true
             busy = true
-            let resume = !paused
+            recovering = true
             player.pause()
             message = "Connection interrupted. Retrying video…"
-            defer { busy = false }
+            defer { recovering = false; busy = false }
             do {
                 try await Task.sleep(for: .milliseconds(750))
-                guard !closed else { return }
+                guard !closed, current == generation, revision == installedRevision else { return }
                 try await install(value, recoveryPosition: position)
-                guard !closed, !blocked, mediaPositionReady else { return }
+                try Task.checkCancellation()
+                guard !closed, current == generation, revision == installedRevision, !blocked, mediaPositionReady else { return }
                 if failedItemError == nil && player.currentItem?.status != .failed {
-                    if resume {
-                        paused = false
-                        player.play()
-                    }
+                    if !paused { player.play() }
                     return
                 }
             } catch {
@@ -697,16 +710,18 @@ final class NativePlayback {
     }
 
     func toggle() async {
-        guard !previewing, !busy, !blocked, !closed, session != nil else { return }
+        guard !Task.isCancelled, !previewing, !toggleUnavailable, session != nil else { return }
         guard sequence < UInt32.max else { await close(reason: "sequence_exhausted"); return }
         if paused {
+            await waitForBackgroundReport()
+            guard !Task.isCancelled, paused, !busy, !blocked, !closed, !previewing else { return }
             await checkMediaFailure()
-            guard !blocked, !closed else { return }
+            guard !Task.isCancelled, !blocked, !closed else { return }
             let kind: PlaybackEventKind = started ? .resumed : .started
             started = true
             await report(kind, intendedPaused: false)
             await checkMediaFailure()
-            guard !blocked, !closed else { return }
+            guard !Task.isCancelled, !blocked, !closed else { return }
             paused = false
             player.play()
             waitingForMedia = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -714,6 +729,8 @@ final class NativePlayback {
         } else {
             player.pause()
             paused = true
+            while backgroundReport || recovering { await withCheckedContinuation { idleWaiters.append($0) } }
+            guard !Task.isCancelled, paused else { return }
             await report(.paused, intendedPaused: true)
         }
     }
@@ -726,7 +743,7 @@ final class NativePlayback {
     }
 
     func seek(by seconds: Int64) async {
-        guard !previewing, !busy, !blocked, !closed, installedRevision != 0 else { return }
+        guard !previewing, !showsBusy, !blocked, !closed, installedRevision != 0 else { return }
         capturePosition()
         await seek(to: position + seconds * 1000)
     }
@@ -764,8 +781,12 @@ final class NativePlayback {
         previewing = false
     }
 
-    func cancelPreview() async {
+    private func waitForBackgroundReport() async {
         while backgroundReport { await withCheckedContinuation { idleWaiters.append($0) } }
+    }
+
+    func cancelPreview() async {
+        await waitForBackgroundReport()
         guard previewing, !closed, !busy else { return }
         let restore = previewMoved
         clearPreview()
@@ -786,8 +807,8 @@ final class NativePlayback {
     }
 
     func seek(to milliseconds: Int64, diagnostic: Int? = nil) async {
-        while backgroundReport { await withCheckedContinuation { idleWaiters.append($0) } }
-        guard !busy, !blocked, !closed, installedRevision != 0 else { return }
+        await waitForBackgroundReport()
+        guard !Task.isCancelled, !busy, !blocked, !closed, installedRevision != 0 else { return }
         let wasPlaying = !paused
         let resume = previewing && wasPlaying
         capturePosition()
@@ -813,11 +834,11 @@ final class NativePlayback {
             pendingSeekDiagnostic = (diagnostic, generation)
         }
         if started { await report(.seeked) }
-        if resume && !closed && !blocked && !paused { player.play() }
+        if resume && !Task.isCancelled && !closed && !blocked && !paused { player.play() }
     }
 
     private func report(_ kind: PlaybackEventKind, intendedPaused: Bool? = nil) async {
-        guard let value = session, !closed, !blocked, !busy, sequence < UInt32.max else { return }
+        guard !Task.isCancelled, let value = session, !closed, !blocked, !busy, sequence < UInt32.max else { return }
         capturePosition()
         sequence += 1
         let request = ReportPlaybackEventRequest(sessionId: value.sessionId, controlCapability: value.controlCapability,
@@ -828,14 +849,18 @@ final class NativePlayback {
         defer { backgroundReport = false; busy = false }
         do {
             let response = try await client.reportPlaybackEvent(request: request)
-            guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
-            try accept(next)
             guard !closed else { return }
-            guard usable(next), response.reportOutcome == .confirmed else {
+            guard let next = response.session, usable(next),
+                  next.state == (request.paused ? .paused : .playing),
+                  next.transportRevision == request.transportRevision,
+                  response.acceptedSequence == request.sequence, next.lastAcceptedSequence == request.sequence,
+                  response.reportOutcome == next.reportOutcome else {
                 personalUncertain = true
                 suspend("Couldn’t confirm your watch progress. Check playback status. Screenroom won’t resend the update automatically.")
                 return
             }
+            try accept(next)
+            if next.reportOutcome == .notSent && kind != .heartbeat { historyUnconfirmed = true }
         } catch {
             personalUncertain = true
             if !closed {
@@ -905,7 +930,8 @@ final class NativePlayback {
     }
 
     private func update(choices: PlaybackTrackChoices?, fallback: Bool?, target: Int64? = nil) async {
-        guard let value = session, hasPosition, !previewing, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
+        await waitForBackgroundReport()
+        guard !Task.isCancelled, let value = session, hasPosition, !previewing, !busy, !closed, !personalUncertain, updateRequest == nil else { return }
         if target == nil { capturePosition() }
         else { mediaPositionReady = false }
         player.pause()
@@ -951,6 +977,7 @@ final class NativePlayback {
         failedItemError = nil
         generation += 1
         player.pause()
+        paused = true
         player.currentItem?.cancelPendingSeeks()
         player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
@@ -988,12 +1015,13 @@ final class NativePlayback {
             let response = try await client.stopPlaybackSession(request: stopRequest!)
             guard let next = response.session else { throw CocoaError(.coderReadCorrupt) }
             try accept(next)
-            if next.cleanupPending { message = "Playback stopped on this device. The server hasn’t finished yet." }
-            else if confirmedStop(next) {
+            if confirmedStop(next) {
                 stopConfirmed = true
-                message = "Playback stopped."
+                if next.reportOutcome == .notSent { historyUnconfirmed = true }
+                message = historyUnconfirmed ? "Playback stopped. Watch history sync runs in the background." : "Playback stopped."
                 finished = exitReason == "ended" && !personalUncertain
             }
+            else if next.cleanupPending { message = "Playback stopped on this device. The server hasn’t finished yet." }
             else { message = "Playback stopped on this device. Couldn’t confirm your final position. Check playback status or retry Stop." }
             if personalUncertain { message += " Screenroom couldn’t confirm earlier watch progress." }
         } catch {
@@ -1586,7 +1614,7 @@ private struct NativePlaybackContent: View {
     @State private var nativeItemObservation = NativePlayerNativeItemObservation()
     #endif
     private var scrubBounds: PlaybackScrubBounds { PlaybackScrubBounds(duration: playback.duration) }
-    private var unavailable: Bool { playback.busy || playback.blocked || playback.closed }
+    private var unavailable: Bool { playback.showsBusy || playback.blocked || playback.closed }
     private var seekUnavailable: Bool {
         playback.showsBusy || playback.blocked || playback.closed || !scrubBounds.canSeek
     }
@@ -1803,7 +1831,7 @@ private struct NativePlaybackContent: View {
             case .rightArrow where focusedControl == "stage" || focusedControl == nil:
                 Task { await playback.seek(by: 10) }; return .handled
             case "f":
-                guard !playback.busy && (!playback.closed || playback.presentation.fullscreen) else { return .handled }
+                guard !playback.showsBusy && (!playback.closed || playback.presentation.fullscreen) else { return .handled }
                 playback.presentation.toggle(); return .handled
             default: return .ignored
             }
@@ -2226,7 +2254,7 @@ private struct NativePlaybackContent: View {
         case .play:
             icon(playback.paused ? "Play" : "Pause", symbol: playback.paused ? "play.fill" : "pause.fill", id: control.rawValue, layout: layout) {
                 Task { await playback.toggle() }
-            }.disabled(unavailable)
+            }.disabled(playback.toggleUnavailable)
         case .backward:
             icon("Back 10 seconds", symbol: "gobackward.10", id: control.rawValue, layout: layout) {
                 Task { await playback.seek(by: -10) }
@@ -2249,7 +2277,7 @@ private struct NativePlaybackContent: View {
             icon(playback.presentation.fullscreen ? "Exit fullscreen" : "Fullscreen",
                  symbol: playback.presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                  id: control.rawValue, layout: layout) { playback.presentation.toggle() }
-                .disabled(playback.busy || (playback.closed && !playback.presentation.fullscreen))
+                .disabled(playback.showsBusy || (playback.closed && !playback.presentation.fullscreen))
         }
     }
 
@@ -2307,8 +2335,8 @@ private struct NativePlaybackContent: View {
                         Text("Volume \(Int((playback.volume * 100).rounded()))%").font(ScreenroomTheme.body).padding(8)
                             .accessibilityIdentifier("playback.volume.readout")
                         DotMeter(fraction: Double(playback.volume)).padding(.horizontal, 8).accessibilityHidden(true)
-                        menuRow("Quieter", symbol: "minus", id: "volume.down", layout: layout) { playback.adjustVolume(by: -0.1) }.disabled(playback.busy)
-                        menuRow("Louder", symbol: "plus", id: "volume.up", layout: layout) { playback.adjustVolume(by: 0.1) }.disabled(playback.busy)
+                        menuRow("Quieter", symbol: "minus", id: "volume.down", layout: layout) { playback.adjustVolume(by: -0.1) }.disabled(playback.showsBusy)
+                        menuRow("Louder", symbol: "plus", id: "volume.up", layout: layout) { playback.adjustVolume(by: 0.1) }.disabled(playback.showsBusy)
                         menuRow(playback.muted ? "Unmute" : "Mute", symbol: playback.muted ? "speaker.wave.2" : "speaker.slash",
                                 id: "volume.mute", layout: layout) { playback.toggleMute() }.disabled(unavailable)
                     } else if menu == .tracks {
@@ -2379,10 +2407,14 @@ private struct NativePlaybackContent: View {
     @State private var choosingSize = false
 
     @ViewBuilder private func sessionMenu(_ layout: NativePlayerStageLayout) -> some View {
+        if playback.historyUnconfirmed {
+            Text("Watch history sync runs in the background.").foregroundStyle(ScreenroomTheme.status)
+                .accessibilityIdentifier("playback.history")
+        }
         if !layout.controls.contains(.play) {
             menuRow(playback.paused ? "Play" : "Pause", symbol: playback.paused ? "play.fill" : "pause.fill", id: "session.play", layout: layout) {
                 Task { await playback.toggle() }
-            }.disabled(unavailable)
+            }.disabled(playback.toggleUnavailable)
         }
         ForEach(NativePlayerStageLayout.sessionMenus, id: \.self) { menu in
             menuRow(menu == .tracks ? "Audio and subtitles" : "Volume",
@@ -2414,7 +2446,7 @@ private struct NativePlaybackContent: View {
         if !layout.controls.contains(.fullscreen) {
             menuRow(playback.presentation.fullscreen ? "Exit fullscreen" : "Fullscreen",
                     symbol: "arrow.up.left.and.arrow.down.right", id: "session.fullscreen", layout: layout) { playback.presentation.toggle() }
-                .disabled(playback.busy || (playback.closed && !playback.presentation.fullscreen))
+                .disabled(playback.showsBusy || (playback.closed && !playback.presentation.fullscreen))
         }
         #endif
         if playback.session == nil && !playback.closed {
@@ -2441,7 +2473,7 @@ private struct NativePlaybackContent: View {
                     if playback.closed { await playback.retryStop() }
                     else { await playback.close() }
                 }
-            }.disabled(playback.busy || (playback.closed && !playback.canRetryStop))
+            }.disabled(playback.closed && (playback.busy || !playback.canRetryStop))
         }
     }
 

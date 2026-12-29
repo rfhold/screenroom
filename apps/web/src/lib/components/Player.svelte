@@ -416,7 +416,9 @@
         xhrSetup(xhr, resource) { mediaURL(resource, endpoint, next); xhr.withCredentials = false; },
         fetchSetup(context, init) { mediaURL(context.url, endpoint, next); return new Request(context.url, { ...init, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }); },
       });
-      hls.on(Hls.Events.ERROR, (_event, data) => { if (generation === mediaGeneration && data.fatal) void playback?.update(null, true); });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (generation === mediaGeneration && data.fatal) void playback?.mediaError(data.type === Hls.ErrorTypes.NETWORK_ERROR);
+      });
       hls.loadSource(url); hls.attachMedia(video);
     } else playback?.exit('unsupported_transport');
   }
@@ -491,7 +493,10 @@
     }}
     ontimeupdate={() => { syncMedia(); if (!installing && !scrubbing && !video.seeking && session?.transport) playback?.progress(); }}
     onended={finish}
-    onerror={() => { if (video.getAttribute('src')) void playback?.update(null, true); }}>
+    onerror={() => {
+      if (video.getAttribute('src') && video.error && video.error.code !== MediaError.MEDIA_ERR_ABORTED)
+        void playback?.mediaError(video.error.code === MediaError.MEDIA_ERR_NETWORK);
+    }}>
     Your browser does not support video playback.
   </video>
   {#if size !== 'fit' && captions}<div class="captions">{captions}</div>{/if}

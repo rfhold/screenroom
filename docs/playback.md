@@ -128,13 +128,13 @@ Events are `started`, `progress`, `paused`, `resumed`, `seeked`, and `heartbeat`
 Sequence order follows player events, not position order.
 A backward seek remains valid.
 Heartbeats renew the local lease without duplicate personal-state reports.
-If a heartbeat times out or loses its response, the client checks the session once.
+If an event times out or loses its response, the client checks the session once.
 Playback can continue when the same session confirms that sequence, transport revision and playing or paused state.
 Pending work, failure and cleanup prevent recovery. This check never confirms a personal progress write.
 Transcode transports use the provider's narrow keepalive where necessary.
 
-The gateway reserves durable event/operation state before provider I/O.
-Only that dispatch record, stops, and uncertain results wait for the disk; other records commit without waiting, so slow storage does not hold up a viewer.
+The gateway accepts events and Stop locally. A `not_sent` receipt with the matching sequence and revision acknowledges that local change only. The player can continue after an accepted event or release a stopped session while cleanup is pending.
+The gateway sends history in the background through a bounded queue per session. It waits for the personal-effect reservation to reach durable storage before dispatch, outside the control transaction. It checks authority again before sending. Saturation, expiry or a blocked profile can skip a history write. The gateway never reconstructs the queue from old receipts.
 A slow ownership check delays requests for up to five seconds per step before it fails. Waiting for the ownership connection never stops the gateway; a lost lock, a failed check, or an unanswered one does.
 It accepts an identical event sequence/body once locally.
 Changed-body reuse conflicts; older completed sequences do not repeat provider effects.
@@ -143,10 +143,10 @@ The gateway serializes each session's state mutations.
 Each outbound provider dispatch rechecks session authority.
 A profile change blocks later dispatch and stale results, but cannot retract a request that already left the process.
 
-An ambiguous provider response remains `uncertain`.
+An ambiguous history response leaves the provider effect unknown.
 Local deduplication does not prove provider exactly-once execution.
 An uncertain start never triggers automatic replay because Jellyfin start can increment play count.
-Later personal-state reports stop until resolution or termination.
+Later personal writes to that profile remain fenced until resolution. This leaves playback and local Stop available.
 A read-only reconciliation does not prove an exact play-count outcome.
 After an ambiguous mutation, the client checks authoritative session state.
 Cancellation ends local waits and media consumption; it does not prove that a provider mutation stopped.
@@ -205,7 +205,9 @@ Default lease: 90 seconds; Web heartbeat: 15 seconds.
 Default absolute lifetime: 12 hours; maximum paused interval: 30 minutes.
 Media requests alone never extend the lease.
 Default capacity: two active sessions per connection/profile and eight per installation.
-A duplicate active connection/profile/item conflicts. If that session is only `stopping`, a new one waits up to 8 seconds for it to close first, so closing a title and reopening it works.
+A new Play can reclaim an expired session for the same connection, profile and item immediately.
+If a Create reply was lost, the same authenticated device can replace its own unused `ready` session once. Opening the media or changing the transport ends that option.
+An active viewer still holds the lease. If the session is `stopping`, a new Play waits up to 8 seconds for it to close. A locally accepted Stop releases the title before history sync and cleanup finish.
 Capacity failures never silently stop another session.
 Player exit or profile change stops playback.
 A reload starts without playback authority.
@@ -254,7 +256,7 @@ This contract changes no gateway authority, mutation/retry semantics, logical se
 
 ## Web player lifecycle
 
-Movie and Episode details offer **Play** with the current source/library scope. When partial progress is available, they offer **Resume** and **Start over**.
+Movie and Episode details offer **Play** with the current source/library scope. Partial progress changes **Play** to **Resume**. **Start over** bypasses the live position lookup when progress is partial or unavailable.
 Each action grants a one-use in-memory launch intent and navigates to `/play/[itemId]`, which opens a viewport-sized player.
 The [shared presentation contract](#shared-player-presentation) governs the stable video stage, icon overlays, menus, and idle behavior.
 Loading and unavailable states show a concise message and relevant actions instead of an empty native video surface.
@@ -283,15 +285,15 @@ Route departure unmounts the player before destination metadata reads finish.
 The exit position remains fixed even if video detachment or a late response changes element state.
 **Check session state** performs a read; an unchanged transport preserves position and pause state.
 Create and transport retries retain their exact UUID and body in memory.
-The shared client can recover a lost Create reply with one [exact retry](client-api.md) inside the original deadline. A conflicting session keeps its lease.
+The shared client can recover a lost Create reply with one [exact retry](client-api.md) inside the original deadline. A separate Play can replace an unopened session only under the same-device rule above.
 Reports never replay automatically after ambiguous failures.
-Unknown personal outcomes stop media; explicit session checks do not invent provider success.
+An unverified session or rejected event stops media. Background history delays leave controls available.
 Page reload discards playback authority; lease expiry and durable cleanup handle abandoned sessions.
 
 ## Native players
 
 Movie and Episode details offer **Play** or **Resume** with the current source/library scope and live personal resume policy.
-**Start over** requests `beginning` and appears for partial progress.
+**Start over** requests `beginning` and appears for partial or missing progress.
 Catalog history restores presentation context, not playback sessions.
 Process restart and a return after a background stop require explicit Play from details.
 Video size starts at **Fit**. **Fill** crops the frame to the viewport; **Zoom** enlarges the fitted picture to crop borders encoded in the video. Both preserve aspect ratio. Controls and separate captions stay within the viewport. Cropping can hide subtitles burned into the picture.
@@ -317,7 +319,7 @@ Apple and Android request a new gateway timeline for seeks before the current tr
 Linux also requests a new gateway timeline for pre-offset seeks, with the exact logical target in a serialized transport update.
 Its seek slider spans zero through the logical duration.
 The replacement applies the new offset once; exact retries retain the transport update's UUID and body.
-Ambiguous personal reports stop or suspend local media and block later reports.
+If the client cannot establish local acceptance, it stops or suspends media. A locally accepted report can still lack provider confirmation.
 A session read never proves the provider's personal-state outcome or authorizes automatic report replay.
 Preparation and transport retries retain their exact mutation UUID and body.
 
@@ -408,7 +410,7 @@ A timeout, fresh read, token revocation, or elapsed grace period alone never cle
 An exhausted reconciliation budget does not release the fence.
 Watched values remain unknown rather than false or a percentage-derived completion claim.
 Continue-watching remains a live provider read.
-Web invalidates its local reads after confirmed playback reports.
+The shared client invalidates cached reads after accepted reports and Stop, including local receipts.
 
 DRM, live TV, multi-part playback, external URL media, downloads and casting remain absent. Remote play starts a gateway session on another open Screenroom client.
 Safari, native engines, and real-provider behavior require separate acceptance evidence.

@@ -732,6 +732,101 @@ enum Command {
     Stop(Option<u64>, String),
 }
 
+#[derive(Default)]
+struct ReportQueue {
+    active: Cell<bool>,
+    deferred: RefCell<Option<Command>>,
+}
+
+impl ReportQueue {
+    fn submit(&self, command: Command) -> Option<Command> {
+        if self.active.get() {
+            // Only unsent observations can be coalesced. Transport changes take priority.
+            if matches!(command, Command::Update(..) | Command::Report(..))
+                && !matches!(*self.deferred.borrow(), Some(Command::Update(..)))
+            {
+                self.deferred.replace(Some(command));
+            }
+            return None;
+        }
+        self.active.set(matches!(command, Command::Report(..)));
+        Some(command)
+    }
+
+    fn finish(&self, usable: bool) -> Option<Command> {
+        self.active.set(false);
+        self.deferred.take().filter(|_| usable)
+    }
+}
+
+#[test]
+fn lagging_start_coalesces_unsent_controls_and_discards_them_on_failure_or_close() {
+    let queue = ReportQueue::default();
+    let observation = Observation {
+        position: 500,
+        paused: false,
+        muted: false,
+        volume: 1.0,
+    };
+    for usable in [true, false] {
+        assert!(
+            queue
+                .submit(Command::Report(Event::Started, observation.clone()))
+                .is_some()
+        );
+        assert!(
+            queue
+                .submit(Command::Report(
+                    Event::Paused,
+                    Observation {
+                        paused: true,
+                        ..observation.clone()
+                    }
+                ))
+                .is_none()
+        );
+        assert!(
+            queue
+                .submit(Command::Report(Event::Resumed, observation.clone()))
+                .is_none()
+        );
+        assert_eq!(
+            matches!(
+                queue.finish(usable),
+                Some(Command::Report(Event::Resumed, _))
+            ),
+            usable
+        );
+        assert!(!queue.active.get());
+        assert!(queue.finish(true).is_none());
+    }
+    assert!(
+        queue
+            .submit(Command::Report(Event::Progress, observation.clone()))
+            .is_some()
+    );
+    assert!(
+        queue
+            .submit(Command::Report(Event::Seeked, observation.clone()))
+            .is_none()
+    );
+    assert!(
+        queue
+            .submit(Command::Update(
+                Change {
+                    fallback: true,
+                    ..Default::default()
+                },
+                observation
+            ))
+            .is_none()
+    );
+    assert!(matches!(
+        queue.finish(true),
+        Some(Command::Update(Change { fallback: true, .. }, _))
+    ));
+}
+
 struct Reply {
     session: Option<core::PlaybackSession>,
     message: &'static str,
@@ -740,6 +835,43 @@ struct Reply {
     retry_update: bool,
     stop_confirmed: Option<bool>,
     can_update: bool,
+}
+
+fn stop_saved(session: &core::PlaybackSession, sequence: u32) -> bool {
+    session.state == core::PlaybackState::Stopped
+        && session.last_accepted_sequence == sequence
+        && session.pending_operation.is_none()
+        && session.failure_code.is_none()
+        && !session.cleanup_pending
+        && session.report_outcome == core::PlaybackReportOutcome::Confirmed
+}
+
+fn local_stop(session: &core::PlaybackSession, sequence: u32) -> bool {
+    session.state == core::PlaybackState::Stopped
+        && session.last_accepted_sequence == sequence
+        && session.pending_operation.is_none()
+        && session.failure_code.is_none()
+        && session.report_outcome == core::PlaybackReportOutcome::NotSent
+}
+
+#[test]
+fn releasing_the_session_does_not_confirm_watch_history() {
+    let mut stopped = core::PlaybackSession {
+        state: core::PlaybackState::Stopped,
+        last_accepted_sequence: 4,
+        report_outcome: core::PlaybackReportOutcome::NotSent,
+        ..Default::default()
+    };
+    assert!(!stop_saved(&stopped, 4));
+    stopped.cleanup_pending = true;
+    assert!(local_stop(&stopped, 4));
+    assert!(!local_stop(&stopped, 5));
+    stopped.cleanup_pending = false;
+    stopped.report_outcome = core::PlaybackReportOutcome::Confirmed;
+    assert!(!stop_saved(&stopped, 5));
+    assert!(stop_saved(&stopped, 4));
+    stopped.cleanup_pending = true;
+    assert!(!stop_saved(&stopped, 4));
 }
 
 fn exit_position(position: Option<u64>, session: &core::PlaybackSession) -> Option<u64> {
@@ -1054,18 +1186,24 @@ async fn control(
                     })
                     .await;
                 match result {
-                    Ok(response) => {
-                        if matches!(
-                            response.report_outcome,
-                            core::PlaybackReportOutcome::Pending
-                                | core::PlaybackReportOutcome::Uncertain
-                                | core::PlaybackReportOutcome::Failed
-                        ) {
-                            reports.fail();
-                        }
+                    Ok(response)
+                        if crate::playback_state::accepted_report(
+                            current,
+                            sequence,
+                            observation.paused,
+                            &response,
+                        ) =>
+                    {
                         session = response.session;
                         if response.report_outcome == core::PlaybackReportOutcome::Confirmed {
                             client.invalidate_reads();
+                        }
+                    }
+                    Ok(response) => {
+                        reports.fail();
+                        if let Some(code) = response.session.and_then(|s| s.failure_code) {
+                            failed = true;
+                            message = crate::playback_state::failure_message(&code);
                         }
                     }
                     Err(_) => {
@@ -1086,7 +1224,7 @@ async fn control(
                     session = Some(value);
                 }
                 let mut message = "Playback stopped. Your progress may not have been saved.";
-                let mut confirmed = false;
+                let mut released = false;
                 if let Some(current) = &session
                     && let Some(position) = exit_position(position, current)
                 {
@@ -1096,14 +1234,23 @@ async fn control(
                         reason,
                         reports.final_sequence(current.last_accepted_sequence),
                     );
+                    let final_sequence = body.final_sequence;
                     match client.clone().stop_playback_session(body).await {
                         Ok(response) => {
-                            if response.session.as_ref().is_some_and(|s| {
-                                !s.cleanup_pending
-                                    && s.report_outcome == core::PlaybackReportOutcome::Confirmed
-                            }) {
+                            if response
+                                .session
+                                .as_ref()
+                                .is_some_and(|s| stop_saved(s, final_sequence))
+                            {
                                 message = "Playback stopped. Your progress was saved.";
-                                confirmed = true;
+                                released = true;
+                            } else if response.session.as_ref().is_some_and(|s| {
+                                local_stop(s, final_sequence)
+                                    && s.transport_revision == current.transport_revision
+                            }) {
+                                message =
+                                    "Playback stopped. Watch history sync runs in the background.";
+                                released = true;
                             }
                         }
                         Err(_) => {
@@ -1120,7 +1267,7 @@ async fn control(
                         blocked: true,
                         retry_create: false,
                         retry_update: false,
-                        stop_confirmed: Some(confirmed),
+                        stop_confirmed: Some(released),
                         can_update: false,
                     })
                     .await;
@@ -1240,6 +1387,7 @@ pub struct Player {
     revision: Cell<u32>,
     attached: Cell<bool>,
     busy: Cell<bool>,
+    reports: ReportQueue,
     denied: Cell<bool>,
     allow_update: Cell<bool>,
     closed: Cell<bool>,
@@ -1385,7 +1533,7 @@ impl Player {
         }
         if !remote_ready(
             self.attached.get(),
-            self.preroll.get(),
+            self.preroll.get() && action.operation == "seek",
             self.busy.get(),
             self.scrubbing.get() || self.seeking.get(),
         ) {
@@ -1407,16 +1555,66 @@ impl Player {
         }
     }
 }
-fn remote_ready(attached: bool, preroll: bool, busy: bool, interacting: bool) -> bool {
-    attached && !preroll && !busy && !interacting
+fn remote_ready(attached: bool, early_seek: bool, busy: bool, interacting: bool) -> bool {
+    attached && !early_seek && !busy && !interacting
 }
 #[test]
-fn defer_remote_changes_while_reports_or_preroll_block_controls() {
+fn defer_remote_changes_during_transport_changes_and_seeks_during_preroll() {
     assert!(!remote_ready(true, true, false, false));
     assert!(!remote_ready(true, false, true, false));
     assert!(!remote_ready(true, false, false, true));
     assert!(!remote_ready(false, false, false, false));
     assert!(remote_ready(true, false, false, false));
+}
+
+fn pipeline_state(paused: bool, buffering: bool) -> gst::State {
+    if paused || buffering {
+        gst::State::Paused
+    } else {
+        gst::State::Playing
+    }
+}
+
+fn toggle_pause(paused: &Cell<bool>, preroll: bool, buffering: bool) -> Option<gst::State> {
+    paused.set(!paused.get());
+    // Preroll already holds the pipeline paused. AsyncDone applies the latest intent.
+    (!preroll).then(|| pipeline_state(paused.get(), buffering))
+}
+
+#[test]
+fn pause_during_reconnect_survives_late_playing_report_and_preroll_completion() {
+    let queue = ReportQueue::default();
+    let paused = Cell::new(false);
+    let mut observation = Observation {
+        position: 500,
+        paused: false,
+        muted: false,
+        volume: 1.0,
+    };
+    assert!(
+        queue
+            .submit(Command::Report(Event::Progress, observation.clone()))
+            .is_some()
+    );
+    assert_eq!(toggle_pause(&paused, true, false), None);
+    observation.paused = paused.get();
+    assert!(
+        queue
+            .submit(Command::Report(Event::Paused, observation))
+            .is_none()
+    );
+    assert!(matches!(
+        queue.finish(true),
+        Some(Command::Report(
+            Event::Paused,
+            Observation { paused: true, .. }
+        ))
+    ));
+    assert_eq!(pipeline_state(paused.get(), false), gst::State::Paused);
+    assert_eq!(
+        toggle_pause(&paused, false, false),
+        Some(gst::State::Playing)
+    );
 }
 
 fn icon_button(icon: &str, label: &str) -> gtk::Button {
@@ -1924,6 +2122,7 @@ impl Player {
             revision: Cell::new(0),
             attached: Cell::new(false),
             busy: Cell::new(false),
+            reports: ReportQueue::default(),
             denied: Cell::new(true),
             allow_update: Cell::new(false),
             closed: Cell::new(false),
@@ -2331,27 +2530,19 @@ impl Player {
                 p.finish_scrub(true);
                 return;
             }
-            if p.denied.get() || p.busy.get() || p.preroll.get() {
+            if p.closed.get() || p.denied.get() || p.busy.get() || !p.attached.get() {
                 return;
             }
             p.observe();
-            let paused = !p.paused.get();
-            if p.media
-                .pipeline
-                .set_state(if paused || p.buffering.get() {
-                    gst::State::Paused
-                } else {
-                    gst::State::Playing
-                })
-                .is_err()
+            if let Some(state) = toggle_pause(&p.paused, p.preroll.get(), p.buffering.get())
+                && p.media.pipeline.set_state(state).is_err()
             {
                 p.media_error();
                 return;
             }
-            p.paused.set(paused);
             p.refresh_presentation();
             p.send(Command::Report(
-                if paused {
+                if p.paused.get() {
                     Event::Paused
                 } else {
                     Event::Resumed
@@ -2775,10 +2966,20 @@ impl Player {
     }
 
     fn send(&self, command: Command) {
-        if self.closed.get() || self.busy.replace(true) {
+        if self.closed.get() || self.busy.get() {
             return;
         }
+        if matches!(command, Command::Report(..)) && !self.started.get() {
+            return;
+        }
+        let update = matches!(command, Command::Update(..));
+        let Some(command) = self.reports.submit(command) else {
+            self.busy.set(update);
+            return;
+        };
+        self.busy.set(!self.reports.active.get());
         if self.commands.try_send(command).is_err() {
+            self.reports.finish(false);
             self.busy.set(false);
             self.denied.set(true);
             self.detach();
@@ -2831,10 +3032,10 @@ impl Player {
     fn accept(self: &Rc<Self>, reply: Reply) {
         self.observe();
         self.busy.set(false);
+        let deferred = self.reports.finish(!reply.blocked && reply.can_update);
         if self.failed_during_report.replace(false) && !reply.blocked {
             // A report acknowledgment must not restart a failed pipeline.
             self.session.replace(reply.session);
-            self.allow_update.set(reply.can_update);
             return;
         }
         self.status.set_text(reply.message);
@@ -2859,6 +3060,14 @@ impl Player {
         if self.recovering.get() {
             self.session.replace(Some(session));
             self.recover();
+            return;
+        }
+        if let Some(command) = deferred {
+            self.session.replace(Some(session));
+            if matches!(command, Command::Update(..)) {
+                self.allow_update.set(false);
+            }
+            self.send(command);
             return;
         }
         let changed = session
@@ -2973,7 +3182,8 @@ impl Player {
                     return;
                 }
                 if error.matches(gst::ResourceError::NotAuthorized) {
-                    self.failed_during_report.set(self.busy.get());
+                    self.failed_during_report
+                        .set(self.busy.get() || self.reports.active.get());
                     self.denied.set(true);
                     self.allow_update.set(false);
                     self.detach();
@@ -3039,11 +3249,7 @@ impl Player {
                     let _diagnostic = diagnostic_span("bus.playing.begin", "bus.playing.end");
                     self.media
                         .pipeline
-                        .set_state(if self.paused.get() || self.buffering.get() {
-                            gst::State::Paused
-                        } else {
-                            gst::State::Playing
-                        })
+                        .set_state(pipeline_state(self.paused.get(), self.buffering.get()))
                         .is_err()
                 };
                 if res {
@@ -3142,7 +3348,7 @@ impl Player {
             }
         }
         self.play
-            .set_sensitive(!self.denied.get() && !self.busy.get() && !self.preroll.get());
+            .set_sensitive(!self.denied.get() && !self.busy.get() && self.attached.get());
         self.fallback.set_sensitive(
             self.allow_update.get()
                 && !self.busy.get()
@@ -3151,6 +3357,7 @@ impl Player {
                 && self.session.borrow().as_ref().is_some_and(|s| !blocked(s)),
         );
         if !self.busy.get()
+            && !self.reports.active.get()
             && !self.denied.get()
             && self.started.get()
             && !self.preroll.get()
@@ -3295,8 +3502,8 @@ impl Player {
         let info = gtk::Expander::builder().label("Playback status").build();
         info.set_expanded(expanded);
         let progress = match session.report_outcome {
-            core::PlaybackReportOutcome::NotSent => "No progress saved yet.",
-            core::PlaybackReportOutcome::Confirmed => "Progress saved.",
+            core::PlaybackReportOutcome::NotSent => "Watch history sync runs in the background.",
+            core::PlaybackReportOutcome::Confirmed if !self.denied.get() => "Progress saved.",
             core::PlaybackReportOutcome::Pending => "Waiting to confirm saved progress.",
             _ => "Couldn’t confirm whether progress was saved.",
         };
@@ -3477,7 +3684,7 @@ impl Player {
             "Video interrupted. Reconnecting.",
             gtk::AccessibleAnnouncementPriority::Medium,
         );
-        // A pending report must succeed before accept() can reattach this transport.
+        // Reuse the current authorized transport while history is in flight.
         self.busy.get() || self.attach(&session).is_ok()
     }
 
@@ -3519,7 +3726,8 @@ impl Player {
             self.recover();
             return;
         }
-        self.failed_during_report.set(self.busy.get());
+        self.failed_during_report
+            .set(self.busy.get() || self.reports.active.get());
         self.denied.set(true);
         self.detach();
         self.status
@@ -3537,6 +3745,7 @@ impl Player {
             }
             return;
         }
+        self.reports.finish(false);
         if let Some(timer) = self.presentation_timer.borrow_mut().take() {
             timer.remove();
         }

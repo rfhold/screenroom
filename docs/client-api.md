@@ -163,7 +163,8 @@ The [playback contract](playback.md) owns states, sequences, revisions, receipts
 These methods require an account session. Playback operations also require an in-memory control capability.
 They do not use `OperatorClient` or direct provider HTTP.
 The core allows 30 seconds for preparation and 10 seconds for other playback calls.
-A lost heartbeat response allows up to seven additional seconds for a read-only session check.
+A lost heartbeat response allows up to seven additional seconds for a read-only session check. Other event reports reserve three seconds of their ten-second budget for this check.
+An exact match on the accepted sequence, authority, revision and playback state lets the player continue. Recovery of a personal event returns `not_sent` because the check establishes only local acceptance.
 These deadlines apply independently of the catalog client's timeout.
 Playback calls serialize through the mutation gate and retain no completed-read cache.
 If CreatePlaybackSession returns an unclassified gRPC Unavailable or DeadlineExceeded, the core retries once after 350 ms with the same UUID and body inside the original 30 seconds.

@@ -1291,7 +1291,7 @@ struct HomeView: View {
                     .accessibilityIdentifier("detail.play")
                     .focused($navigationFocus, equals: "detail.play")
                     .id("detail.play")
-                    if resume {
+                    if resume || item.progress == nil {
                         Button { play(item, policy: .beginning) } label: {
                             Image(systemName: "arrow.counterclockwise").frame(width: ScreenroomTheme.controlSize)
                         }.buttonStyle(DotButtonStyle(kind: .tab)).accessibilityLabel("Start over")

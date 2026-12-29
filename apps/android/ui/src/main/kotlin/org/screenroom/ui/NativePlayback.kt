@@ -16,7 +16,11 @@ import kotlinx.coroutines.channels.Channel
 import org.screenroom.core.*
 import java.util.UUID
 
-internal enum class StopOutcome { NONE, LOCAL_ONLY, PENDING, UNCERTAIN, CONFIRMED, RECOVERY_EXPIRED }
+internal enum class StopOutcome {
+    NONE, LOCAL_ONLY, PENDING, UNCERTAIN, CONFIRMED, HISTORY_UNCONFIRMED, SERVER_CLEANUP, RECOVERY_EXPIRED;
+
+    val released get() = this == CONFIRMED || this == HISTORY_UNCONFIRMED || this == SERVER_CLEANUP
+}
 
 /** Owns its Client until final cleanup, independently of the catalog composition. */
 @UnstableApi
@@ -35,6 +39,8 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     private var detachedPosition: Long? = null
     private var listener: Player.Listener? = null
     private var sequence = 0u
+    private var queuedReports = 0
+    private var latestReport: ReportPlaybackEventRequest? = null
     private var started = false
     private val startupTime = System.nanoTime()
     private var renderedFirstFrame = false
@@ -42,18 +48,19 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     private var fallbackUsed = false
     private var retriedMedia = false
     private var installed = false
-    private var resumeAfterRecovery = false
+    private var resumeAfterRecovery by mutableStateOf(false)
     private var recovering by mutableStateOf(false)
     private var reportBlocked = false
     private var personalUncertain = false
     private var createPending = true
     private var updateRequest: UpdatePlaybackSessionRequest? = null
+    private var stopReason: String? = null
     private var stopRequest: StopPlaybackSessionRequest? = null
     private var closed = false
     var stopOutcome by mutableStateOf(StopOutcome.NONE)
         private set
     val cleanupOpen get() = !active && !closed
-    val canRecoverStop get() = cleanupOpen && !busy && stopRequest != null
+    val canRecoverStop get() = cleanupOpen && !busy && (stopRequest != null || stopReason != null)
     private val creation = CreatePlaybackSessionRequest(
         UUID.randomUUID().toString(), itemId, scope,
         PlaybackClientCapabilities(true, true, true, true, false, true),
@@ -61,6 +68,8 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     var session by mutableStateOf<PlaybackSession?>(null)
         private set
     var message by mutableStateOf("")
+        private set
+    var historyUnconfirmed by mutableStateOf(false)
         private set
     var busy by mutableStateOf(true)
         private set
@@ -86,6 +95,8 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         private set
     val active get() = lifetime.active
     val canControl get() = active && !busy && !reportBlocked && updateRequest == null && session?.transport != null && !failedMedia
+    val canToggle get() = canControl || (recovering && active && !busy)
+    val pauseRequested get() = if (recovering) !resumeAfterRecovery else paused
     val canRetryCreate get() = createPending && !busy && active
     val canRetryTransport get() = updateRequest != null && !personalUncertain && !busy && active
     val canFallback get() = active && failedMedia && !recovering && !fallbackUsed && !reportBlocked && !busy && updateRequest == null && session?.transport != null
@@ -200,9 +211,16 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         listener = PlaybackListener(generation).also(player::addListener)
     }
     private fun currentPosition() = lifetime.finalPosition ?: detachedPosition ?: if (preview != null) origin else logicalPosition(player.currentPosition, offset)
-    private fun safeSession(value: PlaybackSession?): PlaybackSession = requireNotNull(value) { "Missing playback session" }
     private fun healthy(value: PlaybackSession) = value.state in setOf(PlaybackState.READY, PlaybackState.PLAYING, PlaybackState.PAUSED) &&
-        value.pendingOperation == null && value.reportOutcome !in setOf(PlaybackReportOutcome.UNCERTAIN, PlaybackReportOutcome.PENDING, PlaybackReportOutcome.FAILED)
+        value.transport?.revision == value.transportRevision && value.pendingOperation == null && !value.cleanupPending &&
+        value.failureCode == null && value.reportOutcome in setOf(PlaybackReportOutcome.CONFIRMED, PlaybackReportOutcome.NOT_SENT)
+
+    private fun PlaybackSession.sameOwner(other: PlaybackSession) =
+        sessionId == other.sessionId && controlCapability == other.controlCapability
+
+    private fun PlaybackSession.sameTransport(other: PlaybackSession) = sameOwner(other) &&
+        transportRevision == other.transportRevision && selectedSource?.id == other.selectedSource?.id &&
+        transport?.mediaUrl == other.transport?.mediaUrl
 
     private suspend fun create() {
         if (!active || !createPending) return
@@ -277,22 +295,40 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         if (!active || reportBlocked || busy || !started) return
         if (sequence == UInt.MAX_VALUE) { block("This playback session reached its limit. Stop playback before you try again."); return }
         sequence++
-        val body = ReportPlaybackEventRequest(value.sessionId, value.controlCapability, value.transportRevision,
+        val event = ReportPlaybackEventRequest(value.sessionId, value.controlCapability, value.transportRevision,
             sequence, kind, currentPosition().toString(), !player.playWhenReady, player.volume == 0f, player.volume.toDouble())
+        // Reserve command capacity for transport changes and Stop. Only unsent events can coalesce.
+        if (latestReport != null) {
+            if (kind != PlaybackEventKind.HEARTBEAT) latestReport = event
+            return
+        }
+        val coalesce = queuedReports >= 8
+        if (coalesce) latestReport = event
+        queuedReports++
         val revisionGeneration = generation
         enqueue {
+            queuedReports--
+            val body = if (coalesce) requireNotNull(latestReport).also { latestReport = null } else event
             if (!active || reportBlocked || generation != revisionGeneration) return@enqueue
             try {
                 val response = gateway.report(body)
-                val result = safeSession(response.session)
+                val result = response.session
                 if (active && generation == revisionGeneration) {
-                    session = result
-                    if (response.reportOutcome != PlaybackReportOutcome.CONFIRMED || !healthy(result))
+                    if (result == null || !healthy(result) || !result.sameTransport(value) ||
+                        result.state != (if (body.paused) PlaybackState.PAUSED else PlaybackState.PLAYING) ||
+                        response.acceptedSequence != body.sequence || result.lastAcceptedSequence != body.sequence ||
+                        response.reportOutcome != result.reportOutcome) {
                         block("Could not confirm your watch progress. Check playback status or stop playback in Settings.", personal = true)
+                    } else {
+                        session = result
+                        if (body.kind != PlaybackEventKind.HEARTBEAT && result.reportOutcome == PlaybackReportOutcome.NOT_SENT)
+                            historyUnconfirmed = true
+                    }
                 }
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (active) block("Could not confirm your watch progress. Check playback status or stop playback in Settings.", personal = true)
+                if (active && generation == revisionGeneration)
+                    block("Could not confirm your watch progress. Check playback status or stop playback in Settings.", personal = true)
             }
         }
     }
@@ -390,9 +426,14 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         busy = true
         try {
             val result = gateway.update(request)
+            if (result.sessionId != request.sessionId || result.controlCapability != request.controlCapability ||
+                result.transportRevision <= request.expectedTransportRevision) {
+                if (active) block("Could not verify the playback change. Stop playback before you try again.", personal = true)
+                return
+            }
             session = result
+            updateRequest = null
             if (active) {
-                updateRequest = null
                 applySession(result, resume)
             }
         } catch (_: Exception) {
@@ -411,13 +452,17 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             try {
                 val result = gateway.get(GetPlaybackSessionRequest(value.sessionId, value.controlCapability))
                 if (active) {
-                    val unchanged = session?.transportRevision == result.transportRevision
-                    session = result
-                    if (reportBlocked || !healthy(result)) block("Could not confirm your watch progress. Stop playback before you try again.")
-                    else if (!unchanged) {
+                    val unchanged = value.transportRevision == result.transportRevision
+                    if (reportBlocked || !healthy(result) || !result.sameOwner(value) || result.transportRevision < value.transportRevision ||
+                        unchanged && !result.sameTransport(value)) {
+                        block("Could not verify playback status. Stop playback before you try again.")
+                    } else if (!unchanged) {
                         updateRequest = null
                         applySession(result, false)
-                    } else message = if (updateRequest != null) "The playback change is still unconfirmed. Retry the change or stop playback." else "Playback status checked."
+                    } else {
+                        session = result
+                        message = if (updateRequest != null) "The playback change is still unconfirmed. Retry the change or stop playback." else "Playback status checked."
+                    }
                 }
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
@@ -461,9 +506,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
             }
             if (value != null && finalPosition != null) {
                 position = lifetime.stop(finalPosition)
-                val finalSequence = if (sequence < UInt.MAX_VALUE) sequence + 1u else sequence
-                stopRequest = StopPlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
-                    finalSequence, value.transportRevision, finalPosition.toString(), reason)
+                stopReason = reason
                 sendStop()
             } else {
                 message = "Playback stopped on this device. Could not confirm whether the session closed on the server."
@@ -472,12 +515,43 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         }
     }
 
+    private suspend fun sessionForStop(): PlaybackSession? {
+        val previous = session ?: return null
+        if (updateRequest == null) return previous
+        return try {
+            val current = gateway.get(GetPlaybackSessionRequest(previous.sessionId, previous.controlCapability))
+            currentCoroutineContext().ensureActive()
+            require(current.sameOwner(previous) && current.selectedSource?.id == previous.selectedSource?.id &&
+                healthy(current) && current.lastAcceptedSequence in previous.lastAcceptedSequence..sequence &&
+                (current.sameTransport(previous) || previous.transportRevision < UInt.MAX_VALUE &&
+                    current.transportRevision == previous.transportRevision + 1u))
+            current
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            stopOutcome = StopOutcome.UNCERTAIN
+            message = "Playback stopped on this device. Could not verify the playback change. Retry stop or check its status."
+            null
+        }
+    }
+
+    private suspend fun prepareStop(): StopPlaybackSessionRequest? {
+        stopRequest?.let { return it }
+        val reason = stopReason ?: return null
+        val finalPosition = lifetime.finalPosition ?: return null
+        val value = sessionForStop() ?: return null
+        val finalSequence = if (sequence < UInt.MAX_VALUE) sequence + 1u else sequence
+        return StopPlaybackSessionRequest(value.sessionId, value.controlCapability, UUID.randomUUID().toString(),
+            finalSequence, value.transportRevision, finalPosition.toString(), reason).also { stopRequest = it }
+    }
+
     private suspend fun sendStop() {
-        val request = stopRequest ?: return
         busy = true
         stopOutcome = StopOutcome.PENDING
         message = "Playback stopped on this device. Waiting for the server…"
-        try { acceptStop(gateway.stop(request).session) }
+        try {
+            val request = prepareStop() ?: return
+            acceptStop(gateway.stop(request).session)
+        }
         catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             stopOutcome = StopOutcome.UNCERTAIN
@@ -487,9 +561,13 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
 
     private fun acceptStop(value: PlaybackSession?) {
         if (closed) return
-        if (value != null) session = value
+        val request = stopRequest ?: return
         stopOutcome = when {
-            value == null -> StopOutcome.UNCERTAIN
+            value == null || value.sessionId != request.sessionId || value.controlCapability != request.controlCapability ||
+                value.transportRevision != request.transportRevision || value.failureCode != null -> StopOutcome.UNCERTAIN
+            value.state == PlaybackState.STOPPED && value.reportOutcome == PlaybackReportOutcome.NOT_SENT &&
+                value.pendingOperation == null && value.lastAcceptedSequence == request.finalSequence ->
+                if (value.cleanupPending) StopOutcome.SERVER_CLEANUP else StopOutcome.HISTORY_UNCONFIRMED
             value.cleanupPending || value.pendingOperation != null || value.reportOutcome == PlaybackReportOutcome.PENDING ||
                 value.state == PlaybackState.STOPPING -> StopOutcome.PENDING
             value.state == PlaybackState.STOPPED && value.reportOutcome == PlaybackReportOutcome.CONFIRMED -> StopOutcome.CONFIRMED
@@ -497,10 +575,11 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         }
         message = when (stopOutcome) {
             StopOutcome.CONFIRMED -> "Playback stopped."
+            StopOutcome.HISTORY_UNCONFIRMED, StopOutcome.SERVER_CLEANUP -> "Playback stopped. Watch history sync runs in the background."
             StopOutcome.PENDING -> "Playback stopped on this device. The server has not finished closing the session or saving your progress."
             else -> "Playback stopped on this device. The server could not confirm the stop or your watch progress."
         }
-        if (stopOutcome == StopOutcome.CONFIRMED) closeGateway()
+        if (stopOutcome.released) closeGateway()
     }
 
     fun retryStop() {
@@ -510,11 +589,14 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
     }
 
     private fun checkStop() {
-        val request = stopRequest ?: return
         if (!canRecoverStop) return
         busy = true
         enqueue {
-            try { acceptStop(gateway.get(GetPlaybackSessionRequest(request.sessionId, request.controlCapability))) }
+            try {
+                val request = stopRequest
+                if (request != null) acceptStop(gateway.get(GetPlaybackSessionRequest(request.sessionId, request.controlCapability)))
+                else if (sessionForStop() != null) message = "Playback stopped on this device. Retry stop to close the server session."
+            }
             catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 stopOutcome = StopOutcome.UNCERTAIN
@@ -528,6 +610,7 @@ internal class NativePlayback(val player: Player, private val gateway: PlaybackG
         closed = true
         busy = false
         session = null
+        stopReason = null
         stopRequest = null
         updateRequest = null
         gateway.close()

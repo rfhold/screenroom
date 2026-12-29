@@ -63,7 +63,7 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     [5, message([1, sub], [2, 2], [3, 'English'], [4, 'en'], [5, Number(subtitles)], [6, 1], [7, 1], [8, url(sub)])],
     ...[[audio, 'English'], [alternateAudio, 'Commentary']].map(([id, name]) => [5, message([1, id], [2, 1], [3, name], [5, Number(selectedAudio === id)], [6, 1])]),
     ...(state === 6 ? [] : [[6, message([1, mode === 'mp4' ? 1 : 3], [2, mode === 'mp4' ? 'video/mp4' : 'application/vnd.apple.mpegurl'], [3, url(id)], [4, revision], [5, '9000'], [6, startPosition], [7, '1000'])]]),
-    [7, revision], [8, sequence], [9, sequence ? 3 : 1], [10, '2030-01-01T00:00:00Z'], [11, '2030-01-02T00:00:00Z']);
+    [7, revision], [8, sequence], [9, 1], [10, '2030-01-01T00:00:00Z'], [11, '2030-01-02T00:00:00Z']);
   const server = createServer(async (req, res) => {
     try {
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -79,10 +79,16 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
         let response;
         if (req.url.endsWith('/ReportPlaybackEvent')) {
           sequence = body[4]; events.push({ kind: body[5], sequence, position: body[6]?.toString() });
-          response = message([1, sequence], [2, 3], [3, session()]);
+          state = body[7] ? 4 : 3;
+          if (mode === 'hls' && body[5] === 1) {
+            res.setHeader('Content-Type', 'application/grpc-web+proto');
+            res.end(frame(Buffer.from('grpc-status: 14\r\ngrpc-message: unavailable\r\n'), true));
+            return;
+          }
+          response = message([1, sequence], [2, 1], [3, session()]);
         } else {
           if (req.url.endsWith('/CreatePlaybackSession')) await createGate;
-          if (req.url.endsWith('/StopPlaybackSession')) state = 6;
+          if (req.url.endsWith('/StopPlaybackSession')) { sequence = body[4]; state = 6; }
           if (req.url.endsWith('/UpdatePlaybackSession')) {
             revision++; startPosition = body[5].toString();
             const choices = body[6] ? decode(body[6]) : {};
@@ -298,6 +304,8 @@ for (const mode of ['mp4', 'hls']) test(`mounted real WASM ${mode} decodes owned
     });
     await page.getByRole('button', { name: 'Playback settings', exact: true }).click();
     await page.getByText('Session information', { exact: true }).click();
+    await page.getByText('Screenroom tries to sync watch history with Jellyfin in the background.', { exact: true }).waitFor();
+    assert.equal(rpc.filter(call => call.method.endsWith('/GetPlaybackSession')).length, mode === 'hls' ? 1 : 0);
     await page.getByRole('button', { name: 'Check playback status', exact: true }).click();
     await page.waitForFunction(() => window.checkedReads === 1);
     const afterCheck = await page.locator('video').evaluate(video => ({

@@ -60,10 +60,13 @@ class NativePlaybackTest {
         val stops = mutableListOf<StopPlaybackSessionRequest>()
         var failCreate = false
         var failUpdate = false
+        var loseUpdateResponse = false
+        var updateGate: CompletableDeferred<Unit>? = null
         var failReport = false
         var failStop = false
         var createGate: CompletableDeferred<Unit>? = null
         var reportGate: CompletableDeferred<Unit>? = null
+        var receipt: (ReportPlaybackEventResponse) -> ReportPlaybackEventResponse = { it }
         var stopGate: CompletableDeferred<Unit>? = null
         var stopValue: PlaybackSession? = null
         var missingStopReceipt = false
@@ -80,20 +83,24 @@ class NativePlaybackTest {
             updates += request
             if (failUpdate) error("ambiguous")
             value = value.copy(transportRevision = 2u, transport = value.transport!!.copy(revision = 2u, startPositionMs = request.positionMs))
+            updateGate?.await()
+            if (loseUpdateResponse) error("lost response")
             return value
         }
         override suspend fun report(request: ReportPlaybackEventRequest): ReportPlaybackEventResponse {
             reports += request
             reportGate?.await()
             if (failReport) error("ambiguous")
-            value = value.copy(lastAcceptedSequence = request.sequence)
-            return ReportPlaybackEventResponse(request.sequence, PlaybackReportOutcome.CONFIRMED, value)
+            value = value.copy(lastAcceptedSequence = request.sequence,
+                state = if (request.paused) PlaybackState.PAUSED else PlaybackState.PLAYING)
+            return receipt(ReportPlaybackEventResponse(request.sequence, value.reportOutcome, value))
         }
         override suspend fun stop(request: StopPlaybackSessionRequest): StopPlaybackSessionResponse {
             stops += request
             stopGate?.await()
             if (failStop) error("ambiguous")
-            return StopPlaybackSessionResponse(if (missingStopReceipt) null else stopValue ?: value.copy(state = PlaybackState.STOPPED))
+            return StopPlaybackSessionResponse(if (missingStopReceipt) null else stopValue ?:
+                value.copy(state = PlaybackState.STOPPED, lastAcceptedSequence = request.finalSequence))
         }
         override fun close() { closes++ }
     }
@@ -257,6 +264,154 @@ class NativePlaybackTest {
         controller.stop("exit"); runCurrent()
     }
 
+    @Test fun localStartAndProgressKeepPlaybackAndControlsUsableWithoutConfirmingHistory() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = Gateway().apply {
+            value = value.copy(reportOutcome = PlaybackReportOutcome.NOT_SENT)
+            reportGate = gate
+        }
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent(); media.start(); runCurrent()
+        controller.changePlaying(false)
+        controller.seekTo(155_000)
+        controller.changeVolume(.5f)
+        assertFalse(media.wanted)
+        assertEquals(55_000L, media.position)
+        assertEquals(.5f, media.volume)
+        gate.complete(Unit); runCurrent()
+        assertTrue(controller.historyUnconfirmed)
+        assertTrue(controller.canControl)
+        controller.changePlaying(true); runCurrent()
+        advanceTimeBy(30_001)
+        assertEquals(listOf(PlaybackEventKind.STARTED, PlaybackEventKind.PAUSED, PlaybackEventKind.RESUMED,
+            PlaybackEventKind.HEARTBEAT, PlaybackEventKind.PROGRESS), gateway.reports.map { it.kind })
+        assertTrue(media.playing)
+        assertTrue(controller.historyUnconfirmed)
+        controller.choose(null); runCurrent()
+        assertTrue(controller.canControl)
+        assertEquals(2, media.installs)
+        assertTrue(controller.historyUnconfirmed)
+        controller.stop("exit"); runCurrent()
+        assertEquals(StopOutcome.HISTORY_UNCONFIRMED, controller.stopOutcome)
+        assertTrue(controller.stopOutcome.released)
+        assertTrue(controller.message.contains("Watch history sync runs in the background."))
+        assertFalse(controller.cleanupOpen)
+        assertEquals(1, gateway.closes)
+        assertEquals(6u, gateway.stops.single().finalSequence)
+    }
+
+    @Test fun delayedLocalStartAllowsNetworkRecoveryAndHonorsPauseOrExit() = runTest {
+        for (exit in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val gateway = Gateway().apply {
+                value = value.copy(reportOutcome = PlaybackReportOutcome.NOT_SENT)
+                reportGate = gate
+            }
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start(); runCurrent()
+            media.position = 33_000
+            media.listener.onPlayerError(MediaError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+            media.position = 0
+            assertTrue(controller.canToggle)
+            assertFalse(controller.pauseRequested)
+            controller.togglePlay()
+            assertTrue(controller.pauseRequested)
+            if (exit) controller.stop("background")
+            advanceTimeBy(1001)
+            assertEquals(if (exit) 1 else 2, media.prepares)
+            assertFalse(media.wanted)
+            gate.complete(Unit); runCurrent()
+            if (!exit) {
+                assertTrue(controller.canControl)
+                assertEquals(33_000L, media.position)
+                assertTrue(controller.historyUnconfirmed)
+                gateway.value = gateway.value.copy(reportOutcome = PlaybackReportOutcome.CONFIRMED)
+                advanceTimeBy(15_000)
+                assertTrue(controller.historyUnconfirmed)
+                controller.stop("background"); runCurrent()
+            }
+            assertEquals(1, gateway.reports.count { it.kind == PlaybackEventKind.STARTED })
+            assertEquals("133000", gateway.stops.single().positionMs)
+        }
+    }
+
+    @Test fun rapidControlsDuringSlowStartKeepLatestIntentAndLeaveRoomForTransport() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = Gateway().apply {
+            value = value.copy(reportOutcome = PlaybackReportOutcome.NOT_SENT)
+            reportGate = gate
+        }
+        val media = Media()
+        val controller = controller(media, gateway)
+        runCurrent(); media.start(); runCurrent()
+        repeat(51) { controller.togglePlay() }
+        assertTrue(controller.canControl)
+        assertFalse(media.wanted)
+        controller.choose(null)
+        gate.complete(Unit); runCurrent()
+        assertTrue(controller.canControl)
+        assertFalse(media.wanted)
+        assertEquals(1, gateway.updates.size)
+        assertEquals(1, gateway.reports.count { it.kind == PlaybackEventKind.STARTED })
+        assertTrue(gateway.reports.size < 32)
+        assertEquals(52u, gateway.reports.last().sequence)
+        assertEquals(PlaybackEventKind.PAUSED, gateway.reports.last().kind)
+        controller.stop("exit"); runCurrent()
+        assertEquals(53u, gateway.stops.single().finalSequence)
+    }
+
+    @Test fun onlyMatchingStoppedReceiptReleasesWhileProviderCleanupContinues() = runTest {
+        for (accepted in listOf(0u, 1u)) {
+            val gateway = Gateway().apply {
+                stopValue = value.copy(state = PlaybackState.STOPPED, lastAcceptedSequence = accepted,
+                    reportOutcome = PlaybackReportOutcome.NOT_SENT, cleanupPending = true)
+            }
+            val controller = controller(Media(), gateway)
+            runCurrent(); controller.stop("exit"); runCurrent()
+            assertEquals(accepted == 1u, controller.stopOutcome.released)
+            assertEquals(accepted == 0u, controller.cleanupOpen)
+            if (accepted == 1u) {
+                assertEquals(StopOutcome.SERVER_CLEANUP, controller.stopOutcome)
+                assertTrue(controller.message.contains("Watch history sync runs in the background."))
+                assertEquals(1, gateway.closes)
+            }
+            advanceTimeBy(60_001)
+            assertEquals(1, gateway.stops.size)
+        }
+    }
+
+    @Test fun unsafeLocalReceiptsCannotReplaceAuthorityOrRecoverMedia() = runTest {
+        val changes = listOf<(PlaybackSession) -> PlaybackSession>(
+            { it.copy(sessionId = "other") }, { it.copy(controlCapability = "other") },
+            { it.copy(transportRevision = 2u) }, { it.copy(transport = null) },
+            { it.copy(selectedSource = PlaybackMediaSource("different", "Other")) },
+            { it.copy(state = PlaybackState.READY) }, { it.copy(state = PlaybackState.PAUSED) },
+            { it.copy(lastAcceptedSequence = 0u) },
+            { it.copy(cleanupPending = true) }, { it.copy(failureCode = PlaybackErrorCode.PROFILE_CHANGED) },
+            { it.copy(pendingOperation = PlaybackOperation(null, 1u, PlaybackReportOutcome.PENDING)) },
+            { it.copy(reportOutcome = PlaybackReportOutcome.UNCERTAIN) }
+        )
+        for (change in changes) {
+            val gateway = Gateway().apply {
+                value = value.copy(reportOutcome = PlaybackReportOutcome.NOT_SENT)
+                receipt = { it.copy(session = change(it.session!!)) }
+            }
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start()
+            media.listener.onPlayerError(MediaError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+            advanceTimeBy(1001)
+            assertFalse(controller.canControl)
+            assertEquals(1, media.prepares)
+            controller.stop("exit"); runCurrent()
+            assertEquals("session", gateway.stops.single().sessionId)
+            assertEquals("memory-only", gateway.stops.single().controlCapability)
+            assertEquals(1u, gateway.stops.single().transportRevision)
+        }
+    }
+
     @Test fun uncertainReportStopsMediaAndReadOnlyCheckDoesNotReplayIt() = runTest {
         val gateway = Gateway().apply { failReport = true }
         val media = Media()
@@ -272,6 +427,55 @@ class NativePlaybackTest {
         assertFalse(media.playing)
         controller.stop("exit"); runCurrent()
         assertEquals("120000", gateway.stops.single().positionMs)
+    }
+
+    @Test fun exitAfterLostUpdateReadsCommittedRevisionBeforeFreezingStop() = runTest {
+        for (exitingDuringUpdate in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val gateway = Gateway().apply { loseUpdateResponse = true; updateGate = gate; failStop = true }
+            val media = Media()
+            val controller = controller(media, gateway)
+            runCurrent(); media.start(); runCurrent()
+            media.position = 42_000
+            controller.choose(null); runCurrent()
+            if (exitingDuringUpdate) controller.stop("exit")
+            gate.complete(Unit); runCurrent()
+            if (!exitingDuringUpdate) controller.stop("exit")
+            runCurrent()
+            val stop = gateway.stops.single()
+            assertEquals(2u, stop.transportRevision)
+            assertEquals("142000", stop.positionMs)
+            assertEquals(2u, stop.finalSequence)
+            assertEquals(1, gateway.reads)
+            assertEquals(1, gateway.updates.size)
+            assertEquals(1, media.installs)
+            assertEquals(1, media.releases)
+            gateway.failStop = false
+            controller.retryStop(); runCurrent()
+            assertSame(stop, gateway.stops.last())
+            assertEquals(1, gateway.reads)
+            assertTrue(controller.stopOutcome.released)
+        }
+    }
+
+    @Test fun invalidUpdateReadNeverReplacesStopAuthorityAndCanBeRechecked() = runTest {
+        val gateway = Gateway().apply { loseUpdateResponse = true }
+        val controller = controller(Media(), gateway)
+        runCurrent(); controller.choose(null); runCurrent()
+        val committed = gateway.value
+        gateway.value = committed.copy(controlCapability = "different")
+        controller.stop("background"); runCurrent()
+        assertTrue(gateway.stops.isEmpty())
+        assertTrue(controller.canRecoverStop)
+        gateway.value = committed
+        controller.checkSession(); runCurrent()
+        assertTrue(gateway.stops.isEmpty())
+        controller.retryStop(); runCurrent()
+        assertEquals(2u, gateway.stops.single().transportRevision)
+        assertEquals("memory-only", gateway.stops.single().controlCapability)
+        assertEquals("background", gateway.stops.single().stopReason)
+        assertEquals(1, gateway.updates.size)
+        assertTrue(controller.stopOutcome.released)
     }
 
     @Test fun transportRetryAndFinalStopRetryKeepExactBodiesAndFrozenPosition() = runTest {

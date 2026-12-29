@@ -67,8 +67,10 @@
         {#if !parent}
           <button data-entry data-action="play" class="primary" disabled={watchBusy} onclick={() => onPlay?.()}><PlayerIcon name="play" size={25}/>{resume ? 'Resume' : 'Play'}</button>
           {#if account}{#key item.id}<Devices {account} itemId={item.id} title={item.title} />{/key}{/if}
-          {#if resume}
+          {#if resume || item.progress == null}
             <button data-action="beginning" aria-label="Start over" title="Start over" disabled={watchBusy} onclick={() => onPlay?.(true)}><Icon name="refresh"/></button>
+          {/if}
+          {#if resume}
             <span class="sr-only">{item.progress}% complete</span>
           {/if}
         {/if}

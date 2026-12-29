@@ -34,6 +34,7 @@ pub(crate) struct OperationFence {
     pub operation: Operation,
     pub server: String,
     claimed: Mutex<bool>,
+    cleanup_wal: Mutex<Option<String>>,
     pub dispatched: AtomicBool,
     ownership: Option<std::sync::Arc<crate::runtime::RuntimeOwnership>>,
 }
@@ -50,6 +51,7 @@ impl OperationFence {
             operation,
             server,
             claimed: Mutex::new(false),
+            cleanup_wal: Mutex::new(None),
             dispatched: AtomicBool::new(false),
             ownership,
         }
@@ -62,18 +64,36 @@ impl DispatchGuard for OperationFence {
             if context.purpose != DispatchPurpose::Active {
                 return Err(DispatchDenial::Revoked);
             }
+            let mut claimed = self.claimed.lock().await;
+            if context.mutation
+                && let Some(marker) = self.cleanup_wal.lock().await.as_ref()
+            {
+                self.repository.wait_for_wal(marker).await.map_err(denial)?;
+            }
             if let Some(ownership) = &self.ownership {
                 ownership.check(DispatchPurpose::Active).await?;
             }
-            let mut claimed = self.claimed.lock().await;
-            let session = if *claimed {
+            let session = if self.operation.local_receipt() {
+                if *claimed || !context.mutation || context.play_session_id.is_none() {
+                    return Err(DispatchDenial::Revoked);
+                }
+                self.repository.dispatch_history(&self.operation).await
+            } else if *claimed {
                 self.repository.revalidate_io(&self.operation).await
             } else {
                 self.repository.before_io(&self.operation).await
             }
             .map_err(denial)?;
+            if !*claimed && self.operation.kind == "create" {
+                // Overlap the WAL writer with the read-only preflight. The
+                // first mutation must recheck authority after this barrier.
+                if context.mutation {
+                    return Err(DispatchDenial::Revoked);
+                }
+                *self.cleanup_wal.lock().await =
+                    Some(self.repository.wal_marker().await.map_err(denial)?);
+            }
             *claimed = true;
-            self.dispatched.store(true, Ordering::Release);
             identity(&session, &context, &self.server)?;
             if context
                 .play_session_id
@@ -81,6 +101,12 @@ impl DispatchGuard for OperationFence {
             {
                 return Err(DispatchDenial::Revoked);
             }
+            if self.operation.local_receipt()
+                && let Some(ownership) = &self.ownership
+            {
+                ownership.check(DispatchPurpose::Active).await?;
+            }
+            self.dispatched.store(true, Ordering::Release);
             Ok(())
         })
     }

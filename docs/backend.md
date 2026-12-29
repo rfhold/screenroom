@@ -220,7 +220,7 @@ Source configuration does not establish actual grants, mount permissions, contai
 
 #### Cleanup and shutdown
 
-Stop revokes local media before remote cleanup and reports the final known position under the ordered event contract.
+Stop revokes local media immediately. The gateway attempts to sync the final known position in the background before remote cleanup.
 Transport replacement queues old-encoding cleanup without a false item stop or another item start.
 Durable intent records exact gateway-owned device and play-session identities before remote effects.
 Lost authorization or token responses use exact-device recovery with the managed administrator key.

@@ -74,7 +74,7 @@ internal fun EpisodePlayback(
         lifecycle.addObserver(observer)
         onDispose { autoplay.cancel(); lifecycle.removeObserver(observer) }
     }
-    if (!episode || !playback.completed || playback.stopOutcome != StopOutcome.CONFIRMED) {
+    if (!episode || !playback.completed || !playback.stopOutcome.released) {
         PlaybackScreen(playback, item, television, presentation, exit)
         return
     }
@@ -99,6 +99,7 @@ internal fun EpisodePlayback(
         Column(Modifier.widthIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Heading("Next episode", small = true)
+            if (playback.stopOutcome != StopOutcome.CONFIRMED) Label(playback.message, muted = true)
             when {
                 candidate != null -> {
                     Heading(candidate.title)

@@ -92,12 +92,12 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
     val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
     val compact = !television && minOf(windowWidth, windowHeight) < 600.dp
     val short = compact && windowHeight < 460.dp
-    val bufferingInHeader = compact && playback.buffering && playback.canControl
+    val bufferingInHeader = compact && playback.buffering && playback.canToggle
     val blocked = playback.paused || playback.busy || playback.buffering || playback.failedMedia || !playback.canControl
     LaunchedEffect(chrome.interaction, playback.playing, blocked, chrome.menu, chrome.scrubbing) {
         chrome.idle(playback.playing, blocked)
     }
-    LaunchedEffect(chrome.visible, keyboard, playback.canControl, chrome.menu, compact) {
+    LaunchedEffect(chrome.visible, keyboard, playback.canToggle, chrome.menu, compact) {
         val previous = lastMenu
         lastMenu = chrome.menu
         if ((television || keyboard) && chrome.menu == null) {
@@ -107,7 +107,7 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
                     val target = if (previous == PlayerMenu.TRACKS && !separateTracks.value) PlayerMenu.SETTINGS else previous
                     anchors.getValue(target).requestFocus()
                 }
-                playback.canControl -> playFocus.requestFocus()
+                playback.canToggle -> playFocus.requestFocus()
                 else -> backFocus.requestFocus()
             }
         }
@@ -183,7 +183,7 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
         }
         if (compact) AnimatedVisibility(chrome.visible, Modifier.align(Alignment.Center),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(180))) {
-            val obscured = chrome.menu != null || chrome.scrubbing || !playback.canControl
+            val obscured = chrome.menu != null || chrome.scrubbing || !playback.canToggle
             Box(Modifier.offset(y = if (short) (-16).dp else 0.dp)
                 .alpha(if (obscured) 0f else 1f)
                 .then(if (obscured) Modifier.clearAndSetSemantics {} else Modifier)
@@ -261,14 +261,14 @@ internal fun PlaybackScreen(playback: NativePlayback, item: Title, television: B
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun Transport(playback: NativePlayback, chrome: PlayerChrome, playFocus: FocusRequester,
-    television: Boolean, compact: Boolean = false, enabled: Boolean = playback.canControl && chrome.visible) {
+    television: Boolean, compact: Boolean = false, enabled: Boolean = playback.canToggle && chrome.visible) {
     Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 22.dp else 0.dp)) {
-        PlayerButton(PlayerSymbol.REWIND, "Back 10 seconds", television, enabled = enabled, circular = compact) {
+        PlayerButton(PlayerSymbol.REWIND, "Back 10 seconds", television, enabled = enabled && playback.canControl, circular = compact) {
             chrome.reveal(); playback.seekBy(-SKIP_MS)
         }
-        PlayerButton(if (playback.paused) PlayerSymbol.PLAY else PlayerSymbol.PAUSE, if (playback.paused) "Play" else "Pause", television,
+        PlayerButton(if (playback.pauseRequested) PlayerSymbol.PLAY else PlayerSymbol.PAUSE, if (playback.pauseRequested) "Play" else "Pause", television,
             Modifier.focusRequester(playFocus), enabled = enabled, circular = compact) { chrome.reveal(); playback.togglePlay() }
-        PlayerButton(PlayerSymbol.FORWARD, "Forward 10 seconds", television, enabled = enabled, circular = compact) {
+        PlayerButton(PlayerSymbol.FORWARD, "Forward 10 seconds", television, enabled = enabled && playback.canControl, circular = compact) {
             chrome.reveal(); playback.seekBy(SKIP_MS)
         }
     }
@@ -377,6 +377,9 @@ private fun PlayerMenuAnchor(menu: PlayerMenu, symbol: PlayerSymbol, label: Stri
                         MenuChoice("Check stop status", enabled = playback.canRecoverStop) { playback.checkSession() }
                     }
                     MenuChoice("Stop playback", enabled = playback.active) { playback.stop("controls") }
+                    if (playback.active && playback.historyUnconfirmed) {
+                        PlayerText("Watch history sync runs in the background.", 12)
+                    }
                     if (playback.message.isNotEmpty()) {
                         Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                             PlayerText(playback.message, 12)

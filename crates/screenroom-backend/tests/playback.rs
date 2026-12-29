@@ -207,7 +207,7 @@ impl Fixture {
         self.runtime.close().await;
         self.pool.close().await;
         assert!(Uuid::parse_str(self.name.strip_prefix("playback_").unwrap()).is_ok());
-        sqlx::query(&format!("DROP DATABASE {}", self.name))
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
             .execute(&self.admin)
             .await
             .unwrap();
@@ -1111,6 +1111,113 @@ async fn concurrent_capacity_duplicate_and_request_receipt_conflicts() {
         b.is_ok(),
         "profile capacity reservation is atomic"
     );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "explicit disposable SCREENROOM_PLAYBACK_TEST_DATABASE_URL required"]
+async fn immediate_reuse_only_after_expiry_classifies_abandoned_work() {
+    let f = Fixture::new(false).await;
+    let session = f.ready(0).await.session;
+    let auth = authority(&f, &session);
+    let op = new(f
+        .repo
+        .reserve_event(&auth, 1, 0, &event(EventKind::Started, "0"))
+        .await
+        .unwrap());
+    f.repo.before_io(&op).await.unwrap();
+    assert!(f.create(0, Uuid::new_v4(), &json!({})).await.is_err());
+    sqlx::query("UPDATE playback.sessions SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1")
+        .bind(session.id).execute(&f.pool).await.unwrap();
+    let replacement = f.ready(0).await.session;
+    assert_ne!(session.id, replacement.id);
+    assert_eq!(effect_state(&f, &op).await.2, "unknown");
+    assert_eq!(f.repo.get(&auth).await.unwrap().state, "expired");
+    assert!(f.repo.cleanup_status(session.id).await.unwrap().0);
+    let other = f.ready(1).await.session;
+    let auth = authority(&f, &other);
+    let accepted = new(f
+        .repo
+        .accept_event(&auth, 1, 0, &event(EventKind::Started, "0"))
+        .await
+        .unwrap());
+    assert!(accepted.local_receipt());
+    assert!(f.repo.prepare_history(&accepted).await.is_err());
+    let ping = new(f
+        .repo
+        .accept_event(&auth, 2, 0, &event(EventKind::Heartbeat, "0"))
+        .await
+        .unwrap());
+    assert!(f.repo.dispatch_history(&ping).await.is_ok());
+    assert!(f.repo.dispatch_history(&ping).await.is_err());
+    f.repo
+        .accept_stop(&auth, Uuid::new_v4(), 2, 0, &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(f.repo.get(&auth).await.unwrap().state, "stopped");
+    assert_eq!(effect_state(&f, &op).await.2, "unknown");
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "explicit disposable SCREENROOM_PLAYBACK_TEST_DATABASE_URL required"]
+async fn deferred_dispatch_rechecks_revision_and_restart_never_replays() {
+    let f = Fixture::new(false).await;
+    let session = f.ready(0).await.session;
+    let auth = authority(&f, &session);
+    let op = new(f
+        .repo
+        .accept_event(&auth, 1, 0, &event(EventKind::Started, "0"))
+        .await
+        .unwrap());
+    f.repo.prepare_history(&op).await.unwrap();
+    sqlx::query("UPDATE playback.sessions SET transport_revision=1 WHERE id=$1")
+        .bind(session.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.repo.dispatch_history(&op).await.is_err());
+    f.repo
+        .finish_history(&op, HistoryOutcome::NotDispatched)
+        .await
+        .unwrap();
+    assert_eq!(effect_state(&f, &op).await.2, "no_effect");
+    let next = new(f
+        .repo
+        .accept_event(&auth, 2, 1, &event(EventKind::Progress, "10"))
+        .await
+        .unwrap());
+    f.repo.prepare_history(&next).await.unwrap();
+    f.repo.dispatch_history(&next).await.unwrap();
+    assert!(f.repo.dispatch_history(&next).await.is_err());
+    let stop = new(f
+        .repo
+        .accept_stop(&auth, Uuid::new_v4(), 2, 1, &json!({}))
+        .await
+        .unwrap());
+    assert!(stop.local_receipt());
+    f.recover_abandoned().await.unwrap();
+    assert_eq!(effect_state(&f, &next).await.2, "unknown");
+    assert!(f.repo.dispatch_history(&next).await.is_err());
+    assert!(f.repo.claim_cleanup().await.unwrap().is_some());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "explicit disposable SCREENROOM_PLAYBACK_TEST_DATABASE_URL required"]
+async fn restart_releases_unclaimed_local_effect() {
+    let f = Fixture::new(false).await;
+    let session = f.ready(0).await.session;
+    let auth = authority(&f, &session);
+    let op = new(f
+        .repo
+        .accept_event(&auth, 1, 0, &event(EventKind::Started, "0"))
+        .await
+        .unwrap());
+    f.repo.prepare_history(&op).await.unwrap();
+    f.recover_abandoned().await.unwrap();
+    assert_eq!(effect_state(&f, &op).await.2, "no_effect");
+    assert!(f.repo.dispatch_history(&op).await.is_err());
     f.close().await;
 }
 

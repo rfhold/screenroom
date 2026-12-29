@@ -1,4 +1,6 @@
 //! Private durable playback authority. No provider I/O takes place in this module.
+mod history;
+pub use history::HistoryOutcome;
 pub mod secrets;
 
 use crate::{Error, Result, Uuid, catalog::Scope};
@@ -321,10 +323,8 @@ async fn lock_user(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> Result<Str
 }
 
 /// Commits without waiting for slow storage while holding the user and session.
-/// A database crash may lose the last moments. That is safe for records nothing
-/// outside depends on yet: `before_io` waits, and that also saves everything
-/// committed earlier. A lost result leaves its operation dispatched, so recovery
-/// marks it uncertain. Stops and uncertain results always wait.
+/// A crash can lose recent local receipts. Before external mutations we fence
+/// dispatch separately; recovery never resumes playback or replays history.
 async fn skip_disk_wait(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
     sqlx::query("SET LOCAL synchronous_commit=off")
         .execute(&mut **tx)
@@ -442,8 +442,11 @@ impl PlaybackRepository {
     }
 
     pub async fn cleanup_status(&self, session: Uuid) -> Result<(bool, bool)> {
-        sqlx::query_as("SELECT EXISTS(SELECT FROM playback.cleanup c JOIN playback.sessions s ON s.id=c.session_id WHERE c.session_id=$1 AND c.state<>'complete' AND (NOT c.revoke_device OR s.state NOT IN ('preparing','ready','playing','paused'))),EXISTS(SELECT FROM playback.cleanup WHERE session_id=$1 AND state='failed')")
-            .bind(session).fetch_one(&self.pool).await.map_err(Into::into)
+        sqlx::query_as(CLEANUP_STATUS)
+            .bind(session)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Into::into)
     }
     pub async fn operation_receipt(&self, operation: &Operation) -> Result<Operation> {
         sqlx::query_as("SELECT * FROM playback.operations WHERE id=$1 AND claim=$2")
@@ -679,6 +682,55 @@ impl PlaybackRepository {
         sqlx::query("SELECT pg_advisory_xact_lock(1935897197,2)")
             .execute(&mut *tx)
             .await?;
+        // Recheck under the row lock: a renewal that won the race must survive.
+        // No other user's lock is needed: expire only the exact duplicate.
+        let expired: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM playback.sessions
+             WHERE connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3
+             AND state IN ('preparing','ready','playing','paused','stopping')
+             AND (lease_until<=clock_timestamp() OR absolute_until<=clock_timestamp()
+                  OR paused_at<=clock_timestamp()-make_interval(secs=>$4::int))
+             FOR UPDATE",
+        )
+        .bind(item.connection_id)
+        .bind(&item.remote_profile_id)
+        .bind(&item.external_item_id)
+        .bind(PAUSED_SECONDS)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = expired {
+            abandon_operations(&mut tx, id).await?;
+            revoke_in(&mut tx, id, "expired").await?;
+        }
+        // A new request ID may replace one lost Create reply. Only freshly
+        // issued, never-opened transports carry this single-use permission.
+        let unused: Option<Session> = sqlx::query_as(
+            "SELECT s.* FROM playback.sessions s
+             WHERE s.connection_id=$1 AND s.remote_profile_id=$2 AND s.external_item_id=$3
+             AND s.user_id=$4 AND s.binding_revision=$5 AND s.source_id=$6
+             AND s.connection_generation=$7 AND s.source_item_id=$8 AND s.public_item_id=$9
+             AND s.state='ready' AND s.transport_revision=1 AND s.last_sequence=0
+             AND s.capabilities->>'app_device'=$10 AND s.capabilities->>'_unused_ready'='true'
+             AND NOT EXISTS(SELECT FROM playback.operations o WHERE o.session_id=s.id
+                 AND (o.kind<>'create' OR o.status<>'confirmed'))
+             FOR UPDATE",
+        )
+        .bind(item.connection_id)
+        .bind(&item.remote_profile_id)
+        .bind(&item.external_item_id)
+        .bind(item.user_id)
+        .bind(&revision)
+        .bind(item.source_id)
+        .bind(item.connection_generation)
+        .bind(item.source_item_id)
+        .bind(&item.public_item_id)
+        .bind(app_device(input.capabilities)?.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(unused) = &unused {
+            require_fences(&mut tx, unused, &revision).await?;
+            revoke_in(&mut tx, unused.id, "expired").await?;
+        }
         let (total, profile, duplicate, closing): (i64,i64,bool,bool) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE connection_id=$1 AND remote_profile_id=$2),COALESCE(bool_or(connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3),false),COALESCE(bool_and(state='stopping') FILTER(WHERE connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3),false) FROM playback.sessions WHERE state IN ('preparing','ready','playing','paused','stopping')")
             .bind(item.connection_id).bind(&item.remote_profile_id).bind(&item.external_item_id).fetch_one(&mut *tx).await?;
         if duplicate {
@@ -704,6 +756,7 @@ impl PlaybackRepository {
             "_quick_connect_ref".into(),
             serde_json::json!(Uuid::new_v4()),
         );
+        object.insert("_unused_ready".into(), Value::Bool(unused.is_none()));
         bounded_json(&capabilities, 16384)?;
         let scope = serde_json::to_value(&scope).map_err(|_| Error::Invalid("scope"))?;
         sqlx::query("INSERT INTO playback.sessions(id,user_id,public_item_id,source_item_id,source_id,source_key,scope,external_item_id,connection_id,connection_generation,binding_revision,remote_profile_id,device_id,credential_ref,replay_ref,control_hash,state,capabilities) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'preparing',$17)")
@@ -724,6 +777,11 @@ impl PlaybackRepository {
         )
         .await?;
         let session = locked_session(&mut tx, id).await?;
+        if unused.is_some_and(|old| {
+            old.capabilities["app_generation"] != session.capabilities["app_generation"]
+        }) {
+            return Err(Error::Stale);
+        }
         tx.commit().await?;
         Ok(Created {
             session,
@@ -734,6 +792,7 @@ impl PlaybackRepository {
 
     pub async fn get(&self, authority: &Authority<'_>) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
+        skip_disk_wait(&mut tx).await?;
         let revision = lock_user(&mut tx, authority.user_id).await?;
         let mut session = locked_session(&mut tx, authority.session_id).await?;
         check_control(&session, authority, self.control_device)?;
@@ -844,6 +903,26 @@ impl PlaybackRepository {
         normalized_body: &Value,
         personal_effect: bool,
     ) -> Result<Reservation> {
+        self.reserve_in(
+            authority,
+            mutation,
+            transport_revision,
+            normalized_body,
+            personal_effect,
+            false,
+        )
+        .await
+    }
+
+    async fn reserve_in(
+        &self,
+        authority: &Authority<'_>,
+        mutation: Mutation,
+        transport_revision: u32,
+        normalized_body: &Value,
+        personal_effect: bool,
+        local: bool,
+    ) -> Result<Reservation> {
         bounded_json(normalized_body, 65536)?;
         let (kind, request, sequence) = mutation.parts();
         let personal_effect = match mutation {
@@ -865,7 +944,7 @@ impl PlaybackRepository {
             return Err(Error::Invalid("event sequence"));
         }
         let mut tx = self.pool.begin().await?;
-        if !matches!(mutation, Mutation::Stop { .. }) {
+        if local || !matches!(mutation, Mutation::Stop { .. }) {
             skip_disk_wait(&mut tx).await?;
         }
         let revision = lock_user(&mut tx, authority.user_id).await?;
@@ -912,7 +991,14 @@ impl PlaybackRepository {
         if pending {
             return Err(Error::Invalid("operation_pending"));
         }
-        let operation = insert_operation(
+        if local && kind == "event" && normalized_body["kind"] == "started" {
+            let started: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM playback.operations WHERE session_id=$1 AND kind='event' AND body->>'kind'='started')")
+                .bind(session.id).fetch_one(&mut *tx).await?;
+            if started {
+                return Err(conflict());
+            }
+        }
+        let mut operation = insert_operation(
             &mut tx,
             session.id,
             session.user_id,
@@ -929,7 +1015,7 @@ impl PlaybackRepository {
             },
         )
         .await?;
-        if personal_effect {
+        if personal_effect && !local {
             reserve_effect(&mut tx, &session, operation.id).await?;
         }
         if let Some(sequence) = sequence {
@@ -947,7 +1033,19 @@ impl PlaybackRepository {
                     .execute(&mut *tx)
                     .await?;
             }
-            revoke_in(&mut tx, session.id, "stopping").await?;
+            revoke_in(
+                &mut tx,
+                session.id,
+                if local { "stopped" } else { "stopping" },
+            )
+            .await?;
+        }
+        if local {
+            history::accept(&mut tx, &operation).await?;
+            operation = sqlx::query_as("SELECT * FROM playback.operations WHERE id=$1")
+                .bind(operation.id)
+                .fetch_one(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(Reservation::New(operation))
@@ -968,7 +1066,7 @@ impl PlaybackRepository {
 
     async fn io_authority(&self, operation: &Operation, first_dispatch: bool) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
-        if !first_dispatch {
+        if !first_dispatch || matches!(operation.kind.as_str(), "create" | "update") {
             skip_disk_wait(&mut tx).await?;
         }
         let revision = lock_user(&mut tx, operation.user_id).await?;
@@ -1234,6 +1332,11 @@ impl PlaybackRepository {
         bounded_json(transport.tracks, 65536)?;
         bounded_json(transport.descriptor, 16384)?;
         let mut tx = self.pool.begin().await?;
+        // Direct play starts no encoding. The exact device cleanup intent
+        // already crossed the WAL fence before Quick Connect.
+        if transport.descriptor["method"] == 1 {
+            skip_disk_wait(&mut tx).await?;
+        }
         let revision = lock_user(&mut tx, operation.user_id).await?;
         let session = locked_session(&mut tx, operation.session_id).await?;
         require_fences(&mut tx, &session, &revision).await?;
@@ -1282,10 +1385,8 @@ impl PlaybackRepository {
     }
 
     /// Reuse at least every five seconds during streaming. Does not renew the lease.
-    /// Whether this capability may read this resource right now. It runs for every
-    /// request and again while media flows, so it reads one snapshot and takes no
-    /// locks: a lock would be gone before any byte is sent, and would wait for
-    /// whoever else holds the session.
+    /// Stream rechecks use a read-only snapshot. Only the first authorized
+    /// request for an unused ready session races replacement under a row lock.
     pub async fn media(
         &self,
         session_id: Uuid,
@@ -1323,6 +1424,18 @@ impl PlaybackRepository {
         let resource = sqlx::query_as("SELECT * FROM playback.resources WHERE id=$1 AND session_id=$2 AND transport_revision=$3 AND source_item_id=$4")
             .bind(resource).bind(session_id).bind(i64::from(revision)).bind(session.source_item_id).fetch_optional(&mut *tx).await?.ok_or(Error::NotFound)?;
         tx.commit().await?;
+        if session.state == "ready" && session.capabilities["_unused_ready"] == true {
+            let mut tx = self.pool.begin().await?;
+            skip_disk_wait(&mut tx).await?;
+            let opened=sqlx::query("UPDATE playback.sessions SET capabilities=capabilities-'_unused_ready'
+                WHERE id=$1 AND transport_revision=$2 AND media_hash=$3 AND state IN ('ready','playing','paused')")
+                .bind(session_id).bind(i64::from(revision)).bind(&session.media_hash)
+                .execute(&mut *tx).await?.rows_affected();
+            if opened != 1 {
+                return Err(Error::Stale);
+            }
+            tx.commit().await?;
+        }
         Ok((session, resource))
     }
 
@@ -1330,7 +1443,7 @@ impl PlaybackRepository {
     /// It never resumes provider reports or playback from durable receipts.
     pub async fn recover_abandoned(connection: &mut PgConnection) -> Result<u64> {
         let mut tx = begin_gateway(connection).await?;
-        let sessions: Vec<(Uuid,Uuid)> = sqlx::query_as("SELECT s.id,s.user_id FROM playback.sessions s WHERE s.state IN ('preparing','ready','playing','paused','stopping') OR EXISTS(SELECT FROM playback.operations o WHERE o.session_id=s.id AND o.status='pending') ORDER BY s.user_id,s.id")
+        let sessions: Vec<(Uuid,Uuid)> = sqlx::query_as("SELECT s.id,s.user_id FROM playback.sessions s WHERE s.state IN ('preparing','ready','playing','paused','stopping') OR EXISTS(SELECT FROM playback.operations o LEFT JOIN playback.effects e ON e.operation_id=o.id WHERE o.session_id=s.id AND (o.status='pending' OR e.status='pending')) ORDER BY s.user_id,s.id")
             .fetch_all(&mut *tx).await?;
         let mut count = 0;
         for (id, user) in sessions {
@@ -1340,6 +1453,10 @@ impl PlaybackRepository {
                 .await?;
             let session = locked_session(&mut tx, id).await?;
             abandon_operations(&mut tx, id).await?;
+            sqlx::query("UPDATE playback.effects e SET status=CASE WHEN o.dispatched THEN 'unknown' ELSE 'no_effect' END,
+                evidence=CASE WHEN NOT o.dispatched THEN 'not_dispatched' END,updated_at=clock_timestamp()
+                FROM playback.operations o WHERE o.session_id=$1 AND e.operation_id=o.id AND e.status='pending'")
+                .bind(id).execute(&mut *tx).await?;
             if ACTIVE.contains(&session.state.as_str()) {
                 revoke_in(&mut tx, id, "expired").await?;
                 count += 1;
@@ -1535,14 +1652,23 @@ impl PlaybackRepository {
     }
 }
 
+// Retired encoding jobs remain in telemetry. They do not close a replacement
+// transport or make its otherwise healthy session unusable.
+const CLEANUP_STATUS: &str = "SELECT COALESCE(bool_or(c.state<>'complete'),false),
+    COALESCE(bool_or(c.state='failed'),false)
+    FROM playback.cleanup c JOIN playback.sessions s ON s.id=c.session_id
+    WHERE c.session_id=$1 AND s.state NOT IN ('preparing','ready','playing','paused')";
+
 async fn record_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     operation: &Operation,
     result: &Value,
 ) -> Result<()> {
     let session = locked_session(tx, operation.session_id).await?;
-    let (pending,failed):(bool,bool)=sqlx::query_as("SELECT EXISTS(SELECT FROM playback.cleanup c JOIN playback.sessions s ON s.id=c.session_id WHERE c.session_id=$1 AND c.state<>'complete' AND (NOT c.revoke_device OR s.state NOT IN ('preparing','ready','playing','paused'))),EXISTS(SELECT FROM playback.cleanup WHERE session_id=$1 AND state='failed')")
-        .bind(session.id).fetch_one(&mut **tx).await?;
+    let (pending, failed): (bool, bool) = sqlx::query_as(CLEANUP_STATUS)
+        .bind(session.id)
+        .fetch_one(&mut **tx)
+        .await?;
     let snapshot = ReceiptSnapshot {
         state: session.state,
         transport_revision: session.transport_revision,
@@ -1671,13 +1797,20 @@ async fn reserve_effect(
 ) -> Result<()> {
     // A remote profile stays fenced even after unlink/relink or another local
     // selector links it. Reconciliation reads cannot hide a late remote write.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1935897197))")
-        .bind(format!(
-            "{}:{}",
-            session.source_id, session.remote_profile_id
-        ))
-        .execute(&mut **tx)
-        .await?;
+    // Do not wait for another profile writer while holding a user row. The
+    // winner's cross-alias freshness FK can queue behind a snapshot writer
+    // waiting for that same row.
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,1935897197))")
+            .bind(format!(
+                "{}:{}",
+                session.source_id, session.remote_profile_id
+            ))
+            .fetch_one(&mut **tx)
+            .await?;
+    if !acquired {
+        return Err(Error::Invalid("personal_state_unknown"));
+    }
     let pending: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM playback.effects WHERE source_id=$1 AND remote_profile_id=$2 AND status IN ('pending','unknown')) OR EXISTS(SELECT FROM personal.watch_effects WHERE source_id=$1 AND remote_profile_id=$2)")
         .bind(session.source_id).bind(&session.remote_profile_id).fetch_one(&mut **tx).await?;
     if pending {

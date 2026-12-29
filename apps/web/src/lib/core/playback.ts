@@ -47,6 +47,14 @@ export interface Media {
 type PlaybackClient = Pick<Client, 'create_playback_session' | 'get_playback_session' | 'update_playback_session' | 'report_playback_event' | 'stop_playback_session' | 'cancel_all' | 'invalidate_reads'>;
 const terminal = (session: PlaybackSession) => ['stopped', 'stopping', 'expired', 'failed', 'uncertain'].includes(session.state);
 const unknown = (session: PlaybackSession) => !!session.pending_operation || ['pending', 'uncertain'].includes(session.report_outcome);
+function sameTransport(session: PlaybackSession, current: PlaybackSession) {
+  return session.session_id === current.session_id && session.control_capability === current.control_capability
+    && session.selected_source?.id === current.selected_source?.id
+    && session.transport_revision === current.transport_revision && session.transport?.revision === current.transport_revision
+    && session.transport.media_url === current.transport?.media_url
+    && !session.failure_code && !session.cleanup_pending && !session.pending_operation
+    && (session.report_outcome === 'confirmed' || session.report_outcome === 'not_sent');
+}
 const checkInSettings = 'Open Session information in Playback settings, then choose “Check playback status”.';
 function playbackFailure(code: string) {
   switch (code) {
@@ -68,13 +76,15 @@ function progressStatus(outcome?: PlaybackSession['report_outcome']) {
   switch (outcome) {
     case 'confirmed': return 'Jellyfin saved your watch progress.';
     case 'pending': return 'Jellyfin has not confirmed your watch progress yet.';
-    case 'not_sent': return 'No watch progress to save yet.';
+    case 'not_sent': return 'Screenroom tries to sync watch history with Jellyfin in the background.';
     default: return 'Screenroom could not confirm that Jellyfin saved your watch progress.';
   }
 }
 
 function exitStatus(reason: string, progress: string) {
   if (reason === 'unsupported_transport') return `This browser cannot play this video format. ${progress}`;
+  if (reason === 'media_error') return `Screenroom could not restore the video. Reopen this title to try again. ${progress}`;
+  if (reason === 'uncertain_outcome') return `Screenroom could not confirm playback. Playback stopped. ${progress}`;
   if (reason === 'profile_changed') return `${playbackFailure(reason)} ${progress}`;
   return progress;
 }
@@ -87,6 +97,8 @@ export class Playback {
   started = false;
   blocked = false;
   fallbackUsed = false;
+  private reloadUsed = false;
+  private updateQueued = false;
   private sequence = 0;
   private chain: Promise<unknown> = Promise.resolve();
   private creation: CreatePlaybackSessionRequest | null = null;
@@ -131,12 +143,17 @@ export class Playback {
   }
   private async accept(session: PlaybackSession | null, replace: boolean) {
     if (!session) throw new Error('Missing playback session.');
-    if (this.session && (session.session_id !== this.session.session_id || session.transport_revision < this.session.transport_revision)) throw new Error('Stale playback response.');
+    if (this.session && (session.session_id !== this.session.session_id || session.control_capability !== this.session.control_capability
+      || session.transport_revision < this.session.transport_revision)) throw new Error('Stale playback response.');
+    if (session.transport && this.session?.transport && session.transport_revision === this.session.transport_revision
+      && (session.selected_source?.id !== this.session.selected_source?.id || session.transport.media_url !== this.session.transport.media_url))
+      throw new Error('Playback source changed without a new revision.');
     this.session = session;
     this.sequence = Math.max(this.sequence, session.last_accepted_sequence);
     if (this.closed) { await this.stop(this.exitReason ?? 'player_exit'); return; }
-    this.blocked = terminal(session) || unknown(session);
-    this.status = session.failure_code ? playbackFailure(session.failure_code) : progressStatus(session.report_outcome);
+    this.blocked = terminal(session) || unknown(session) || !!session.failure_code || session.cleanup_pending;
+    this.status = session.failure_code ? playbackFailure(session.failure_code)
+      : session.report_outcome === 'not_sent' && !this.started ? 'No watch progress to save yet.' : progressStatus(session.report_outcome);
     if (this.blocked) {
       this.detachMedia();
       if (unknown(session) || session.state === 'uncertain') this.status = 'Screenroom could not confirm your watch progress. Playback did not restart.';
@@ -165,6 +182,7 @@ export class Playback {
   async check() {
     if (this.closed) return;
     return this.enqueue(async () => {
+      if (this.closed) return;
       try { await this.reconcile(true); }
       catch { this.status = 'Playback status could not be confirmed. Playback remains stopped.'; this.detachMedia(); this.blocked = true; this.notify(); }
     });
@@ -206,21 +224,23 @@ export class Playback {
       }
       const request = { ...this.authority(), transport_revision: revision, sequence: ++this.sequence, kind, position_ms, paused, muted, volume };
       try {
+        // The shared client already reconciles lost replies within the report deadline.
         const response = await this.client.report_playback_event(request);
-        await this.accept(response.session, false);
-        if (response.report_outcome === 'confirmed') { this.client.invalidate_reads(); this.personalChanged(); }
+        if (this.closed) return;
+        const receipt = response.session;
+        if (!receipt || response.accepted_sequence !== request.sequence || response.report_outcome !== receipt.report_outcome
+          || !sameTransport(receipt, this.session) || receipt.last_accepted_sequence !== request.sequence
+          || receipt.state !== (paused ? 'paused' : 'playing')) throw new Error('Unconfirmed playback event.');
+        await this.accept(receipt, false);
+        if (receipt.report_outcome === 'confirmed') { this.client.invalidate_reads(); this.personalChanged(); }
       } catch {
+        if (this.closed) return;
         if (kind === 'started') this.uncertainStart = true;
-        this.blocked = true; this.detachMedia();
-        this.status = 'Screenroom is checking whether Jellyfin saved your watch progress.';
-        try { await this.reconcile(); }
-        catch { this.status = 'Screenroom could not confirm your watch progress.'; }
-        // A lost start response must never permit another start or later personal write.
-        if (kind === 'started' || this.blocked) {
-          this.closed = true; this.blocked = true; this.detachMedia();
-          if (this.heartbeat) clearInterval(this.heartbeat);
-          await this.stop('uncertain_outcome');
-        }
+        this.closed = true; this.blocked = true; this.detachMedia();
+        if (this.heartbeat) clearInterval(this.heartbeat);
+        this.status = 'Screenroom could not confirm playback. Playback stopped.';
+        this.notify();
+        await this.stop('uncertain_outcome');
       }
       this.notify();
     });
@@ -230,20 +250,49 @@ export class Playback {
     this.lastProgress = now;
     void this.event('progress');
   }
-  update(track_choices: PlaybackTrackChoices | null, fallback = false) {
-    if (this.closed || this.blocked || !this.session?.transport || this.busy || (fallback && this.fallbackUsed)) return Promise.resolve();
-    const position_ms = this.snapshotPosition();
-    if (fallback) this.fallbackUsed = true;
+  mediaError(transient: boolean) {
+    if (this.closed || this.blocked || this.busy || this.updateQueued || !this.attachedTransport) return Promise.resolve();
+    if (!transient || this.reloadUsed) {
+      if (!this.fallbackUsed) return this.update(null, true);
+      this.exit('media_error');
+      return this.settled();
+    }
+    this.reloadUsed = true;
     this.busy = true;
     this.detachMedia();
+    this.notify();
     return this.enqueue(async () => {
       try {
+        if (this.closed || !this.session) return;
+        const { session } = await this.client.get_playback_session(this.authority());
         if (this.closed) return;
-        this.pendingUpdate = { ...this.authority(), request_id: crypto.randomUUID(), expected_transport_revision: this.session!.transport_revision, position_ms, track_choices, compatible_transcode_fallback: fallback ? true : null };
+        if (!session || !sameTransport(session, this.session) || session.last_accepted_sequence !== this.sequence
+          || session.state !== this.session.state) throw new Error('Media authorization changed.');
+        await this.accept(session, true);
+      } catch {
+        if (!this.closed) this.exit('media_error');
+      } finally { this.busy = false; this.notify(); }
+    });
+  }
+  update(track_choices: PlaybackTrackChoices | null, fallback = false) {
+    if (this.closed || this.blocked || !this.session?.transport || this.busy || this.updateQueued || (fallback && this.fallbackUsed)) return Promise.resolve();
+    const revision = this.session.transport_revision;
+    this.updateQueued = true;
+    return this.enqueue(async () => {
+      this.updateQueued = false;
+      if (this.closed || this.blocked || this.busy || revision !== this.session?.transport_revision) return;
+      const position_ms = this.snapshotPosition();
+      if (fallback) this.fallbackUsed = true;
+      this.busy = true;
+      this.detachMedia();
+      this.notify();
+      try {
+        this.pendingUpdate = { ...this.authority(), request_id: crypto.randomUUID(), expected_transport_revision: revision, position_ms, track_choices, compatible_transcode_fallback: fallback ? true : null };
         const response = await this.client.update_playback_session(this.pendingUpdate);
         await this.accept(response.session, true);
         this.pendingUpdate = null;
       } catch {
+        if (this.closed) return;
         this.blocked = true;
         try {
           const response = await this.client.get_playback_session(this.authority());
@@ -257,7 +306,11 @@ export class Playback {
     const body = this.pendingUpdate;
     this.busy = true; this.detachMedia();
     return this.enqueue(async () => {
-      try { await this.accept((await this.client.update_playback_session(body)).session, true); this.pendingUpdate = null; }
+      try {
+        if (this.closed || this.blocked) return;
+        await this.accept((await this.client.update_playback_session(body)).session, true);
+        this.pendingUpdate = null;
+      }
       catch { this.blocked = true; this.status = `Screenroom could not confirm the playback change. ${checkInSettings}`; }
       finally { this.busy = false; this.notify(); }
     });
@@ -267,12 +320,17 @@ export class Playback {
     this.stopBody = { ...this.authority(), request_id: crypto.randomUUID(), final_sequence: Math.min(0xffffffff, ++this.sequence), transport_revision: this.session.transport_revision, position_ms: this.exitPosition ?? this.snapshotPosition(), stop_reason: reason };
     try {
       const response = await this.client.stop_playback_session(this.stopBody);
-      this.status = exitStatus(reason, progressStatus(response.session?.report_outcome));
+      const stopped = response.session;
+      const outcome = stopped?.state === 'stopped' && !stopped.failure_code && !stopped.pending_operation
+        && stopped.session_id === this.stopBody.session_id && stopped.control_capability === this.stopBody.control_capability
+        && stopped.transport_revision === this.stopBody.transport_revision && stopped.last_accepted_sequence === this.stopBody.final_sequence
+        ? stopped.report_outcome : undefined;
+      this.status = exitStatus(reason, progressStatus(outcome));
       if (this.uncertainStart) this.status += ' Screenroom did not repeat the original start attempt.';
-      if (response.session?.report_outcome === 'confirmed') { this.client.invalidate_reads(); this.personalChanged(); }
+      if (outcome === 'confirmed' && reason !== 'profile_changed') { this.client.invalidate_reads(); this.personalChanged(); }
     } catch {
       // Read-only reconciliation, never replay a final personal write automatically.
-      try { await this.client.get_playback_session(this.authority()); } catch {}
+      if (reason !== 'profile_changed') try { await this.client.get_playback_session(this.authority()); } catch {}
       this.status = exitStatus(reason, progressStatus());
     }
     this.notify();
@@ -284,11 +342,17 @@ export class Playback {
     if (reason === 'ended' && endTime) this.exitPosition = position(endTime, '0');
     this.exitReason = reason;
     this.closed = true; this.blocked = true;
-    this.status = exitStatus(reason, 'Jellyfin has not confirmed your final watch progress yet.');
+    this.status = exitStatus(reason, progressStatus('not_sent'));
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.detachMedia();
     if (reason !== 'ended') this.client.cancel_all();
-    void this.enqueue(() => this.stop(reason));
+    void this.enqueue(async () => {
+      // A cancelled Update may already have rotated the transport. Closed sessions never reattach.
+      if (!this.stopBody && this.pendingUpdate && this.pendingUpdate.expected_transport_revision === this.session?.transport_revision) {
+        try { await this.reconcile(); } catch { /* Stop with the last verified revision. */ }
+      }
+      if (!this.stopBody) await this.stop(reason);
+    });
     this.notify();
   }
 }

@@ -108,11 +108,16 @@ impl w::playback_service_server::PlaybackService for Double {
         _: Request<w::GetPlaybackSessionRequest>,
     ) -> Result<Response<w::GetPlaybackSessionResponse>, Status> {
         *self.checks.lock().unwrap() += 1;
+        let local = self.reports.lock().unwrap().last() == Some(&11);
         Ok(Response::new(w::GetPlaybackSessionResponse {
             session: (!self.reports.lock().unwrap().is_empty()).then(|| w::PlaybackSession {
                 state: w::PlaybackState::Playing as i32,
-                report_outcome: w::PlaybackReportOutcome::Confirmed as i32,
-                last_accepted_sequence: 8,
+                report_outcome: if local {
+                    w::PlaybackReportOutcome::NotSent
+                } else {
+                    w::PlaybackReportOutcome::Confirmed
+                } as i32,
+                last_accepted_sequence: if local { 11 } else { 8 },
                 ..session()
             }),
         }))
@@ -378,11 +383,24 @@ async fn dedicated_deadline_exact_create_recovery_no_report_replay_and_cancellat
     event.kind = PlaybackEventKind::Progress;
     event.sequence = 10;
     assert!(matches!(
+        client.clone().report_playback_event(event.clone()).await,
+        Err(ClientError::PlaybackUncertain)
+    ));
+    event.sequence = 11;
+    let accepted = client
+        .clone()
+        .report_playback_event(event.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted.accepted_sequence, 11);
+    assert_eq!(accepted.report_outcome, PlaybackReportOutcome::NotSent);
+    event.paused = true;
+    assert!(matches!(
         client.clone().report_playback_event(event).await,
         Err(ClientError::PlaybackUncertain)
     ));
-    assert_eq!(*double.reports.lock().unwrap(), [8, 9, 10]);
-    assert_eq!(*double.checks.lock().unwrap(), 3);
+    assert_eq!(*double.reports.lock().unwrap(), [8, 9, 10, 11, 11]);
+    assert_eq!(*double.checks.lock().unwrap(), 6);
     let pending = tokio::spawn(client.clone().create_playback_session(request.clone()));
     double.consumed.notified().await;
     client.cancel_all();

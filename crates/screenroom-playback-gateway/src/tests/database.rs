@@ -37,6 +37,9 @@ struct FaultProvider {
     requests: Mutex<Vec<(String, String, Vec<u8>)>>,
     negotiations: AtomicUsize,
     lose_start: AtomicBool,
+    hold_start: AtomicBool,
+    start_received: tokio::sync::Notify,
+    release_start: tokio::sync::Notify,
     lose_exchange: AtomicBool,
 }
 
@@ -70,6 +73,10 @@ async fn provider_route(
         .lock()
         .await
         .push((method.to_string(), parts.uri.to_string(), body));
+    if path == "/Sessions/Playing" && state.hold_start.load(Ordering::SeqCst) {
+        state.start_received.notify_one();
+        state.release_start.notified().await;
+    }
     let (status,mime,body)=match (method,path) {
         (Method::GET,"/System/Info")=>(200,"application/json",json!({"Id":"fixture-server","ServerName":"Owned","Version":"10.10.7"}).to_string()),
         (Method::GET,"/Users")=>(200,"application/json",json!([{"Id":"fixture-personal","Name":"Personal","Policy":{"IsDisabled":false,"IsHidden":false}}]).to_string()),
@@ -284,7 +291,16 @@ impl Fixture {
             quality: None,
         }
     }
+    async fn idle(&self) {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            self.service.owned_tasks.wait_empty(),
+        )
+        .await
+        .unwrap();
+    }
     async fn close(self) {
+        self.idle().await;
         self.provider_stop.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), self.provider_task)
             .await
@@ -393,6 +409,15 @@ async fn check_device_fence(cause: &str) {
         )
     };
     assert_eq!(media().await.unwrap().status(), 200);
+    assert_eq!(
+        f.service
+            .create_playback_session(create())
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists,
+        "a ready transport already used for media belongs to a viewer"
+    );
     let before = f.provider.requests.lock().await.len();
     match cause {
         "revoked" => {
@@ -453,6 +478,101 @@ async fn check_device_fence(cause: &str) {
 
 #[tokio::test]
 #[ignore = "database tests explicitly UNRUN; requires separately approved disposable PostgreSQL"]
+async fn only_one_same_device_replacement_of_an_unopened_ready_session() {
+    use playback_service_server::PlaybackService as _;
+    let f = Fixture::new().await;
+    let original = f.create();
+    let first = f
+        .service
+        .create_playback_session(f.request(original.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    let other = Principal {
+        device_id: Uuid::new_v4(),
+        ..f.actor
+    };
+    sqlx::query("INSERT INTO identity.devices(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')")
+        .bind(other.device_id).bind(f.user).bind(vec![1u8;32]).execute(&f.ddl).await.unwrap();
+    let mut different = f.request(f.create());
+    different.extensions_mut().insert(other);
+    assert_eq!(
+        f.service
+            .create_playback_session(different)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists
+    );
+    let replay = f
+        .service
+        .create_playback_session(f.request(original.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert_eq!(first, replay);
+    let second = f
+        .service
+        .create_playback_session(f.request(f.create()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert_ne!(first.session_id, second.session_id);
+    assert!(
+        f.service
+            .create_playback_session(f.request(original.clone()))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.service
+            .create_playback_session(f.request(f.create()))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists
+    );
+    let old = f
+        .service
+        .get_playback_session(f.request(GetPlaybackSessionRequest {
+            session_id: first.session_id,
+            control_capability: first.control_capability,
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert!(old.transport.is_none() && old.cleanup_pending);
+    let repo = &f.service.repository;
+    let job = repo.claim_cleanup().await.unwrap().unwrap();
+    assert_eq!(job.session_id.to_string(), old.session_id);
+    assert!(job.revoke_device);
+    repo.finish_cleanup(&job, true, false).await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT state FROM playback.sessions WHERE id=$1")
+        .bind(job.session_id)
+        .fetch_one(&f.ddl)
+        .await
+        .unwrap();
+    assert_eq!(state, "stopped");
+    let error = f
+        .service
+        .create_playback_session(f.request(original))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.message(), "session_expired");
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "database tests explicitly UNRUN; requires separately approved disposable PostgreSQL"]
 async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_provider() {
     use playback_service_server::PlaybackService as _;
     use tower::ServiceExt;
@@ -505,6 +625,16 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
         .media_url
         .strip_prefix("https://api.test")
         .unwrap();
+    assert!(!replaced.cleanup_pending && replaced.failure_code.is_none());
+    let active = f
+        .service
+        .get_playback_session(f.request(get.clone()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert!(!active.cleanup_pending && active.failure_code.is_none());
     let new_url = replaced
         .transport
         .as_ref()
@@ -649,6 +779,11 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
             .await
             .unwrap()
             .into_inner();
+        assert_eq!(
+            response.report_outcome,
+            PlaybackReportOutcome::NotSent as i32
+        );
+        f.idle().await;
         let before = f.provider.requests.lock().await.len();
         assert_eq!(
             f.service
@@ -739,6 +874,24 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
         .await
         .unwrap()
         .into_inner();
+    f.idle().await;
+    let paths = f
+        .provider
+        .requests
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, path, _)| path.starts_with("/Sessions/Playing"))
+        .map(|(_, path, _)| path.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "/Sessions/Playing",
+            "/Sessions/Playing/Progress",
+            "/Sessions/Playing/Stopped"
+        ]
+    );
     let before = f.provider.requests.lock().await.len();
     assert_eq!(
         f.service
@@ -776,7 +929,7 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
 
 #[tokio::test]
 #[ignore = "database tests explicitly UNRUN; requires separately approved disposable PostgreSQL"]
-async fn ambiguous_start_is_never_retried_and_later_personal_reports_remain_blocked() {
+async fn ambiguous_start_fences_history_without_blocking_control_or_reopen() {
     use playback_service_server::PlaybackService as _;
     let f = Fixture::new().await;
     let first = f
@@ -788,6 +941,7 @@ async fn ambiguous_start_is_never_retried_and_later_personal_reports_remain_bloc
         .session
         .unwrap();
     f.provider.lose_start.store(true, Ordering::SeqCst);
+    f.provider.hold_start.store(true, Ordering::SeqCst);
     let report = ReportPlaybackEventRequest {
         session_id: first.session_id,
         control_capability: first.control_capability,
@@ -799,15 +953,27 @@ async fn ambiguous_start_is_never_retried_and_later_personal_reports_remain_bloc
         muted: false,
         volume: 1.0,
     };
-    let response = f
-        .service
-        .report_playback_event(f.request(report.clone()))
-        .await
-        .unwrap()
-        .into_inner();
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        f.service.report_playback_event(f.request(report.clone())),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .into_inner();
     assert_eq!(
         response.report_outcome,
-        PlaybackReportOutcome::Uncertain as i32
+        PlaybackReportOutcome::NotSent as i32
+    );
+    tokio::time::timeout(Duration::from_secs(5), f.provider.start_received.notified())
+        .await
+        .unwrap();
+    let active = response.session.as_ref().unwrap();
+    assert_eq!(active.state, 3);
+    assert!(
+        active.transport.is_some()
+            && active.pending_operation.is_none()
+            && active.failure_code.is_none()
     );
     let before = f.provider.requests.lock().await.len();
     assert_eq!(
@@ -820,21 +986,83 @@ async fn ambiguous_start_is_never_retried_and_later_personal_reports_remain_bloc
     );
     let later = ReportPlaybackEventRequest {
         sequence: 2,
-        kind: PlaybackEventKind::Progress as i32,
-        ..report
+        kind: PlaybackEventKind::Paused as i32,
+        paused: true,
+        ..report.clone()
     };
-    assert!(
+    let paused = tokio::time::timeout(
+        Duration::from_secs(2),
+        f.service.report_playback_event(f.request(later)),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .into_inner();
+    assert_eq!(paused.accepted_sequence, 2);
+    assert_eq!(paused.session.unwrap().state, 4);
+    f.provider.release_start.notify_one();
+    f.idle().await;
+    let duplicate = ReportPlaybackEventRequest {
+        sequence: 3,
+        ..report.clone()
+    };
+    assert_eq!(
         f.service
-            .report_playback_event(f.request(later))
+            .report_playback_event(f.request(duplicate))
             .await
-            .is_err()
+            .unwrap_err()
+            .code(),
+        tonic::Code::AlreadyExists
     );
+    let progress = ReportPlaybackEventRequest {
+        sequence: 3,
+        kind: PlaybackEventKind::Progress as i32,
+        ..report.clone()
+    };
+    assert_eq!(
+        f.service
+            .report_playback_event(f.request(progress))
+            .await
+            .unwrap()
+            .into_inner()
+            .accepted_sequence,
+        3
+    );
+    let stop = StopPlaybackSessionRequest {
+        session_id: report.session_id,
+        control_capability: report.control_capability,
+        request_id: Uuid::new_v4().to_string(),
+        transport_revision: 1,
+        final_sequence: 3,
+        position_ms: "10000".into(),
+        stop_reason: "player-exit".into(),
+    };
+    let stopped = f
+        .service
+        .stop_playback_session(f.request(stop))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert_eq!(stopped.state, 6);
+    assert!(stopped.cleanup_pending && stopped.transport.is_none());
+    f.idle().await;
     assert_eq!(f.provider.requests.lock().await.len(), before);
     let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM playback.effects")
         .fetch_all(&f.ddl)
         .await
         .unwrap();
     assert_eq!(statuses, vec!["unknown"]);
+    let reopened = f
+        .service
+        .create_playback_session(f.request(f.create()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session
+        .unwrap();
+    assert_ne!(stopped.session_id, reopened.session_id);
     f.close().await;
 }
 

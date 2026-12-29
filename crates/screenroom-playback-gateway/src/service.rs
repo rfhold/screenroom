@@ -25,6 +25,8 @@ use std::{
 use tokio::sync::{Mutex, RwLock, Semaphore};
 use tonic::{Request, Response, Status};
 
+mod history;
+
 /// How long a new session waits for the same title's last one to close. Clients
 /// give up after 15 seconds, and the session itself takes a few to create.
 const CLOSING_WAIT: Duration = Duration::from_secs(8);
@@ -60,6 +62,7 @@ pub struct PlaybackService {
     pub(crate) ownership: Option<Arc<crate::runtime::RuntimeOwnership>>,
     pub(crate) controls: Arc<Semaphore>,
     pub(crate) owned_tasks: Arc<crate::owned::OwnedTasks>,
+    history: Arc<history::Queue>,
     owned_operation: Option<crate::owned::OperationSlot>,
 }
 
@@ -99,6 +102,7 @@ impl PlaybackService {
             ownership: None,
             controls: Arc::new(Semaphore::new(32)),
             owned_tasks: Default::default(),
+            history: Default::default(),
             owned_operation: None,
         })
     }
@@ -189,6 +193,14 @@ impl PlaybackService {
             .operation_receipt(operation)
             .await
             .map_err(records::database)?;
+        // Cleanup can turn an expired session into a stopped one. Check the
+        // current session before restoring the original ready snapshot.
+        if operation.kind == "create"
+            && operation.status == "confirmed"
+            && !matches!(session.state.as_str(), "ready" | "playing" | "paused")
+        {
+            return Err(Status::failed_precondition("session_expired"));
+        }
         if let Some(snapshot) = operation.result.as_ref().and_then(|r| r.get("snapshot")) {
             if (matches!(operation.kind.as_str(), "create" | "update")
                 || operation.status == "failed")
@@ -908,98 +920,41 @@ impl PlaybackService {
             .await
             .get(&(id, request.transport_revision))
             .cloned();
-        let heartbeat_local = request.kind == 6
-            && runtime
-                .as_ref()
-                .is_some_and(|r| r.negotiated.method == provider::PlaybackMethod::DirectPlay);
-        let reservation = if heartbeat_local {
-            self.repository
-                .heartbeat_recorded(
-                    &authority,
-                    request.sequence,
-                    request.transport_revision,
-                    &event,
-                )
-                .await
-        } else {
-            self.repository
-                .reserve_event(
-                    &authority,
-                    request.sequence,
-                    request.transport_revision,
-                    &event,
-                )
-                .await
-        }
-        .map_err(records::database)?;
+        let reservation = self
+            .repository
+            .accept_event(
+                &authority,
+                request.sequence,
+                request.transport_revision,
+                &event,
+            )
+            .await
+            .map_err(records::database)?;
         let receipt = match &reservation {
             Reservation::New(op) | Reservation::Replay(op) => Some(op.clone()),
             _ => None,
         };
-        if let Reservation::New(operation) = reservation {
-            self.own(&operation);
-            if !heartbeat_local {
-                let session = self
-                    .repository
-                    .get(&authority)
-                    .await
-                    .map_err(records::database)?;
-                let Some(runtime) = runtime else {
-                    self.fail(&operation, false, 9).await;
-                    return Err(Status::failed_precondition("session_expired"));
-                };
-                if request.kind == 1
-                    && self
-                        .repository
-                        .orchestration_history(&operation)
-                        .await
-                        .map_err(records::database)?
-                        .0
-                {
-                    self.fail(&operation, false, 10).await;
-                    return Err(Status::already_exists("operation_conflict"));
-                }
-                let (_, _, fence, adapter) = self.assembly(&session, &operation).await?;
-                let run = async {
-                    if request.kind == 6 {
-                        adapter
-                            .ping_encoding(&runtime.auth, &runtime.negotiated)
-                            .await
+        if let Reservation::New(operation) = reservation
+            && let Some(runtime) = runtime
+        {
+            let report = if request.kind == 6 {
+                None
+            } else {
+                Some(provider::PlaybackReport {
+                    kind: if request.kind == 1 {
+                        provider::ReportKind::Start
                     } else {
-                        adapter
-                            .report(
-                                &runtime.auth,
-                                &runtime.negotiated,
-                                provider::PlaybackReport {
-                                    kind: if request.kind == 1 {
-                                        provider::ReportKind::Start
-                                    } else {
-                                        provider::ReportKind::Progress
-                                    },
-                                    position: v::position(&request.position_ms).unwrap(),
-                                    paused: request.paused,
-                                    muted: request.muted,
-                                    volume: request.volume,
-                                },
-                            )
-                            .await
-                    }
-                };
-                match tokio::time::timeout(Duration::from_secs(10), run).await {
-                    Ok(Ok(())) => self
-                        .repository
-                        .finish_recorded(
-                            &operation,
-                            Outcome::Confirmed(&json!({})),
-                            if request.paused { "paused" } else { "playing" },
-                        )
-                        .await
-                        .map_err(records::database)?,
-                    _ => {
-                        self.fail(&operation, fence.dispatched.load(Ordering::Acquire), 12)
-                            .await
-                    }
-                }
+                        provider::ReportKind::Progress
+                    },
+                    position: v::position(&request.position_ms)?,
+                    paused: request.paused,
+                    muted: request.muted,
+                    volume: request.volume,
+                })
+            };
+            if report.is_some() || runtime.negotiated.method != provider::PlaybackMethod::DirectPlay
+            {
+                self.defer(current, operation, runtime, report).await;
             }
         }
         let session = if let Some(operation) = receipt {
@@ -1036,15 +991,12 @@ impl PlaybackService {
         let body = json!({"position_ms":v::position(&request.position_ms)?.decimal(),"reason":request.stop_reason});
         let reservation = self
             .repository
-            .reserve(
+            .accept_stop(
                 &authority,
-                db::Mutation::Stop {
-                    request_id: v::uuid(&request.request_id)?,
-                    final_sequence: request.final_sequence,
-                },
+                v::uuid(&request.request_id)?,
+                request.final_sequence,
                 request.transport_revision,
                 &body,
-                true,
             )
             .await
             .map_err(records::database)?;
@@ -1053,42 +1005,25 @@ impl PlaybackService {
             _ => None,
         };
         if let Reservation::New(operation) = reservation {
-            self.own(&operation);
             let runtime = self
                 .transports
                 .write()
                 .await
                 .remove(&(id, request.transport_revision));
-            let Some(runtime) = runtime else {
-                self.fail(&operation, false, 9).await;
-                return self.view(user, id, &request.control_capability).await;
-            };
-            let (_, _, fence, adapter) = self.assembly(&session, &operation).await?;
-            match tokio::time::timeout(
-                Duration::from_secs(10),
-                adapter.report(
-                    &runtime.auth,
-                    &runtime.negotiated,
-                    provider::PlaybackReport {
+            if let Some(runtime) = runtime {
+                self.defer(
+                    session,
+                    operation,
+                    runtime,
+                    Some(provider::PlaybackReport {
                         kind: provider::ReportKind::Stopped,
                         position: v::position(&request.position_ms)?,
                         paused: false,
                         muted: false,
                         volume: 1.0,
-                    },
-                ),
-            )
-            .await
-            {
-                Ok(Ok(())) => self
-                    .repository
-                    .finish_recorded(&operation, Outcome::Confirmed(&json!({})), "stopping")
-                    .await
-                    .map_err(records::database)?,
-                _ => {
-                    self.fail(&operation, fence.dispatched.load(Ordering::Acquire), 12)
-                        .await
-                }
+                    }),
+                )
+                .await;
             }
         }
         if let Some(operation) = receipt {
