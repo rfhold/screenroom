@@ -2,15 +2,16 @@
 
 [`infra/pulumi/`](../infra/pulumi/) defines the private backend and Web SPA for two Pantheon stacks. The local Compose workflow remains separate. This deployment excludes the static website and native packages.
 
-| Stack | Namespace | HTTPS host | Pipeline |
+| Stack | Namespace | HTTPS host | Homelab route after cutover |
 | --- | --- | --- | --- |
 | `preview` | `screenroom-preview` | `preview-screenroom.holdenitdown.net` | Push to `main` |
-| `prod` | `screenroom` | `screenroom.holdenitdown.net` | Signed `vMAJOR.MINOR.PATCH` tag |
+| `prod` | `screenroom` | `screenroom.holdenitdown.net` | None. Production requires a separate launch decision. |
 
-The [Tekton pipelines](../.tekton/) use the shared BuildKit, manifest, promotion, and Pulumi tasks. Preview builds six images in parallel for `amd64` and `arm64`, then deploys their digests together. Production promotes the same revision digests without a rebuild. The tag must name an ancestor of `main` and match the workspace version.
-Run behavioral checks on the candidate revision before merge or release. Keep those checks outside the deployment pipelines.
+The [Tekton pipelines](../.tekton/) publish images only. Preview builds six images in parallel for `amd64` and `arm64`. A signed `vMAJOR.MINOR.PATCH` tag promotes the same revision digests without a rebuild. The tag must name an ancestor of `main` and match the workspace version.
+Run behavioral checks on the candidate revision before merge or release. Keep those checks outside the publication pipelines.
 
-Use the shared Pulumi backend and deployment task. The task expects the stack state record to exist, as it does for sibling projects. For a manual preview, pass `--config` for each immutable image: `catalogImage`, `userImage`, `workerImage`, `playbackGatewayImage`, `indexOperatorImage`, and `webImage`.
+Both pipelines report full digest references in the compact JSON string `published-images`: `catalogImage`, `userImage`, `workerImage`, `playbackGatewayImage`, `indexOperatorImage`, and `webImage`.
+After cutover, Homelab verifies the current `main` publication and runs Pulumi for `screenroom/preview` only. Keep `infra/pulumi` for rollback verification.
 
 The shared HTTPS Gateway terminates TLS and routes catalog, user, playback, and operator RPCs over h2c. The worker has no Gateway route. Envoy and `/__screenroom_instance` belong to local Compose.
 
@@ -22,8 +23,8 @@ The same host serves the [Web SPA](../apps/web/) at `/` and supports direct navi
 - Verify the Ceph storage classes, S3 endpoint, artwork permissions, backup operation, and recovery procedure.
 - Verify that the PostgreSQL 18 system image supplies `vector`, `pg_trgm`, and Barman.
 - Verify the Gateway listener, DNS, certificate, trusted-network boundary, and Gateway log settings. The backend accepts public-port traffic from the `ingress` namespace. Verify native gRPC, gRPC-Web, artwork, and media range requests. Keep authorization headers and OIDC callback queries out of access logs. Local mode requires a trusted network.
-- Confirm Pipelines as Code registration, signer custody, registry authorization, and Pulumi state privileges. The release verifier uses Homelab's General CI image and expects a `screenroom-release-trusted-signers` Secret with `signing-key.asc` in the CI namespace. Confirm serialized stack updates and stale-run handling. The shared Pulumi task skips preview, so inspect a manual stack preview before the first push or tag that triggers a deployment.
-- Both stacks use the shared Homelab deploy task and its `tekton-cluster-kubeconfig`, like the sibling repositories.
+- Confirm Pipelines as Code registration, signer custody, and registry authorization. The release verifier uses Homelab's General CI image and expects a `screenroom-release-trusted-signers` Secret with `signing-key.asc` in the CI namespace.
+- Verify Homelab's deployment privileges, stack serialization, and stale-run checks. Review a separately authorized Homelab preview before the first apply. Keep deployment credentials out of the app pipelines.
 
 ## Backup and restore
 

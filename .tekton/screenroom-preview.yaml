@@ -3,15 +3,10 @@ kind: PipelineRun
 metadata:
   name: screenroom-preview
   annotations:
-    pipelinesascode.tekton.dev/task: "[https://git.holdenitdown.net/rfhold/homelab/raw/commit/c4534af343b43fb0ae60f8772dbbaa9922ac004b/src/components/tekton-tasks/service-build-v1.yaml, https://git.holdenitdown.net/rfhold/homelab/raw/commit/c4534af343b43fb0ae60f8772dbbaa9922ac004b/src/components/tekton-tasks/service-manifest-v1.yaml, https://git.holdenitdown.net/rfhold/homelab/raw/commit/dd9fb85475775bc68b751aad9bf5d4c66c718d48/src/components/tekton-tasks/service-pulumi-up-v1.yaml]"
+    pipelinesascode.tekton.dev/task: "[https://git.holdenitdown.net/rfhold/homelab/raw/branch/main/src/components/tekton-tasks/service-build-v1.yaml, https://git.holdenitdown.net/rfhold/homelab/raw/branch/main/src/components/tekton-tasks/service-manifest-v1.yaml]"
     pipelinesascode.tekton.dev/on-cel-expression: 'event == "push" && target_branch in ["main", "refs/heads/main"]'
     pipelinesascode.tekton.dev/max-keep-runs: "2"
 spec:
-  taskRunSpecs:
-    - pipelineTaskName: deploy-preview
-      podTemplate:
-        nodeSelector:
-          kubernetes.io/arch: amd64
   timeouts:
     pipeline: 2h0m0s
   params:
@@ -22,6 +17,10 @@ spec:
     - name: base-image
       value: '{{ CONTAINER_REGISTRY }}/{{ repo_owner }}/screenroom'
   pipelineSpec:
+    results:
+      - name: published-images
+        type: string
+        value: '$(tasks.report-images.results.images)'
     params:
       - name: repo-url
         type: string
@@ -340,25 +339,23 @@ spec:
           - name: sources
             value: '[{"arch":"amd64","image":"$(tasks.web-amd64.results.image)"},{"arch":"arm64","image":"$(tasks.web-arm64.results.image)"}]'
 
-      - name: deploy-preview
-        runAfter: [catalog-manifest, user-manifest, worker-manifest, playback-gateway-manifest, index-operator-manifest, web-manifest]
-        taskRef: {name: service-pulumi-up-v1}
+      - name: report-images
         params:
-          - {name: source-subdir, value: infra/pulumi}
-          - {name: stack, value: preview}
-          - name: image-config
-            value: >-
-              {"catalogImage":"$(tasks.catalog-manifest.results.image)",
-              "userImage":"$(tasks.user-manifest.results.image)",
-              "workerImage":"$(tasks.worker-manifest.results.image)",
-              "playbackGatewayImage":"$(tasks.playback-gateway-manifest.results.image)",
-              "indexOperatorImage":"$(tasks.index-operator-manifest.results.image)",
-              "webImage":"$(tasks.web-manifest.results.image)"}
-          - {name: authentik-enabled, value: "false"}
-          - {name: grafana-enabled, value: "false"}
-          - {name: openbao-enabled, value: "false"}
-        workspaces:
-          - {name: source, workspace: source}
+          - name: images
+            value: '{"catalogImage":"$(tasks.catalog-manifest.results.image)","userImage":"$(tasks.user-manifest.results.image)","workerImage":"$(tasks.worker-manifest.results.image)","playbackGatewayImage":"$(tasks.playback-gateway-manifest.results.image)","indexOperatorImage":"$(tasks.index-operator-manifest.results.image)","webImage":"$(tasks.web-manifest.results.image)"}'
+        taskSpec:
+          params:
+            - { name: images, type: string }
+          results:
+            - { name: images, type: string }
+          steps:
+            - name: report
+              image: docker.io/alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26
+              env:
+                - { name: IMAGES, value: $(params.images) }
+              script: |
+                #!/bin/sh
+                printf %s "$IMAGES" > "$(results.images.path)"
   workspaces:
     - name: source
       volumeClaimTemplate:
