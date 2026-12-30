@@ -12,7 +12,13 @@ esac
 need xcodegen xcodebuild
 cd "$root/apps/apple"
 
-if [[ $action == package ]]; then
+derived="build/release-$target"
+if [[ $action == ci ]]; then
+    [[ $target == ios || $target == tvos ]] || die 'CI requires a device target'
+    export SCREENROOM_CORE_PROFILE=release
+    export SCREENROOM_APPLE_TARGETS="aarch64-apple-$target"
+    derived="$root/target/xcode/$target"
+elif [[ $action == package ]]; then
     export SCREENROOM_CORE_PROFILE=release
     export SCREENROOM_APPLE_TARGETS='aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-tvos'
 fi
@@ -24,7 +30,7 @@ case "$action" in
         if [[ $action == check ]]; then action=analyze; fi
         exec xcodebuild "${args[@]}" -destination "generic/platform=$platform" \
             -derivedDataPath "build/cli-$target" "$action" ;;
-    package) ;;
+    package|ci) ;;
     *) die "unknown Apple action: $action" ;;
 esac
 
@@ -53,7 +59,7 @@ if [[ $target == macos ]]; then
     fi
 fi
 xcodebuild "${args[@]}" -configuration Release -destination "generic/platform=$platform" \
-    -derivedDataPath "build/release-$target" -archivePath "$archive" \
+    -derivedDataPath "$derived" -archivePath "$archive" \
     "ARCHS=$archs" ONLY_ACTIVE_ARCH=NO "MARKETING_VERSION=$version" "CURRENT_PROJECT_VERSION=$build" archive
 app="$archive/Products/Applications/Screenroom.app"
 if [[ $target == macos ]]; then

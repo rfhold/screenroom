@@ -99,6 +99,18 @@ It rejects other Linux architectures and defaults to NDK `29.0.14206865`.
 The default SDK root is `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux.
 The shell guides define their packaging steps and toolchain requirements.
 
+### Unsigned native CI builds
+
+The worker reads [`.build.yaml`](../.build.yaml) and runs `just ci PLATFORM` in a fresh checkout.
+It supplies `BUILD_PLATFORM`, `BUILD_VERSION`, `BUILD_NUMBER`, `BUILD_REVISION` and an empty absolute `BUILD_OUTPUT_DIR`.
+Keep a separate persistent `target/` per platform for Cargo, generated bindings and Gradle or Xcode caches.
+
+- `android` and `android-tv` use the [Android image](../packaging/android/Dockerfile) under rootless Docker on x86-64 Linux. Each unsigned APK includes ARM64 and x86-64 libraries. The version name retains the optional `-rc.N` suffix.
+- `ios` and `tvos` require macOS, Xcode with both device and simulator SDKs, XcodeGen 2.44.1 or later, Python 3 and rustup. Install the corresponding stable `aarch64-apple-ios` or `aarch64-apple-tvos` target. The preparation script also checks nightly Rust. Each ZIP contains an unsigned `Screenroom.xcarchive` with numeric marketing version and build number.
+
+[The recipe](../packaging/ci.sh) writes one `screenroom-PLATFORM-VERSION-BUILD.apk` or `screenroom-PLATFORM-VERSION-BUILD.xcarchive.zip` file.
+Signing and publication happen separately. Local `just package` still reads `packaging/release.env`.
+
 ## Configuration and models
 
 Create one core `Client` with an explicit `ClientConfig`:

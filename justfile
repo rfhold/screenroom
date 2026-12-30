@@ -7,6 +7,9 @@ build target:
 check target:
     bash packaging/build.sh check {{ quote(target) }}
 
+ci platform:
+    bash packaging/ci.sh {{ quote(platform) }}
+
 [positional-arguments]
 backend action *args:
     bash scripts/backend.sh "$@"

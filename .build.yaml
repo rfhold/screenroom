@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "application": "screenroom",
+  "platforms": {
+    "android": {
+      "environment": "android",
+      "dockerfile": "packaging/android/Dockerfile",
+      "artifacts": ["screenroom-android-[0-9]*.apk"],
+      "cache": ["cargo", "rust-target", "gradle"]
+    },
+    "android-tv": {
+      "environment": "android",
+      "dockerfile": "packaging/android/Dockerfile",
+      "artifacts": ["screenroom-android-tv-*.apk"],
+      "cache": ["cargo", "rust-target", "gradle"]
+    },
+    "ios": {
+      "environment": "xcode",
+      "artifacts": ["screenroom-ios-*.xcarchive.zip"],
+      "cache": ["cargo", "rust-target", "xcode"]
+    },
+    "tvos": {
+      "environment": "xcode",
+      "artifacts": ["screenroom-tvos-*.xcarchive.zip"],
+      "cache": ["cargo", "rust-target", "xcode"]
+    }
+  }
+}
