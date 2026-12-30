@@ -61,7 +61,7 @@ spec:
                 git checkout --detach "$REVISION"
                 test "$(git rev-parse HEAD)" = "$REVISION"
                 status=0
-                git grep -q -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}' -- infra/pulumi docker/backend crates migrations .tekton apps/web || status=$?
+                git grep -q -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}' -- docker/backend crates migrations .tekton apps/web || status=$?
                 test "$status" -eq 1 || { echo "private material scan did not pass" >&2; exit 1; }
           params:
             - name: repo-url

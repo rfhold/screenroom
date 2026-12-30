@@ -1,8 +1,8 @@
 # Pantheon deployment
 
-[`infra/pulumi/`](../infra/pulumi/) defines the private backend and Web SPA for two Pantheon stacks. The local Compose workflow remains separate. This deployment excludes the static website and native packages.
+Homelab's `programs/screenroom` defines the private backend and Web SPA for two Pantheon stacks. The local Compose workflow remains separate. This deployment excludes the static website and native packages.
 
-| Stack | Namespace | HTTPS host | Homelab route after cutover |
+| Stack | Namespace | HTTPS host | Homelab route |
 | --- | --- | --- | --- |
 | `preview` | `screenroom-preview` | `preview-screenroom.holdenitdown.net` | Push to `main` |
 | `prod` | `screenroom` | `screenroom.holdenitdown.net` | None. Production requires a separate launch decision. |
@@ -11,7 +11,7 @@ The [Tekton pipelines](../.tekton/) publish images only. Preview builds six imag
 Run behavioral checks on the candidate revision before merge or release. Keep those checks outside the publication pipelines.
 
 Both pipelines report full digest references in the compact JSON string `published-images`: `catalogImage`, `userImage`, `workerImage`, `playbackGatewayImage`, `indexOperatorImage`, and `webImage`.
-After cutover, Homelab verifies the current `main` publication and runs Pulumi for `screenroom/preview` only. Keep `infra/pulumi` for rollback verification.
+Homelab verifies the current `main` publication and runs Pulumi for `screenroom/preview` only. Verify rollback in Homelab.
 
 The shared HTTPS Gateway terminates TLS and routes catalog, user, playback, and operator RPCs over h2c. The worker has no Gateway route. Envoy and `/__screenroom_instance` belong to local Compose.
 
@@ -70,4 +70,4 @@ Use a request's W3C trace ID to find the trace in Tempo. Use `service.name` and 
 
 ## Local verification
 
-From `infra/pulumi/`, run `bun install --frozen-lockfile` and `bun run build`. The build type-checks the Pulumi program without contacting Kubernetes. It does not validate backup compatibility, media transport, or provider acceptance on Pantheon.
+Run `python3 scripts/backend-packaging-tests.py` with PyYAML from the repository root. The test checks preview and release publication for all six images. Verify the Pulumi program separately in Homelab.

@@ -33,7 +33,7 @@ def image_result(task):
 
 
 class Packaging(unittest.TestCase):
-    def test_explicit_images_match_across_preview_release_and_pulumi(self):
+    def test_explicit_images_match_across_preview_and_release(self):
         preview, preview_result = pipeline('preview')
         release, release_result = pipeline('release')
         promoted = json.loads(params(release['promote-release'])['images'])
@@ -41,12 +41,14 @@ class Packaging(unittest.TestCase):
         preview_result = params(preview['report-images'])['images']
         published = json.loads(preview_result)
         self.assertEqual(preview_result, json.dumps(published, separators=(',', ':')))
-        pulumi = (ROOT / 'infra/pulumi/index.ts').read_text()
-        components = pulumi.split('const components = {', 1)[1].split('} as const;', 1)[0]
-        roles = dict(re.findall(r'^\s*"?([\w-]+)"?: "(\w+Image)",$', components, re.M))
-        self.assertEqual(set(roles), {'catalog', 'user', 'worker', 'playback-gateway', 'index-operator'})
-        self.assertIn('config.require("webImage")', pulumi)
-        roles['web'] = 'webImage'
+        roles = {
+            'catalog': 'catalogImage',
+            'user': 'userImage',
+            'worker': 'workerImage',
+            'playback-gateway': 'playbackGatewayImage',
+            'index-operator': 'indexOperatorImage',
+            'web': 'webImage',
+        }
         self.assertEqual(set(published), set(roles.values()))
         self.assertCountEqual((entry['key'] for entry in promoted), roles.values())
         self.assertEqual(release['promote-release']['runAfter'], ['validate-release'])
