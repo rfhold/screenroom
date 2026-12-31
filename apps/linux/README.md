@@ -170,6 +170,9 @@ The headless library target tests presentation, navigation, pagination, timeline
 The player places ten-second skips around Play/Pause below the dotted timeline. Hover or focus the timeline to see a timestamp. Wider windows show volume beside mute and a shortcut to subtitles. Playback settings always offer volume, audio and subtitle choices, including Off. Fullscreen sits at the right end of the transport row.
 One press of **Play** or **Resume** starts fullscreen playback in the main window.
 Dots indicate a wait for video. Screen readers receive the status “Loading video”.
+Pause becomes available once playback starts and stays available during a reconnect.
+Skips, track changes and timeline input require a picture from the current stream.
+Back, Escape and Backspace remain available during startup and recovery.
 Controls fade after three idle seconds of playback, even after keyboard or remote navigation.
 Each key restarts the timer. Focus returns to the video before controls disappear.
 Pause, open menus, timeline drags, and errors keep controls visible.
@@ -186,7 +189,12 @@ Decoded frames stay in GPU buffers up to the screen. The diagnostics line and th
 
 **Quality** in Settings and the player offers Auto, Original, 4K, 1080p and 720p, as the [playback contract](../../docs/playback.md#native-capabilities-and-quality) defines them. The choice lasts for this session.
 A server without this feature shows a short note instead.
-On a read interruption, early end or converted video startup timeout, the player can reconnect once to the same stream, keeping the logical position and pause state. If the original still fails or shows no picture within 20 seconds, the player requests one conversion and preserves the position.
+Each stream gets a fresh `playbin3`, bus and video sink. The player waits for preroll before it selects streams.
+Direct HTTP reads time out after eight seconds. The player checks for a picture within 20 seconds of local startup.
+It also checks for a fresh picture within eight seconds of a local seek or ten seconds during continuous playback.
+Pause and timeline previews suspend the continuous playback check. Heartbeats keep the last confirmed position until a new picture arrives.
+After a read interruption, early end or converted video timeout, the player can reconnect once at the last confirmed position.
+If the original fails or times out, the player requests one conversion at that position. Both paths preserve the pause state.
 Screen readers announce this attempt.
 The player buffers up to 20 seconds or 128 MiB. It pauses when little is left and resumes by itself.
 
@@ -223,7 +231,8 @@ Heartbeats run every 15 seconds. Progress reports run every 10 seconds while pla
 Transport offsets apply once; backward seeks preserve event sequence order.
 The seek slider spans zero through the logical duration.
 A target before the current transport offset requests a new gateway timeline at that exact logical position.
-The player preserves that target for exact retries. Until the seek succeeds, recovery and final stop reports use the last confirmed position.
+The player preserves that target for exact retries. A local seek requires a stable pipeline and a picture from the matching GStreamer segment.
+Until the seek succeeds, recovery and final stop reports use the last confirmed position.
 
 Native playback requires a gateway media endpoint and a Jellyfin profile link for the active personal or household history. When the server reports a changed profile revision, the app stops playback and discards personal views, artwork and navigation history.
 Source support does not prove Linux runtime, codec, subtitle synchronization, or live-provider acceptance.

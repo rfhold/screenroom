@@ -933,6 +933,27 @@ fn creation_failure_message(error: &core::ClientError) -> &'static str {
     }
 }
 
+fn update_failure_message(error: &core::ClientError, uncertain: &'static str) -> &'static str {
+    match error {
+        core::ClientError::Playback { code } => crate::playback_state::failure_message(code),
+        _ => uncertain,
+    }
+}
+
+#[test]
+fn capacity_is_distinct_from_an_uncertain_update() {
+    let error = core::ClientError::Playback {
+        code: core::PlaybackErrorCode::CapacityExhausted,
+    };
+    let capacity = "Too many videos are playing. Close the player and try later.";
+    assert_eq!(creation_failure_message(&error), capacity);
+    assert_eq!(update_failure_message(&error, "Check playback."), capacity);
+    assert_eq!(
+        update_failure_message(&core::ClientError::PlaybackUncertain, "Check playback."),
+        "Check playback."
+    );
+}
+
 fn missing_playback_user(error: &core::ClientError) -> bool {
     matches!(error, core::ClientError::InvalidArgument { reason } if reason == "requires an explicit local user_id")
 }
@@ -1123,9 +1144,12 @@ async fn control(
                         session = response.session;
                         update = None;
                     }
-                    Err(_) => {
+                    Err(error) => {
                         failed = true;
-                        message = "Couldn’t confirm the playback change. Check playback in settings before retrying.";
+                        message = update_failure_message(
+                            &error,
+                            "Couldn’t confirm the playback change. Check playback in settings before retrying.",
+                        );
                     }
                 }
             }
@@ -1140,9 +1164,12 @@ async fn control(
                             session = response.session;
                             update = None;
                         }
-                        Err(_) => {
+                        Err(error) => {
                             failed = true;
-                            message = "Couldn’t confirm the retry. Check playback in settings or close the player.";
+                            message = update_failure_message(
+                                &error,
+                                "Couldn’t confirm the retry. Check playback in settings or close the player.",
+                            );
                         }
                     }
                 }
@@ -1349,7 +1376,8 @@ pub struct Player {
     previous_focus: Option<gtk::glib::WeakRef<gtk::Widget>>,
     was_fullscreen: bool,
     previous_title: Option<gtk::glib::GString>,
-    media: Media,
+    media: RefCell<Rc<Media>>,
+    startup: Instant,
     status: gtk::Label,
     elapsed: dots::Digits,
     time: gtk::Label,
@@ -1361,6 +1389,7 @@ pub struct Player {
     retry_update: gtk::Button,
     fallback: gtk::Button,
     play: gtk::Button,
+    skips: [gtk::Button; 2],
     stage: gtk::Overlay,
     header: gtk::Revealer,
     footer: gtk::Revealer,
@@ -1392,7 +1421,8 @@ pub struct Player {
     allow_update: Cell<bool>,
     closed: Cell<bool>,
     started: Cell<bool>,
-    first_frame: Rc<Cell<bool>>,
+    first_frame: Cell<bool>,
+    playing_state: Cell<bool>,
     paused: Cell<bool>,
     seeking: Cell<bool>,
     /// A jump asked for while another step was still under way.
@@ -1406,7 +1436,8 @@ pub struct Player {
     failed_during_report: Cell<bool>,
     /// Waiting for the network with playback held.
     buffering: Cell<bool>,
-    preroll_ticks: Cell<u32>,
+    last_frame: Cell<u64>,
+    timing: VideoTiming,
     quality: RefCell<core::PlaybackQuality>,
     /// Audio switched inside the original file, unknown to the server until the next change.
     local_audio: RefCell<Option<String>>,
@@ -1493,7 +1524,7 @@ fn video_size(video: &gtk::GraphicsOffload) -> (gtk::Overlay, gtk::Box) {
 
 impl Player {
     pub fn activity(&self) -> Option<core::DeviceAction> {
-        if self.closed.get() || self.denied.get() || !self.attached.get() {
+        if !self.ready() {
             return None;
         }
         let session_id = self.session.borrow().as_ref()?.session_id.clone();
@@ -1531,12 +1562,7 @@ impl Player {
             self.close("player_exit");
             return true;
         }
-        if !remote_ready(
-            self.attached.get(),
-            self.preroll.get() && action.operation == "seek",
-            self.busy.get(),
-            self.scrubbing.get() || self.seeking.get(),
-        ) {
+        if !self.can_pause() || self.scrubbing.get() {
             return false;
         }
         match action.operation.as_str() {
@@ -1547,7 +1573,7 @@ impl Player {
                 }
                 self.paused.get() == paused && self.session_matches(&action.session_id)
             }
-            "seek" => {
+            "seek" if self.ready() => {
                 self.seek_to(action.position_ms.into());
                 true
             }
@@ -1555,16 +1581,16 @@ impl Player {
         }
     }
 }
-fn remote_ready(attached: bool, early_seek: bool, busy: bool, interacting: bool) -> bool {
-    attached && !early_seek && !busy && !interacting
+fn transport_ready(attached: bool, started: bool, preroll: bool, frames: u64) -> bool {
+    attached && started && !preroll && frames > 0
 }
 #[test]
-fn defer_remote_changes_during_transport_changes_and_seeks_during_preroll() {
-    assert!(!remote_ready(true, true, false, false));
-    assert!(!remote_ready(true, false, true, false));
-    assert!(!remote_ready(true, false, false, true));
-    assert!(!remote_ready(false, false, false, false));
-    assert!(remote_ready(true, false, false, false));
+fn transport_input_requires_a_picture_from_the_current_stream() {
+    assert!(!transport_ready(false, true, false, 42));
+    assert!(!transport_ready(true, false, false, 1));
+    assert!(!transport_ready(true, true, true, 1));
+    assert!(!transport_ready(true, true, false, 0));
+    assert!(transport_ready(true, true, false, 1));
 }
 
 fn pipeline_state(paused: bool, buffering: bool) -> gst::State {
@@ -1821,8 +1847,102 @@ fn embedded_audio_is_found_by_its_place_among_audio_tracks() {
     assert_eq!(requested, Some(1));
 }
 
-/// Seconds an original file may take to show its first frame.
-const ORIGINAL_START_LIMIT: u32 = 20;
+fn video_timeout(preroll: bool, seeking: bool, held: bool, elapsed: Duration) -> bool {
+    let seconds = if preroll {
+        20
+    } else if seeking {
+        8
+    } else if held {
+        return false;
+    } else {
+        10
+    };
+    elapsed >= Duration::from_secs(seconds)
+}
+
+struct VideoTiming {
+    watchdog: Cell<Instant>,
+    picture: Cell<Option<Instant>>,
+    observed: Cell<bool>,
+}
+
+impl VideoTiming {
+    fn new(now: Instant) -> Self {
+        Self {
+            watchdog: Cell::new(now),
+            picture: Cell::new(None),
+            observed: Cell::new(false),
+        }
+    }
+
+    fn reset(&self, now: Instant) {
+        self.watchdog.set(now);
+        self.picture.set(None);
+    }
+
+    fn advance(&self, now: Instant, fresh: bool, held: bool) {
+        if fresh || held {
+            self.watchdog.set(now);
+        }
+        if fresh {
+            self.picture.set(Some(now));
+            self.observed.set(false);
+        }
+    }
+
+    fn recent(&self, now: Instant) -> bool {
+        self.picture
+            .get()
+            .is_some_and(|picture| now.duration_since(picture) <= Duration::from_secs(2))
+    }
+
+    fn take_observation(&self, now: Instant) -> bool {
+        self.recent(now) && !self.observed.replace(true)
+    }
+
+    fn report(&self, now: Instant, ticks: u64, paused: bool, scrub: bool) -> Option<Event> {
+        if paused || scrub || self.recent(now) {
+            periodic_report(ticks, paused, scrub)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn pause_suspends_the_watchdog_without_authorizing_audio_only_progress() {
+    let start = Instant::now();
+    let timing = VideoTiming::new(start);
+    let mut timeline = Timeline::new(0, 5000, Some(60000));
+    timing.advance(start, true, false);
+    assert!(timing.take_observation(start));
+    timeline.observe(5100);
+    assert!(!timing.take_observation(start + Duration::from_millis(200)));
+    let pause = start + Duration::from_secs(5);
+    timing.advance(pause, false, true);
+    let exit = start + Duration::from_secs(30);
+    timing.advance(exit, false, true);
+    assert_eq!(timing.watchdog.get(), exit);
+    assert!(!timing.recent(exit));
+    assert_eq!(timing.report(exit, 30, true, false), Some(Event::Heartbeat));
+    if timing.take_observation(exit) {
+        timeline.observe(10100);
+    }
+    assert_eq!(timeline.freeze(), 5100);
+    assert_eq!(timing.report(exit, 40, false, false), None);
+    timing.advance(exit, true, false);
+    assert!(timing.take_observation(exit));
+}
+
+#[test]
+fn a_seek_or_start_has_a_deadline_even_when_paused() {
+    let elapsed = Duration::from_secs;
+    assert!(!video_timeout(true, false, false, elapsed(19)));
+    assert!(video_timeout(true, false, true, elapsed(20)));
+    assert!(video_timeout(false, true, true, elapsed(8)));
+    assert!(!video_timeout(false, false, true, elapsed(120)));
+    assert!(video_timeout(false, false, false, elapsed(10)));
+}
 
 impl Player {
     #[allow(clippy::too_many_arguments)]
@@ -1855,13 +1975,6 @@ impl Player {
             eprintln!("Required GStreamer element unavailable: {element}");
             MISSING_COMPONENTS
         })?;
-        let first_frame = Rc::new(Cell::new(false));
-        let frame_seen = Rc::clone(&first_frame);
-        media.paintable.connect_invalidate_contents(move |frame| {
-            if frame.intrinsic_width() > 0 && !frame_seen.replace(true) {
-                core::record_playback_first_frame(startup.elapsed().as_millis() as u64);
-            }
-        });
         let caps = crate::media::capabilities();
         if !caps.mp4 || !caps.h264 || !caps.aac || !crate::media::has("souphttpsrc") {
             record_open(core::NativePlaybackFailure::MissingComponent);
@@ -1950,6 +2063,9 @@ impl Player {
         play.add_css_class("main-transport");
         let backward = icon_button("backward", "Back 10 seconds");
         let forward = icon_button("forward", "Forward 10 seconds");
+        for button in [&play, &backward, &forward] {
+            button.set_sensitive(false);
+        }
         let mute = gtk::ToggleButton::new();
         mute.set_child(Some(&dots::Icon::new("volume", 30)));
         mute.add_css_class("player-icon");
@@ -2032,6 +2148,7 @@ impl Player {
         let retry_create = menu_button("Retry playback");
         let retry_update = menu_button("Retry playback change");
         let fallback = menu_button("Try a compatible format");
+        fallback.set_sensitive(false);
         retry_create.set_visible(false);
         retry_update.set_visible(false);
         options.append(&check);
@@ -2084,7 +2201,8 @@ impl Player {
                 .map(|focus| focus.downgrade()),
             was_fullscreen: parent.is_fullscreen(),
             previous_title: parent.title(),
-            media,
+            media: RefCell::new(Rc::new(media)),
+            startup,
             status,
             elapsed,
             time,
@@ -2096,6 +2214,7 @@ impl Player {
             retry_update,
             fallback,
             play,
+            skips: [backward.clone(), forward.clone()],
             stage,
             header,
             footer,
@@ -2127,7 +2246,8 @@ impl Player {
             allow_update: Cell::new(false),
             closed: Cell::new(false),
             started: Cell::new(false),
-            first_frame,
+            first_frame: Cell::new(false),
+            playing_state: Cell::new(false),
             paused: Cell::new(false),
             seeking: Cell::new(false),
             jump: Cell::new(None),
@@ -2138,7 +2258,8 @@ impl Player {
             reloaded: Cell::new(false),
             failed_during_report: Cell::new(false),
             buffering: Cell::new(false),
-            preroll_ticks: Cell::new(0),
+            last_frame: Cell::new(0),
+            timing: VideoTiming::new(startup),
             quality: RefCell::new(quality),
             local_audio: RefCell::default(),
             entered_fullscreen: Cell::new(!parent.is_fullscreen()),
@@ -2245,7 +2366,9 @@ impl Player {
                 return gtk::glib::Propagation::Proceed;
             };
             if p.closed.get() {
-                if navigation::back(key, modifiers) || key == Key::AudioStop {
+                if navigation::back(key, modifiers)
+                    || matches!(key, Key::AudioStop | Key::BackSpace)
+                {
                     p.leave();
                     return Propagation::Stop;
                 }
@@ -2263,7 +2386,7 @@ impl Player {
             let hidden = !p.footer.reveals_child();
             idle_receipt(IdleRevealOrigin::Key, None, p.last_activity.get().elapsed());
             p.reveal();
-            if navigation::back(key, modifiers) {
+            if navigation::back(key, modifiers) || key == Key::BackSpace {
                 if p.scrubbing.get() {
                     p.finish_scrub(false);
                     return Propagation::Stop;
@@ -2300,7 +2423,11 @@ impl Player {
                     {
                         window.set_focus_visible(true);
                         if hidden {
-                            p.play.grab_focus();
+                            if !p.play.grab_focus()
+                                && let Some(back) = back_button.upgrade()
+                            {
+                                back.grab_focus();
+                            }
                             return Propagation::Stop;
                         }
                     }
@@ -2530,12 +2657,12 @@ impl Player {
                 p.finish_scrub(true);
                 return;
             }
-            if p.closed.get() || p.denied.get() || p.busy.get() || !p.attached.get() {
+            if !p.can_pause() {
                 return;
             }
             p.observe();
             if let Some(state) = toggle_pause(&p.paused, p.preroll.get(), p.buffering.get())
-                && p.media.pipeline.set_state(state).is_err()
+                && p.media().pipeline.set_state(state).is_err()
             {
                 p.media_error();
                 return;
@@ -2553,7 +2680,7 @@ impl Player {
         let weak = Rc::downgrade(&player);
         mute.connect_toggled(move |button| {
             if let Some(p) = weak.upgrade() {
-                p.media.pipeline.set_property("mute", button.is_active());
+                p.media().pipeline.set_property("mute", button.is_active());
                 if let Some(icon) = button.child().and_downcast::<dots::Icon>() {
                     icon.change(if button.is_active() {
                         "muted"
@@ -2567,7 +2694,7 @@ impl Player {
         let weak = Rc::downgrade(&player);
         volume.connect_value_changed(move |scale| {
             if let Some(p) = weak.upgrade() {
-                p.media.pipeline.set_property("volume", scale.value());
+                p.media().pipeline.set_property("volume", scale.value());
             }
         });
         let weak = Rc::downgrade(&player);
@@ -2601,38 +2728,17 @@ impl Player {
         });
         let weak = Rc::downgrade(&player);
         player.fallback.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
+            if let Some(p) = weak.upgrade()
+                && (p.ready() || p.denied.get())
+                && !p.seeking.get()
+                && p.allow_update.get()
+                && !p.busy.get()
+                && !p.fallback_used.get()
+            {
                 p.recovering.set(true);
                 p.recover();
             }
         });
-        let weak = Rc::downgrade(&player);
-        let guard = player
-            .media
-            .pipeline
-            .bus()
-            .ok_or_else(|| {
-                record_open(core::NativePlaybackFailure::Initialization);
-                eprintln!("GStreamer bus is unavailable");
-                PLAYER_UNAVAILABLE
-            })?
-            .add_watch_local(move |_, message| {
-                let Some(p) = weak.upgrade() else {
-                    return gtk::glib::ControlFlow::Break;
-                };
-                p.bus(message);
-                if p.closed.get() {
-                    gtk::glib::ControlFlow::Break
-                } else {
-                    gtk::glib::ControlFlow::Continue
-                }
-            })
-            .map_err(|_| {
-                record_open(core::NativePlaybackFailure::Initialization);
-                eprintln!("GStreamer bus could not be attached");
-                PLAYER_UNAVAILABLE
-            })?;
-        player.watch.replace(Some(guard));
         let weak = Rc::downgrade(&player);
         let timer = gtk::glib::timeout_add_local(Duration::from_secs(1), move || {
             let Some(p) = weak.upgrade() else {
@@ -2650,6 +2756,7 @@ impl Player {
             let Some(p) = weak.upgrade() else {
                 return gtk::glib::ControlFlow::Break;
             };
+            p.refresh_video();
             if p.scrubbing.get() {
                 p.preview_scrub();
             } else if let Some(target) = p.jump.get() {
@@ -2755,7 +2862,7 @@ impl Player {
             // Background progress reports must not reveal idle controls.
             busy: self.recovering.get() || self.busy.get() && !self.attached.get(),
             blocked: self.denied.get(),
-            preparing: self.preroll.get() || !self.started.get() || !self.attached.get(),
+            preparing: !self.ready() || self.seeking.get(),
             scrubbing: self.scrubbing.get(),
             menu: self.menu.is_visible(),
         };
@@ -2796,7 +2903,8 @@ impl Player {
         self.feedback_icon.set_visible(feedback == Feedback::Error);
         self.status.set_visible(feedback == Feedback::Error);
         self.feedback.set_visible(feedback != Feedback::None);
-        self.check.set_visible(self.denied.get());
+        self.check
+            .set_visible(self.denied.get() && self.session.borrow().is_some());
         if let Some(icon) = self.play.child().and_downcast::<dots::Icon>() {
             icon.change(if self.paused.get() { "play" } else { "pause" });
         }
@@ -2819,7 +2927,7 @@ impl Player {
     }
 
     fn refresh_overlays(&self) {
-        self.media.refresh_captions();
+        self.media().refresh_captions();
         let lowered = if self.header.reveals_child() {
             self.header.height() + 8
         } else {
@@ -2833,14 +2941,14 @@ impl Player {
         } else {
             40
         };
-        if self.media.captions.margin_bottom() != raised {
-            self.media.captions.set_margin_bottom(raised);
+        if self.media().captions.margin_bottom() != raised {
+            self.media().captions.set_margin_bottom(raised);
         }
     }
 
     fn refresh_numbers(&self) {
         if self.numbers.is_visible() {
-            let text = format!("{} · {}", self.mode(), self.media.numbers().line());
+            let text = format!("{} · {}", self.mode(), self.media().numbers().line());
             self.numbers.set_text(&text);
         }
     }
@@ -2858,17 +2966,33 @@ impl Player {
         format!("{} · {quality}", method_name(&transport.method))
     }
 
-    pub fn media(&self) -> &Media {
-        &self.media
+    pub fn media(&self) -> Rc<Media> {
+        self.media.borrow().clone()
+    }
+
+    fn ready(&self) -> bool {
+        transport_ready(
+            self.attached.get(),
+            self.started.get(),
+            self.preroll.get(),
+            self.last_frame.get(),
+        ) && !self.denied.get()
+            && !self.closed.get()
+            && !self.busy.get()
+    }
+
+    fn can_pause(&self) -> bool {
+        // After startup, preserve pause intent through a reconnect without touching its pads.
+        self.started.get()
+            && self.attached.get()
+            && !self.busy.get()
+            && !self.seeking.get()
+            && !self.denied.get()
+            && !self.closed.get()
     }
 
     pub fn playing(&self) -> bool {
-        self.started.get()
-            && !self.preroll.get()
-            && !self.denied.get()
-            && !self.buffering.get()
-            && !self.seeking.get()
-            && self.jump.get().is_none()
+        self.ready() && !self.buffering.get() && !self.seeking.get() && self.jump.get().is_none()
     }
 
     /// The message on screen when playback cannot go on.
@@ -2889,17 +3013,12 @@ impl Player {
     }
 
     fn begin_scrub(&self) {
-        if self.denied.get()
-            || self.closed.get()
-            || self.preroll.get()
-            || self.seeking.get()
-            || self.scrubbing.get()
-            || self.jump.get().is_some()
+        if !self.ready() || self.seeking.get() || self.scrubbing.get() || self.jump.get().is_some()
         {
             return;
         }
         self.observe();
-        if self.media.pipeline.set_state(gst::State::Paused).is_err() {
+        if self.media().pipeline.set_state(gst::State::Paused).is_err() {
             self.media_error();
             return;
         }
@@ -2923,7 +3042,7 @@ impl Player {
         self.scrub.set(scrub);
         if let Some(position) = position {
             // Unsupported keyframe seeks still allow an accurate seek on release.
-            let _ = self.media.preview(position);
+            let _ = self.media().preview(position);
         }
     }
 
@@ -2946,7 +3065,11 @@ impl Player {
             && !self.denied.get()
             && !self.paused.get()
             && !self.buffering.get()
-            && self.media.pipeline.set_state(gst::State::Playing).is_err()
+            && self
+                .media()
+                .pipeline
+                .set_state(gst::State::Playing)
+                .is_err()
         {
             self.media_error();
         }
@@ -2956,9 +3079,9 @@ impl Player {
         Observation {
             position: self.timeline.borrow().position,
             paused: self.paused.get(),
-            muted: self.media.pipeline.property("mute"),
+            muted: self.media().pipeline.property("mute"),
             volume: self
-                .media
+                .media()
                 .pipeline
                 .property::<f64>("volume")
                 .clamp(0.0, 1.0),
@@ -2990,17 +3113,20 @@ impl Player {
 
     fn observe(&self) {
         if !self.attached.get()
+            || self.last_frame.get() == 0
             || self.preroll.get()
             || self.denied.get()
+            || self.paused.get()
             || self.scrubbing.get()
             || self.seeking.get()
             || self.jump.get().is_some()
+            || !self.timing.take_observation(Instant::now())
         {
             return;
         }
         let position = {
             let _diagnostic = diagnostic_span("query.position.begin", "query.position.end");
-            self.media.position()
+            self.media().position()
         };
         if let Some(position) = position
             && self.timeline.borrow_mut().observe(position).is_none()
@@ -3014,6 +3140,8 @@ impl Player {
     }
 
     fn detach(&self) {
+        self.jump.set(None);
+        self.playing_state.set(false);
         self.resume_after_seek.set(false);
         self.cancelling_seek.set(false);
         self.scrubbing.set(false);
@@ -3022,11 +3150,12 @@ impl Player {
         let _diagnostic = diagnostic_span("detach.begin", "detach.end");
         {
             let _diagnostic = diagnostic_span("detach.null.begin", "detach.null.end");
-            self.media.unload();
+            if self.attached.replace(false) {
+                self.media().unload();
+            }
         }
         self.buffering.set(false);
         self.preroll.set(false);
-        self.attached.set(false);
     }
 
     fn accept(self: &Rc<Self>, reply: Reply) {
@@ -3089,7 +3218,7 @@ impl Player {
         self.refresh_numbers();
     }
 
-    fn attach(&self, session: &core::PlaybackSession) -> Result<(), ()> {
+    fn attach(self: &Rc<Self>, session: &core::PlaybackSession) -> Result<(), ()> {
         let _diagnostic = diagnostic_span("attach.begin", "attach.end");
         let transport = session.transport.as_ref().ok_or(())?;
         let saved =
@@ -3111,11 +3240,32 @@ impl Player {
         if self.revision.replace(transport.revision) != transport.revision {
             self.local_audio.replace(None);
         }
+        if self.watch.borrow().is_some() {
+            let next = self.media().replacement().map_err(|_| ())?;
+            self.watch.borrow_mut().take();
+            self.media.replace(Rc::new(next));
+        }
+        let weak = Rc::downgrade(self);
+        let guard = self
+            .media()
+            .pipeline
+            .bus()
+            .ok_or(())?
+            .add_watch_local(move |_, message| {
+                let Some(p) = weak.upgrade() else {
+                    return gtk::glib::ControlFlow::Break;
+                };
+                p.bus(message);
+                gtk::glib::ControlFlow::Continue
+            })
+            .map_err(|_| ())?;
+        self.watch.replace(Some(guard));
         self.attached.set(true);
         self.initial_seek.set(false);
         self.preroll.set(true);
+        self.timing.reset(Instant::now());
+        self.last_frame.set(0);
         self.show_position();
-        self.preroll_ticks.set(0);
         let subtitle = session
             .tracks
             .iter()
@@ -3124,11 +3274,20 @@ impl Player {
         if subtitle.is_some() && !caps.webvtt {
             return Err(());
         }
+        let direct = transport.method == core::PlaybackMethod::DirectPlay;
+        if direct {
+            request_embedded_audio(
+                &session.tracks,
+                self.local_audio.borrow().as_deref(),
+                |index| self.media().select_audio(index),
+            );
+        }
         let _diagnostic = diagnostic_span("attach.paused.begin", "attach.paused.end");
-        self.media
+        self.media()
             .load(
                 &transport.media_url,
                 subtitle.and_then(|track| track.media_url.as_deref()),
+                direct,
             )
             .map_err(|_| ())
     }
@@ -3141,27 +3300,17 @@ impl Player {
             .is_some_and(|transport| transport.method == core::PlaybackMethod::DirectPlay)
     }
 
-    /// Plays the chosen track of an original file, which carries all of them.
-    fn select_embedded_audio(&self) {
-        if !self.direct_play() {
-            return;
-        }
-        let session = self.session.borrow();
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        request_embedded_audio(
-            &session.tracks,
-            self.local_audio.borrow().as_deref(),
-            |index| self.media.select_audio(index),
-        );
-    }
-
-    fn bus(&self, message: &gst::MessageRef) {
+    fn bus(self: &Rc<Self>, message: &gst::MessageRef) {
         if self.closed.get() || self.denied.get() || self.recovering.get() || !self.attached.get() {
             return;
         }
-        self.media.note(message);
+        self.media().note(message);
+        let pipeline = self.media().pipeline.clone();
+        if matches!(message.view(), gst::MessageView::AsyncDone(_))
+            && message.src() != Some(pipeline.upcast_ref())
+        {
+            return;
+        }
         match message.view() {
             gst::MessageView::Error(_) => diagnostic_event("bus.error"),
             gst::MessageView::Eos(_) => diagnostic_event("bus.eos"),
@@ -3169,7 +3318,7 @@ impl Player {
             gst::MessageView::StateChanged(_)
                 if message
                     .src()
-                    .is_some_and(|src| src == self.media.pipeline.upcast_ref::<gst::Object>()) =>
+                    .is_some_and(|src| src == pipeline.upcast_ref::<gst::Object>()) =>
             {
                 diagnostic_event("bus.state-changed")
             }
@@ -3194,6 +3343,10 @@ impl Player {
                 self.media_error_with(classify_media_error(&error))
             }
             gst::MessageView::Eos(_) => {
+                if self.last_frame.get() == 0 {
+                    self.media_error_with(core::NativePlaybackFailure::MediaRead);
+                    return;
+                }
                 if self.scrubbing.get() || self.seeking.get() || self.jump.get().is_some() {
                     return;
                 }
@@ -3220,7 +3373,7 @@ impl Player {
                     && !self.resume_after_seek.get()
                     && !self.paused.get()
                 {
-                    let _ = self.media.pipeline.set_state(if waiting {
+                    let _ = pipeline.set_state(if waiting {
                         gst::State::Paused
                     } else {
                         gst::State::Playing
@@ -3229,7 +3382,6 @@ impl Player {
             }
             gst::MessageView::AsyncDone(_) if self.preroll.get() => {
                 if !self.initial_seek.replace(true) {
-                    self.select_embedded_audio();
                     let timeline = self.timeline.borrow();
                     let position = media_position(timeline.requested(), timeline.offset);
                     drop(timeline);
@@ -3238,7 +3390,7 @@ impl Player {
                         return;
                     };
                     if position > 0 {
-                        if self.media.seek(position).is_err() {
+                        if self.media().seek(position).is_err() {
                             self.media_error();
                         }
                         return;
@@ -3247,8 +3399,7 @@ impl Player {
                 self.preroll.set(false);
                 let res = {
                     let _diagnostic = diagnostic_span("bus.playing.begin", "bus.playing.end");
-                    self.media
-                        .pipeline
+                    pipeline
                         .set_state(pipeline_state(self.paused.get(), self.buffering.get()))
                         .is_err()
                 };
@@ -3256,38 +3407,64 @@ impl Player {
                     self.media_error();
                     return;
                 }
-                if self.seeking.replace(false) {
-                    self.timeline.borrow_mut().confirm_seek();
-                    if self.started.get() {
-                        self.send(Command::Report(Event::Seeked, self.observation()));
-                    }
-                }
-            }
-            gst::MessageView::AsyncDone(_) if self.seeking.replace(false) => {
-                self.timeline.borrow_mut().confirm_seek();
-                self.observe();
-                if self.resume_after_seek.replace(false) {
-                    self.resume_pipeline();
-                }
-                if !self.cancelling_seek.replace(false) && self.jump.get().is_none() {
-                    self.send(Command::Report(Event::Seeked, self.observation()));
-                }
             }
             gst::MessageView::StateChanged(state)
                 if message
                     .src()
-                    .is_some_and(|src| src == self.media.pipeline.upcast_ref::<gst::Object>())
-                    && state.current() == gst::State::Playing
-                    && !self.preroll.get()
-                    && !self.started.replace(true) =>
+                    .is_some_and(|src| src == pipeline.upcast_ref::<gst::Object>()) =>
             {
-                self.send(Command::Report(Event::Started, self.observation()));
+                self.playing_state
+                    .set(state.current() == gst::State::Playing);
             }
             _ => {}
         }
     }
 
-    fn tick(&self) {
+    fn begin_seek(&self) {
+        self.seeking.set(true);
+        self.timing.reset(Instant::now());
+    }
+
+    fn refresh_video(&self) {
+        if self.attached.get() && !self.preroll.get() {
+            let frames = self
+                .media()
+                .confirmed_frames()
+                .filter(|frames| *frames > self.last_frame.get());
+            let held = !self.seeking.get()
+                && self.last_frame.get() > 0
+                && (self.paused.get() || self.scrubbing.get());
+            self.timing.advance(Instant::now(), frames.is_some(), held);
+            if let Some(frames) = frames {
+                self.last_frame.set(frames);
+                if !self.first_frame.replace(true) {
+                    core::record_playback_first_frame(self.startup.elapsed().as_millis() as u64);
+                }
+                if self.seeking.replace(false) {
+                    self.timeline.borrow_mut().confirm_seek();
+                    self.observe();
+                    if self.resume_after_seek.replace(false) {
+                        self.resume_pipeline();
+                    }
+                    if !self.cancelling_seek.replace(false) && self.jump.get().is_none() {
+                        self.send(Command::Report(Event::Seeked, self.observation()));
+                    }
+                }
+            }
+            if self.playing_state.get() && self.last_frame.get() > 0 && !self.started.replace(true)
+            {
+                self.send(Command::Report(Event::Started, self.observation()));
+            }
+        }
+        let ready = self.ready();
+        self.play.set_sensitive(self.can_pause());
+        for button in &self.skips {
+            button.set_sensitive(ready);
+        }
+        self.tracks.set_sensitive(ready && !self.seeking.get());
+    }
+
+    fn tick(self: &Rc<Self>) {
         self.observe();
         let ticks = self.ticks.get() + 1;
         self.ticks.set(ticks);
@@ -3301,7 +3478,7 @@ impl Player {
         let timeline = self.timeline.borrow();
         let duration = timeline.duration.or_else(|| {
             let _diagnostic = diagnostic_span("query.duration.begin", "query.duration.end");
-            self.media
+            self.media()
                 .duration()
                 .and_then(|d| crate::playback_state::logical_position(d, timeline.offset))
         });
@@ -3332,38 +3509,43 @@ impl Player {
             .update_property(&[gtk::accessible::Property::ValueText(&spoken)]);
         self.seek.set_range(0.0, upper.max(1) as f64);
         self.seek.set_value(shown as f64);
-        self.seek
-            .set_sensitive(!self.denied.get() && !self.preroll.get() && duration.is_some());
+        self.seek.set_sensitive(self.ready() && duration.is_some());
     }
 
-    fn tick_reports(&self, ticks: u64) {
+    fn tick_reports(self: &Rc<Self>, ticks: u64) {
         self.refresh_numbers();
-        if self.preroll.get() && !self.busy.get() {
-            self.preroll_ticks.set(self.preroll_ticks.get() + 1);
-            if self.preroll_ticks.get() > ORIGINAL_START_LIMIT {
-                if self.direct_play() || !self.retry_media() {
-                    self.media_error_with(core::NativePlaybackFailure::MediaRead);
-                }
-                return;
+        if self.attached.get()
+            && video_timeout(
+                self.preroll.get() || self.last_frame.get() == 0,
+                self.seeking.get(),
+                self.paused.get() || self.scrubbing.get(),
+                self.timing.watchdog.get().elapsed(),
+            )
+        {
+            if self.direct_play() || !self.retry_media() {
+                self.media_error_with(core::NativePlaybackFailure::MediaRead);
             }
+            return;
         }
-        self.play
-            .set_sensitive(!self.denied.get() && !self.busy.get() && self.attached.get());
         self.fallback.set_sensitive(
             self.allow_update.get()
+                && (self.ready() || self.denied.get())
+                && !self.seeking.get()
                 && !self.busy.get()
                 && !self.retry_update.is_visible()
                 && !self.fallback_used.get()
                 && self.session.borrow().as_ref().is_some_and(|s| !blocked(s)),
         );
-        if !self.busy.get()
+        if self.ready()
             && !self.reports.active.get()
-            && !self.denied.get()
-            && self.started.get()
-            && !self.preroll.get()
             && !self.seeking.get()
             && self.jump.get().is_none()
-            && let Some(event) = periodic_report(ticks, self.paused.get(), self.scrubbing.get())
+            && let Some(event) = self.timing.report(
+                Instant::now(),
+                ticks,
+                self.paused.get(),
+                self.scrubbing.get(),
+            )
         {
             // observe() freezes the logical position while preview seeks move the pipeline.
             self.send(Command::Report(event, self.observation()));
@@ -3371,14 +3553,14 @@ impl Player {
     }
 
     pub fn seek_to(&self, value: f64) {
-        if self.closed.get() || self.denied.get() || !value.is_finite() || value < 0.0 {
+        if !self.ready() || !value.is_finite() || value < 0.0 {
             return;
         }
-        if self.timeline.borrow().at_end(value.round() as u64) && !self.preroll.get() {
+        if self.timeline.borrow().at_end(value.round() as u64) {
             self.close("ended");
             return;
         }
-        if self.busy.get() || self.preroll.get() || self.seeking.get() {
+        if self.seeking.get() {
             self.jump.set(Some(value));
             return;
         }
@@ -3408,10 +3590,10 @@ impl Player {
         if media > gst::ClockTime::MAX.mseconds() {
             return;
         }
-        self.seeking.set(true);
+        self.begin_seek();
         self.timeline.borrow_mut().stage_seek(logical);
         self.show_position();
-        if self.media.seek(media).is_err() {
+        if self.media().seek(media).is_err() {
             self.media_error();
         }
     }
@@ -3574,7 +3756,7 @@ impl Player {
     }
 
     fn change_quality(&self, quality: core::PlaybackQuality) {
-        if self.busy.get() || !self.allow_update.get() {
+        if !self.ready() || self.seeking.get() || !self.allow_update.get() {
             return;
         }
         QUALITY.set(quality.clone());
@@ -3584,7 +3766,7 @@ impl Player {
 
     /// Switches audio without the server when the original file carries the track.
     fn switch_embedded_audio(self: &Rc<Self>, id: &str) -> bool {
-        if !self.direct_play() || self.preroll.get() || self.seeking.get() || self.denied.get() {
+        if !self.direct_play() || !self.ready() || self.seeking.get() {
             return false;
         }
         let session = self.session.borrow().clone();
@@ -3595,16 +3777,16 @@ impl Player {
             .filter(|track| track.kind == core::PlaybackTrackKind::Audio)
             .count();
         let Some(index) = audio_ordinal(&session.tracks, Some(id))
-            .filter(|_| count == self.media.audio_streams())
+            .filter(|_| count == self.media().audio_streams())
         else {
             return false;
         };
         self.local_audio.replace(Some(id.into()));
-        self.media.select_audio(index);
+        self.media().select_audio(index);
         // Queued sound of the old track would play for seconds without a flush.
-        let position = self.media.position().unwrap_or(0);
-        self.seeking.set(true);
-        if self.media.seek(position).is_err() {
+        let position = self.media().position().unwrap_or(0);
+        self.begin_seek();
+        if self.media().seek(position).is_err() {
             self.media_error();
             return true;
         }
@@ -3629,6 +3811,9 @@ impl Player {
     }
 
     fn update(&self, choices: core::PlaybackTrackChoices) {
+        if !self.ready() || self.seeking.get() {
+            return;
+        }
         self.request(self.change(Some(choices)));
     }
 
@@ -3665,7 +3850,7 @@ impl Player {
         self.send(Command::Update(change, observation));
     }
 
-    fn retry_media(&self) -> bool {
+    fn retry_media(self: &Rc<Self>) -> bool {
         if self.reloaded.get() || !self.allow_update.get() || self.denied.get() || self.closed.get()
         {
             return false;
@@ -3729,6 +3914,7 @@ impl Player {
         self.failed_during_report
             .set(self.busy.get() || self.reports.active.get());
         self.denied.set(true);
+        self.seeking.set(false);
         self.detach();
         self.status
             .set_text(if self.allow_update.get() && !self.fallback_used.get() {

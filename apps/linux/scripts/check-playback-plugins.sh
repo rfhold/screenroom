@@ -10,7 +10,7 @@ fi
 export GST_REGISTRY_UPDATE=no
 missing=0
 for element in \
-    playbin gtk4paintablesink souphttpsrc qtdemux matroskademux avdec_h264 avdec_aac \
+    playbin3 gtk4paintablesink souphttpsrc qtdemux matroskademux avdec_h264 avdec_aac \
     h264parse h265parse aacparse tsdemux subparse \
     autoaudiosink audioconvert audioresample
 do

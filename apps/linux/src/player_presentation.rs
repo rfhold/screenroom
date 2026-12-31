@@ -212,7 +212,7 @@ mod tests {
         let unload = source.split("fn detach(&self)").nth(1).unwrap();
         assert!(
             unload.find("self.keep_awake(false)").unwrap()
-                < unload.find("self.media.unload()").unwrap()
+                < unload.find("self.media().unload()").unwrap()
         );
     }
 }

@@ -220,7 +220,7 @@ async fn file(window: &adw::ApplicationWindow, options: &Options) -> Result<Stri
         .bus()
         .ok_or("GStreamer has no message bus.")?;
     media
-        .load(&uri, None)
+        .load(&uri, None, true)
         .map_err(|_| "The file can’t be opened.")?;
     let started = Instant::now();
     let mut ready = false;

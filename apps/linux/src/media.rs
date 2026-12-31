@@ -185,6 +185,8 @@ pub fn capabilities() -> core::PlaybackClientCapabilities {
 
 #[derive(Default)]
 struct Shared {
+    direct: Option<bool>,
+    ready: bool,
     decoder: Option<gst::Element>,
     /// Frames each element says it skipped to keep up.
     skipped: HashMap<String, u64>,
@@ -194,6 +196,29 @@ struct Shared {
     asked: Vec<String>,
     audio: usize,
     subtitles: bool,
+}
+
+impl Shared {
+    fn prepare(&mut self, direct: bool, subtitles: bool) -> Result<(), gst::StateChangeError> {
+        if self.direct.is_some() {
+            return Err(gst::StateChangeError);
+        }
+        self.direct = Some(direct);
+        self.subtitles = subtitles;
+        Ok(())
+    }
+
+    fn selection(&mut self) -> Option<Vec<String>> {
+        if !self.ready {
+            return None;
+        }
+        let ids = wanted(&self.streams, self.audio, self.subtitles);
+        if ids.is_empty() || ids == self.asked {
+            return None;
+        }
+        self.asked = ids.clone();
+        Some(ids)
+    }
 }
 
 /// The first picture, one sound track, and only subtitles that were added to the media:
@@ -270,18 +295,48 @@ impl Numbers {
     }
 }
 
+#[derive(Default)]
+struct VideoSegment {
+    current: Option<gst::Seqnum>,
+    buffered: Option<gst::Seqnum>,
+}
+
+impl VideoSegment {
+    fn start(&mut self, seqnum: gst::Seqnum) {
+        self.current = Some(seqnum);
+        self.buffered = None;
+    }
+
+    fn buffer(&mut self) {
+        self.buffered = self.current;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Picture {
+    count: u64,
+    segment: Option<gst::Seqnum>,
+}
+
+impl Picture {
+    fn confirms(self, seek: gst::Seqnum, settled: bool) -> bool {
+        self.segment == Some(seek) && settled
+    }
+}
+
 pub struct Media {
     pub pipeline: gst::Element,
-    pub paintable: gtk::gdk::Paintable,
     /// The picture, handed to the compositor without a redraw when it allows that.
     pub video: gtk::GraphicsOffload,
     pub captions: gtk::Label,
     sink: gst::Element,
+    text: gst::Element,
     shared: Arc<Mutex<Shared>>,
     caption: Arc<Mutex<Caption>>,
     caption_end: Cell<u64>,
     caption_text: RefCell<String>,
-    shown: Rc<Cell<u64>>,
+    shown: Rc<Cell<Picture>>,
+    pending_seek: Cell<Option<gst::Seqnum>>,
 }
 
 impl Media {
@@ -301,8 +356,13 @@ impl Media {
             if factory.name() == "souphttpsrc" {
                 element.set_property("automatic-redirect", false);
                 element.set_property("proxy", "");
-                // Longer than the gateway waits for a slow conversion.
-                element.set_property("timeout", 40_u32);
+                // Let the player recover stalled range reads. HLS can wait for conversion.
+                if elements.lock().unwrap().direct == Some(true) {
+                    element.set_property("timeout", 8_u32);
+                    element.set_property("retries", 0_i32);
+                } else {
+                    element.set_property("timeout", 40_u32);
+                }
                 element.set_property("user-agent", "Screenroom Linux");
             }
             let klass = factory.metadata("klass").unwrap_or_default();
@@ -334,18 +394,40 @@ impl Media {
             *latest.lock().unwrap() = Some((text.trim().into(), start.saturating_add(length)));
             None
         });
-        pipeline.set_property("text-sink", &text);
 
         let picture = gtk::Picture::for_paintable(&paintable);
         picture.set_hexpand(true);
         picture.set_vexpand(true);
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
-        let shown = Rc::new(Cell::new(0));
-        let fresh = Rc::new(Cell::new(false));
+        let video_segment = Arc::new(Mutex::new(VideoSegment::default()));
+        let stream = video_segment.clone();
+        sink.static_pad("sink")
+            .ok_or("gtk4paintablesink")?
+            .add_probe(
+                gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER,
+                move |_, info| {
+                    if let Some(event) = info.event()
+                        && matches!(event.view(), gst::EventView::Segment(_))
+                    {
+                        stream.lock().unwrap().start(event.seqnum());
+                    } else if info.buffer().is_some() {
+                        stream.lock().unwrap().buffer();
+                    }
+                    gst::PadProbeReturn::Ok
+                },
+            )
+            .ok_or("video segment probe")?;
+        let shown = Rc::new(Cell::new(Picture::default()));
+        let fresh = Rc::new(Cell::new(None));
         let arrived = Rc::clone(&fresh);
         paintable.connect_invalidate_contents(move |frame| {
-            arrived.set(frame.intrinsic_width() > 0);
+            // Capture the segment now: a seek can start before GTK paints this picture.
+            arrived.set(
+                (frame.intrinsic_width() > 0)
+                    .then(|| video_segment.lock().unwrap().buffered)
+                    .flatten(),
+            );
         });
         let painted = Rc::clone(&shown);
         let clock = RefCell::new(None::<(gtk::gdk::FrameClock, gtk::glib::SignalHandlerId)>);
@@ -357,8 +439,11 @@ impl Media {
             };
             let (painted, fresh) = (Rc::clone(&painted), Rc::clone(&fresh));
             let handler = clock.connect_after_paint(move |_| {
-                if fresh.replace(false) {
-                    painted.set(painted.get() + 1);
+                if let Some(segment) = fresh.take() {
+                    painted.set(Picture {
+                        count: painted.get().count + 1,
+                        segment: Some(segment),
+                    });
                 }
             });
             held.replace(Some((clock, handler)));
@@ -382,30 +467,76 @@ impl Media {
             .build();
         Ok(Self {
             pipeline,
-            paintable,
             video,
             captions,
             sink,
+            text,
             shared,
             caption,
             caption_end: Cell::new(0),
             caption_text: RefCell::default(),
             shown,
+            pending_seek: Cell::new(None),
         })
     }
 
-    /// Prepares paused playback. The caller has already set the state to Null.
-    pub fn load(&self, uri: &str, subtitles: Option<&str>) -> Result<(), gst::StateChangeError> {
-        self.clear_caption();
-        {
-            let mut shared = self.shared.lock().unwrap();
-            shared.decoder = None;
-            shared.skipped.clear();
-            shared.streams.clear();
-            shared.asked.clear();
-            shared.audio = 0;
-            shared.subtitles = subtitles.is_some();
+    /// Keep the GTK viewport and user settings, never the previous playsink or its pads.
+    pub fn replacement(&self) -> Result<Self, &'static str> {
+        if self.pipeline.current_state() != gst::State::Null {
+            return Err("pipeline still active");
         }
+        let mut next = Self::new()?;
+        let picture = next
+            .video
+            .child()
+            .and_downcast::<gtk::Picture>()
+            .ok_or("picture")?;
+        if let Some(old) = self.video.child().and_downcast::<gtk::Picture>() {
+            picture.set_content_fit(old.content_fit());
+        }
+        next.video.set_child(gtk::Widget::NONE);
+        self.video.set_child(Some(&picture));
+        next.video = self.video.clone();
+        next.captions = self.captions.clone();
+        next.pipeline
+            .set_property("mute", self.pipeline.property::<bool>("mute"));
+        next.pipeline
+            .set_property("volume", self.pipeline.property::<f64>("volume"));
+        Ok(next)
+    }
+
+    pub fn confirmed_frames(&self) -> Option<u64> {
+        let picture = self.shown.get();
+        if let Some(seek) = self.pending_seek.get() {
+            // AsyncDone also covers unrelated pauses and preview seeks.
+            let settled = matches!(
+                self.pipeline.state(gst::ClockTime::ZERO),
+                (
+                    Ok(gst::StateChangeSuccess::Success),
+                    gst::State::Playing | gst::State::Paused,
+                    gst::State::VoidPending
+                )
+            );
+            if !picture.confirms(seek, settled) {
+                return None;
+            }
+            self.pending_seek.set(None);
+        }
+        Some(picture.count)
+    }
+
+    /// Each pipeline receives just one URI.
+    pub fn load(
+        &self,
+        uri: &str,
+        subtitles: Option<&str>,
+        direct: bool,
+    ) -> Result<(), gst::StateChangeError> {
+        self.shared
+            .lock()
+            .unwrap()
+            .prepare(direct, subtitles.is_some())?;
+        self.clear_caption();
         self.pipeline.set_property("uri", uri);
         self.pipeline.set_property_from_str(
             "flags",
@@ -415,14 +546,15 @@ impl Media {
                 "video+audio+soft-volume"
             },
         );
-        self.pipeline.set_property("suburi", subtitles);
+        if let Some(uri) = subtitles {
+            self.pipeline.set_property("text-sink", &self.text);
+            self.pipeline.set_property("suburi", uri);
+        }
         self.pipeline.set_state(gst::State::Paused).map(|_| ())
     }
 
     pub fn unload(&self) {
         let _ = self.pipeline.set_state(gst::State::Null);
-        self.pipeline.set_property("uri", Option::<&str>::None);
-        self.pipeline.set_property("suburi", Option::<&str>::None);
         self.clear_caption();
     }
 
@@ -457,7 +589,9 @@ impl Media {
     }
 
     pub fn seek(&self, position_ms: u64) -> Result<(), ()> {
-        self.seek_with(position_ms, gst::SeekFlags::ACCURATE)
+        let seqnum = self.seek_with(position_ms, gst::SeekFlags::ACCURATE)?;
+        self.pending_seek.set(Some(seqnum));
+        Ok(())
     }
 
     pub fn preview(&self, position_ms: u64) -> Result<(), ()> {
@@ -465,19 +599,24 @@ impl Media {
             position_ms,
             gst::SeekFlags::KEY_UNIT | gst::SeekFlags::SNAP_NEAREST,
         )
+        .map(|_| ())
     }
 
-    fn seek_with(&self, position_ms: u64, flags: gst::SeekFlags) -> Result<(), ()> {
+    fn seek_with(&self, position_ms: u64, flags: gst::SeekFlags) -> Result<gst::Seqnum, ()> {
         if position_ms > gst::ClockTime::MAX.mseconds() {
             return Err(());
         }
         self.clear_caption();
-        self.pipeline
-            .seek_simple(
-                gst::SeekFlags::FLUSH | flags,
-                gst::ClockTime::from_mseconds(position_ms),
-            )
-            .map_err(|_| ())
+        let event = gst::event::Seek::new(
+            1.0,
+            gst::SeekFlags::FLUSH | flags,
+            gst::SeekType::Set,
+            gst::ClockTime::from_mseconds(position_ms),
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        );
+        let seqnum = event.seqnum();
+        self.pipeline.send_event(event).then_some(seqnum).ok_or(())
     }
 
     pub fn position(&self) -> Option<u64> {
@@ -506,13 +645,9 @@ impl Media {
     }
 
     fn select(&self) {
-        let mut shared = self.shared.lock().unwrap();
-        let ids = wanted(&shared.streams, shared.audio, shared.subtitles);
-        if ids.is_empty() || ids == shared.asked {
+        let Some(ids) = self.shared.lock().unwrap().selection() else {
             return;
-        }
-        shared.asked = ids.clone();
-        drop(shared);
+        };
         let ids: Vec<_> = ids.iter().map(String::as_str).collect();
         self.pipeline
             .send_event(gst::event::SelectStreams::new(ids.iter().copied()));
@@ -520,6 +655,13 @@ impl Media {
 
     /// Follows the streams on offer, and what elements report about frames skipped to keep up.
     pub fn note(&self, message: &gst::MessageRef) {
+        // Don't reconfigure streams while playbin3 builds its initial pads.
+        if let gst::MessageView::AsyncDone(_) = message.view()
+            && message.src() == Some(self.pipeline.upcast_ref())
+        {
+            self.shared.lock().unwrap().ready = true;
+            self.select();
+        }
         if let gst::MessageView::StreamCollection(found) = message.view()
             && message
                 .src()
@@ -549,7 +691,7 @@ impl Media {
 
     pub fn numbers(&self) -> Numbers {
         let mut numbers = Numbers {
-            shown: self.shown.get(),
+            shown: self.shown.get().count,
             ..Default::default()
         };
         let shared = self.shared.lock().unwrap();
@@ -609,7 +751,9 @@ impl Media {
                 )
             });
         // The newest frame may still be waiting for the next screen refresh.
-        let replaced = rendered.saturating_sub(self.shown.get()).saturating_sub(2);
+        let replaced = rendered
+            .saturating_sub(self.shown.get().count)
+            .saturating_sub(2);
         numbers.dropped = skipped + late + replaced;
         numbers
     }
@@ -636,6 +780,57 @@ pub fn elapsed_rate(shown: u64, time: Duration) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_preview_completion_and_a_pending_old_picture_cannot_confirm_a_seek() {
+        let mut stream = VideoSegment::default();
+        let preview = gst::Seqnum::next();
+        let committed = gst::Seqnum::next();
+        stream.start(preview);
+        stream.buffer();
+        let invalidated = stream.buffered;
+        stream.start(committed);
+        assert_eq!(stream.buffered, None);
+        stream.buffer();
+        let painted_late = Picture {
+            count: 7,
+            segment: invalidated,
+        };
+        assert!(!painted_late.confirms(committed, true));
+        let new = Picture {
+            count: 8,
+            segment: stream.buffered,
+        };
+        assert!(!new.confirms(committed, false));
+        assert!(new.confirms(committed, true));
+    }
+
+    #[test]
+    fn a_stalled_original_cannot_accept_a_conversion_or_select_during_preroll() {
+        let mut original = Shared::default();
+        original.prepare(true, false).unwrap();
+        original.streams = vec![
+            (gst::StreamType::VIDEO, "file/video".into()),
+            (gst::StreamType::AUDIO, "file/audio".into()),
+        ];
+        assert!(original.selection().is_none());
+        assert!(original.prepare(false, true).is_err());
+        assert!(!original.subtitles);
+        let mut replacement = Shared::default();
+        replacement.prepare(false, true).unwrap();
+        replacement.ready = true;
+        assert!(replacement.selection().is_none());
+        replacement.streams = vec![
+            (gst::StreamType::VIDEO, "hls/video".into()),
+            (gst::StreamType::AUDIO, "hls/audio".into()),
+            (gst::StreamType::TEXT, "external/text".into()),
+        ];
+        assert_eq!(
+            replacement.selection().unwrap(),
+            ["hls/video", "hls/audio", "external/text"]
+        );
+        assert!(replacement.selection().is_none());
+    }
 
     #[test]
     fn only_decoders_that_open_are_advertised() {
