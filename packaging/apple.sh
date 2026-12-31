@@ -82,7 +82,7 @@ expected=$(printf '%s\n' $archs | LC_ALL=C sort)
 [[ $actual == "$expected" ]] || die "unexpected Apple architectures: $actual"
 
 if [[ $target == macos && $action == ci ]]; then
-    ditto -c -k --keepParent "$app" "$output"
+    ditto -c -k --norsrc --keepParent "$app" "$output"
 elif [[ $target == macos ]]; then
     sign=(/usr/bin/codesign --force --sign "$signer" --entitlements Resources/macOS/Screenroom.entitlements)
     if [[ $signer != - ]]; then sign+=(--options runtime --timestamp); fi
