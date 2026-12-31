@@ -570,7 +570,7 @@ final class PlayerScreenshots: XCTestCase, @unchecked Sendable {
         }
         let play = app.buttons["playback.play"]
         XCTAssertTrue(play.waitForExistence(timeout: 20))
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: play)
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND label == 'Pause'"), object: play)
         let ready = XCTWaiter.wait(for: [settled], timeout: 25) == .completed
         if volumeOnly { XCTAssertTrue(ready, "Focused volume reproduction requires usable playback") }
         var blocked = false

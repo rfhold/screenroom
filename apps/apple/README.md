@@ -148,6 +148,12 @@ Compact touch screens put playback and seek controls in the center. Larger scree
 The dotted timeline shows elapsed time and a coral playhead. The native slider supports touch, keyboard, and VoiceOver input.
 Reduce Motion stops the animated dots on placeholders and status indicators.
 The tvOS remote Play/Pause command uses the same report-aware playback toggle as the onscreen control.
+During preparation, either control can pause or resume autoplay. The player shows **Autoplay paused** while it prepares the video.
+If you pause during startup, the app keeps the prepared session alive with heartbeats and waits for Play to report the start.
+If the report already left the device, the app waits for confirmation before it reports Pause. The video stays paused.
+The app loads selected WebVTT subtitles in parallel with the initial seek.
+On tvOS, a playback error directs focus to **Back to details** when no menu is open.
+During preparation or after an error, Back returns to details as soon as the player detaches the video.
 Presentation transitions preserve the player, session, and event sequence without new playback requests.
 The app applies transport offsets once; a seek before the transport origin requests a new gateway timeline.
 Events preserve sequence order even for backward seeks.
@@ -157,7 +163,7 @@ Preparation, transport, and Stop retries retain the exact request body and mutat
 After a temporary network failure, the player tries to reload the same video once at the last known position.
 It preserves pause state. The reload sends no new playback request or watch progress report.
 If the problem persists, open **Playback settings** to check status or try compatible playback when available.
-If you exit during preparation, the app waits for the server response and stops a late session at its start position.
+If you exit during preparation, the app still handles the server response and stops a late session at its start position.
 Without a known position, the app leaves cleanup to lease expiry to protect watch progress.
 Exit, unmount, profile change, or an inactive/background scene transition detaches media and freezes the final Stop position.
 Foreground activation does not resume the stopped owner; return to details and press Play for a new session.

@@ -94,7 +94,7 @@ const autoplayJourney = journey
         'let progress = app.progressIndicators["Contacting playback gateway"]')
     .replace('Focused actual volume/mute reproduction', 'Focused actual volume/seek/mute reproduction');
 assert.equal(createHash('sha256').update(autoplayJourney).digest('hex'),
-    '24aeeb1504a181e8acadf4c594ff67ac4ba10c63d5e416a2ca84a4e4a8234258',
+    '44e987c27f295c1662b7159c0bc2e1d71e626e9f29056392181a993ad7e95b29',
     'The normalized journey must match the single-press autoplay flow byte-for-byte');
 for (const label of ['Forward 10 seconds', 'Back 10 seconds']) {
     assert.ok(nativeSource.includes(label) && source.includes(label));

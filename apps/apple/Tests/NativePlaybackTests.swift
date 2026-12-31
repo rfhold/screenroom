@@ -45,6 +45,9 @@ private actor PlaybackProbe {
         case "uncertainStop": uncertainStop = true
         case "delay": delayCreate = true
         case "noTransport": session.transport = nil
+        case "sessionConflict":
+            session.transport = nil
+            session.failureCode = .playbackConflict
         case "delayReport": delayReport = true
         case "localOnly": localOnly = true
         case "sequence", "accepted", "state", "revision", "failure", "outcome", "capability", "media", "source", "pending":
@@ -65,7 +68,7 @@ private actor PlaybackProbe {
         return CreatePlaybackSessionResponse(session: session)
     }
     func releaseCreate() { createGate?.resume(); createGate = nil }
-    func releaseReport() { reportGate?.resume(); reportGate = nil; delayReport = false }
+    func releaseReport(delayNext: Bool = false) { reportGate?.resume(); reportGate = nil; delayReport = delayNext }
     func report(_ request: ReportPlaybackEventRequest) async throws -> ReportPlaybackEventResponse {
         reports.append(request)
         if delayReport { await withCheckedContinuation { reportGate = $0 } }
@@ -397,6 +400,7 @@ struct NativePlaybackTests {
         precondition(DotLevel.lit(20, fraction: 0.999) == 19)
         precondition(DotLevel.lit(20, fraction: 1) == 20)
         await preparationDiagnosticChecks()
+        await pendingAutoplayChecks()
         await seekDiagnosticChecks()
         await presentationChecks()
         await volumeControlChecks()
@@ -566,8 +570,10 @@ struct NativePlaybackTests {
         let creation = Task { await delayed.start() }
         while await delayedProbe.createGate == nil { await Task.yield() }
         precondition(delayed.showsBusy && delayed.message.isEmpty)
-        let close = Task { await delayed.close(reason: "profile_changed") }
+        var detached = false
+        let close = Task { await delayed.close(reason: "profile_changed", onDetach: { detached = true }) }
         while !delayed.closed { await Task.yield() }
+        precondition(detached && delayed.player.currentItem == nil && !delayed.canChangeAutoplay)
         creation.cancel()
         await delayedProbe.releaseCreate()
         await creation.value
@@ -628,9 +634,9 @@ struct NativePlaybackTests {
         precondition(remote.paused && remote.showsBusy && remote.message.isEmpty, "Autoplay waits for the personal report")
         await remoteProbe.releaseReport()
         await remoteStart.value
-        precondition(!remote.paused)
-        await remote.handleRemotePlayPause()
-        precondition(remote.paused)
+        precondition(remote.paused && !remote.busy && !remote.canChangeAutoplay)
+        let pausedEvents = await remoteProbe.reports
+        precondition(pausedEvents.map(\.kind) == [.started, .paused] && pausedEvents.last?.paused == true)
         await remote.handleRemotePlayPause()
         let remoteEvents = await remoteProbe.reports
         precondition(remoteEvents.map(\.kind) == [.started, .paused, .resumed])
@@ -641,6 +647,7 @@ struct NativePlaybackTests {
         let uncertainRemoteEvents = await remoteProbe.reports
         precondition(remote.blocked && remote.paused && uncertainRemoteEvents.count == 4)
         await remote.close()
+        await exitDuringStartupPause()
         for phase in [ScenePhase.inactive, .background] {
             let phaseProbe = PlaybackProbe()
             let phaseOwner = MediaProbe().owner(phaseProbe)
@@ -760,6 +767,68 @@ struct NativePlaybackTests {
     }
 
     @MainActor
+    private static func pendingAutoplayChecks() async {
+        for resume in [false, true] {
+            let probe = PlaybackProbe()
+            await probe.fail("delay")
+            let owner = MediaProbe().owner(probe)
+            let startup = Task { await owner.prepareOnPresentation() }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while await probe.createGate == nil {
+                precondition(ContinuousClock.now < deadline)
+                await Task.yield()
+            }
+            precondition(owner.canChangeAutoplay && owner.pendingAutoplay == true)
+            await owner.handleRemotePlayPause()
+            precondition(owner.pendingAutoplay == false && owner.paused && owner.showsBusy)
+            if resume { await owner.handleRemotePlayPause() }
+            await probe.releaseCreate()
+            await startup.value
+            precondition(!owner.canChangeAutoplay && !owner.busy && !owner.blocked && owner.paused != resume)
+            if !resume {
+                let reports = await probe.reports
+                precondition(reports.isEmpty, "Pause before Create returns must not report a start")
+                await owner.heartbeat()
+                await owner.handleRemotePlayPause()
+            }
+            let reports = await probe.reports
+            precondition(!owner.paused && reports.map(\.kind) == (resume ? [.started] : [.heartbeat, .started]))
+            await owner.close()
+        }
+    }
+
+    @MainActor
+    private static func exitDuringStartupPause() async {
+        let exitingProbe = PlaybackProbe()
+        let exiting = MediaProbe().owner(exitingProbe)
+        await exitingProbe.fail("delayReport")
+        let preparing = Task { await exiting.prepareOnPresentation() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await exitingProbe.reportGate == nil {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        await exiting.handleRemotePlayPause()
+        await exitingProbe.releaseReport(delayNext: true)
+        while await exitingProbe.reportGate == nil {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        precondition(exiting.exitOnDetach && !exiting.canChangeAutoplay)
+        var detached = false
+        let closing = Task { await exiting.close { detached = true } }
+        while !detached {
+            precondition(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+        await exitingProbe.releaseReport()
+        await preparing.value
+        await closing.value
+        let finalStops = await exitingProbe.stops
+        precondition(finalStops.count == 1 && finalStops[0].finalSequence == 2)
+    }
+
+    @MainActor
     private static func preparationDiagnosticChecks() async {
         let previous = ProcessInfo.processInfo.environment["SCREENROOM_PLAYBACK_DIAGNOSTICS"]
         unsetenv("SCREENROOM_PLAYBACK_DIAGNOSTICS")
@@ -773,6 +842,16 @@ struct NativePlaybackTests {
         await off.prepareOnPresentation()
         precondition(off.preparationDiagnostic == nil && off.blocked)
         await off.close(reason: "test")
+        let conflictProbe = PlaybackProbe()
+        await conflictProbe.fail("sessionConflict")
+        let conflict = MediaProbe().owner(conflictProbe)
+        await conflict.prepareOnPresentation()
+        precondition(conflict.blocked && conflict.message.hasPrefix("Playback conflict."))
+        await conflict.handleRemotePlayPause()
+        await conflict.close()
+        let conflictReports = await conflictProbe.reports
+        let conflictStops = await conflictProbe.stops
+        precondition(conflict.closed && conflictReports.isEmpty && conflictStops.isEmpty)
         let codes: [(PlaybackErrorCode, String)] = [
             (.unspecified, "unknown"), (.profileRequired, "profile_required"), (.profileChanged, "profile_changed"),
             (.sourceUnavailable, "source_unavailable"), (.itemUnavailable, "item_unavailable"),
@@ -803,6 +882,11 @@ struct NativePlaybackTests {
             let owner = MediaProbe().owner(probe)
             await owner.prepareOnPresentation()
             precondition(owner.blocked && !owner.busy && owner.session == nil)
+            precondition(!owner.canChangeAutoplay)
+            if code == .playbackConflict { precondition(owner.message.hasPrefix("Playback conflict.")) }
+            if code == .operationConflict { precondition(owner.message.contains("match this playback request")) }
+            if code == .upstreamUnavailable { precondition(owner.message.contains("media server")) }
+            if code == .playbackAuthorizationUnavailable { precondition(owner.message.contains("authorize playback")) }
             precondition(owner.preparationDiagnostic == "ScreenroomPlaybackPreparation phase=failure stage=create code=\(name) blocked=true closed=false session=false")
             let requests = await probe.creates
             precondition(requests.count == 1, "Diagnostics must not retry preparation")
