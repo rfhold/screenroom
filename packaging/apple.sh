@@ -14,9 +14,12 @@ cd "$root/apps/apple"
 
 derived="build/release-$target"
 if [[ $action == ci ]]; then
-    [[ $target == ios || $target == tvos ]] || die 'CI requires a device target'
     export SCREENROOM_CORE_PROFILE=release
-    export SCREENROOM_APPLE_TARGETS="aarch64-apple-$target"
+    if [[ $target == macos ]]; then
+        export SCREENROOM_APPLE_TARGETS='aarch64-apple-darwin x86_64-apple-darwin'
+    else
+        export SCREENROOM_APPLE_TARGETS="aarch64-apple-$target"
+    fi
     derived="$root/target/xcode/$target"
 elif [[ $action == package ]]; then
     export SCREENROOM_CORE_PROFILE=release
@@ -40,7 +43,7 @@ archs=arm64
 signer=-
 if [[ $target == macos ]]; then
     archs='arm64 x86_64'
-    if [[ ${SCREENROOM_PACKAGE_LOCAL:-0} != 1 ]]; then
+    if [[ $action != ci && ${SCREENROOM_PACKAGE_LOCAL:-0} != 1 ]]; then
         identity=${SCREENROOM_MACOS_SIGN_IDENTITY:-}
         profile=${SCREENROOM_MACOS_NOTARY_PROFILE:-}
         [[ -n $identity && -n $profile ]] ||
@@ -78,7 +81,9 @@ actual=$(lipo -archs "$bin" | tr ' ' '\n' | LC_ALL=C sort)
 expected=$(printf '%s\n' $archs | LC_ALL=C sort)
 [[ $actual == "$expected" ]] || die "unexpected Apple architectures: $actual"
 
-if [[ $target == macos ]]; then
+if [[ $target == macos && $action == ci ]]; then
+    ditto -c -k --keepParent "$app" "$output"
+elif [[ $target == macos ]]; then
     sign=(/usr/bin/codesign --force --sign "$signer" --entitlements Resources/macOS/Screenroom.entitlements)
     if [[ $signer != - ]]; then sign+=(--options runtime --timestamp); fi
     "${sign[@]}" "$app"

@@ -21,9 +21,22 @@ package_linux() (
     cd -- "$work"
     if [[ $format == arch ]]; then
         cp -- "$root/packaging/arch/PKGBUILD" .
-        SCREENROOM_VERSION="$release_version" SCREENROOM_BUILD="$release_build" SCREENROOM_STAGE="$stage" \
-            BUILDDIR="$work" PKGDEST="$work" SRCDEST="$work" LOGDEST="$work" PKGEXT=.pkg.tar.zst \
-            makepkg --nocolor --nosign
+        if [[ $EUID == 0 ]]; then
+            local temp
+            temp=$(mktemp -d)
+            trap 'rm -rf -- "$temp"' EXIT
+            cp -a stage PKGBUILD "$temp/"
+            chown -R builder:builder "$temp"
+            cd "$temp"
+            runuser -u builder -- env SCREENROOM_VERSION="$release_version" SCREENROOM_BUILD="$release_build" \
+                SCREENROOM_STAGE="$temp/stage" PKGEXT=.pkg.tar.zst makepkg --nocolor --nosign --nodeps
+            install -m644 "$artifact" "$work/$artifact"
+            cd "$work"
+        else
+            SCREENROOM_VERSION="$release_version" SCREENROOM_BUILD="$release_build" SCREENROOM_STAGE="$stage" \
+                BUILDDIR="$work" PKGDEST="$work" SRCDEST="$work" LOGDEST="$work" PKGEXT=.pkg.tar.zst \
+                makepkg --nocolor --nosign
+        fi
         check_arch "$artifact" "$release"
     else
         mkdir -p -- debian "$stage/DEBIAN"

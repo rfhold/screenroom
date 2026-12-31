@@ -2,6 +2,23 @@
   "version": 1,
   "application": "screenroom",
   "platforms": {
+    "arch": {
+      "environment": "arch",
+      "dockerfile": "packaging/arch/Dockerfile",
+      "artifacts": ["screenroom-*-x86_64.pkg.tar.zst"],
+      "cache": ["cargo", "rust-target"]
+    },
+    "debian": {
+      "environment": "debian",
+      "dockerfile": "packaging/debian/Dockerfile",
+      "artifacts": ["screenroom_*_amd64.deb", "screenroom_*_arm64.deb"],
+      "cache": ["cargo", "rust-target"]
+    },
+    "macos": {
+      "environment": "xcode",
+      "artifacts": ["screenroom-macos-*.zip"],
+      "cache": ["cargo", "rust-target", "xcode"]
+    },
     "android": {
       "environment": "android",
       "dockerfile": "packaging/android/Dockerfile",
