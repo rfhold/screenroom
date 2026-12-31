@@ -13,7 +13,7 @@ use screenroom_backend::{
     },
     sqlx,
 };
-use screenroom_catalog_adapter::jellyfin::{LiveJellyfin, playback as provider};
+use screenroom_catalog_adapter::jellyfin::playback as provider;
 use screenroom_proto::playback_gateway::v1::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ const CLOSING_POLL: Duration = Duration::from_millis(200);
 
 pub(crate) struct TransportRuntime {
     pub trace_context: Option<opentelemetry::trace::SpanContext>,
-    pub provider: LiveJellyfin,
+    pub transport: provider::PlaybackTransport,
     pub intent: provider::AuthorizationIntent,
     pub auth: Arc<provider::SessionAuth>,
     pub negotiated: Arc<provider::NegotiatedPlayback>,
@@ -244,7 +244,6 @@ impl PlaybackService {
         operation: &Operation,
     ) -> Result<
         (
-            LiveJellyfin,
             provider::AuthorizationIntent,
             Arc<OperationFence>,
             provider::PlaybackAdapter,
@@ -286,7 +285,7 @@ impl PlaybackService {
                 fence.clone(),
             )
             .map_err(|_| records::unavailable())?;
-        Ok((provider, intent, fence, adapter))
+        Ok((intent, fence, adapter))
     }
 
     async fn fail(&self, operation: &Operation, _dispatched: bool, code: i32) {
@@ -421,7 +420,7 @@ impl PlaybackService {
     }
 
     fn runtime(
-        provider: LiveJellyfin,
+        transport: provider::PlaybackTransport,
         intent: provider::AuthorizationIntent,
         auth: Arc<provider::SessionAuth>,
         negotiated: provider::NegotiatedPlayback,
@@ -446,7 +445,7 @@ impl PlaybackService {
             .map_err(|_| records::unavailable())?;
         Ok(Arc::new(TransportRuntime {
             trace_context: screenroom_observability::telemetry::current_span_context(),
-            provider,
+            transport,
             intent,
             auth,
             negotiated: Arc::new(negotiated),
@@ -582,7 +581,7 @@ impl PlaybackService {
         let lock = self.lock(session.id).await;
         let _locked = lock.lock().await;
         let assembly = self.assembly(session, operation).await;
-        let (provider, intent, fence, adapter) = match assembly {
+        let (intent, fence, adapter) = match assembly {
             Ok(value) => value,
             Err(error) => {
                 self.fail(operation, false, 12).await;
@@ -622,29 +621,28 @@ impl PlaybackService {
                 )
                 .map_err(|e| (12, records::database(e)))?;
             let position = match request.start_policy {
-                1 => adapter
-                    .resume_position(&auth, &session.external_item_id)
-                    .await
-                    .map_err(|e| (records::provider_code(&e), records::unavailable()))?,
-                2 => provider::Milliseconds::ZERO,
+                1 | 2 => provider::Milliseconds::ZERO,
                 _ => v::position(request.position_ms.as_deref().unwrap()).map_err(|e| (5, e))?,
             };
-            let negotiated = adapter
-                .negotiate_with_defaults(
-                    &auth,
-                    provider::NegotiationRequest {
-                        item_id: &session.external_item_id,
-                        capabilities: provider_caps(caps),
-                        position,
-                        selection: None,
-                        quality: request.quality.and_then(provider_quality),
-                    },
-                    defaults,
-                )
-                .await
-                .map_err(|e| (records::provider_code(&e), records::unavailable()))?;
-            let runtime =
-                Self::runtime(provider, intent, auth, negotiated).map_err(|error| (12, error))?;
+            let negotiation = provider::NegotiationRequest {
+                item_id: &session.external_item_id,
+                capabilities: provider_caps(caps),
+                position,
+                selection: None,
+                quality: request.quality.and_then(provider_quality),
+            };
+            let negotiated = if request.start_policy == 1 {
+                adapter
+                    .negotiate_resuming(&auth, negotiation, defaults)
+                    .await
+            } else {
+                adapter
+                    .negotiate_with_defaults(&auth, negotiation, defaults)
+                    .await
+            }
+            .map_err(|e| (records::provider_code(&e), records::unavailable()))?;
+            let runtime = Self::runtime(adapter.into_transport(), intent, auth, negotiated)
+                .map_err(|error| (12, error))?;
             self.publish(session, operation, runtime, &replay, false, "ready")
                 .await
                 .map_err(|e| (12, e))
@@ -786,7 +784,7 @@ impl PlaybackService {
                     .await;
             }
         };
-        let (provider, intent, fence, adapter) = self.assembly(&session, &operation).await?;
+        let (intent, fence, adapter) = self.assembly(&session, &operation).await?;
         let replay = Replay {
             control: request.control_capability.clone(),
             media: Capability::generate()
@@ -846,7 +844,12 @@ impl PlaybackService {
                 );
                 records::unavailable()
             })?;
-            let replacement = Self::runtime(provider, intent, runtime.auth.clone(), negotiated)?;
+            let replacement = Self::runtime(
+                adapter.into_transport(),
+                intent,
+                runtime.auth.clone(),
+                negotiated,
+            )?;
             let descriptor: Descriptor =
                 serde_json::from_value(session.transport.clone().ok_or_else(records::unavailable)?)
                     .map_err(|_| records::unavailable())?;

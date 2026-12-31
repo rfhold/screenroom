@@ -194,7 +194,7 @@ impl MediaStream {
 }
 impl PlaybackAdapter {
     pub(super) fn base_directory(&self) -> Result<Url> {
-        let mut base = self.admin.base.clone();
+        let mut base = self.transport.admin.base.clone();
         if !base.path().ends_with('/') {
             let path = format!("{}/", base.path());
             base.set_path(&path);
@@ -376,6 +376,7 @@ impl PlaybackAdapter {
             http.request.method = %method, screenroom.dependency = "jellyfin"
         );
         let mut outbound = self
+            .transport
             .client
             .request(method, resource.url.clone())
             .header(
@@ -395,10 +396,13 @@ impl PlaybackAdapter {
             Some(&resource.scope.play_session),
         )
         .await?;
-        let response = tokio::time::timeout(self.header_timeout, outbound.send().instrument(span))
-            .await
-            .map_err(|_| fail(Failure::Deadline))?
-            .map_err(|e| remote_error(e, false))?;
+        let response = tokio::time::timeout(
+            self.transport.header_timeout,
+            outbound.send().instrument(span),
+        )
+        .await
+        .map_err(|_| fail(Failure::Deadline))?
+        .map_err(|e| remote_error(e, false))?;
         let status = response.status().as_u16();
         if !matches!(status, 200 | 206 | 416) {
             return Err(fail(Failure::Http(status)));
@@ -504,7 +508,7 @@ impl PlaybackAdapter {
             } else {
                 Some(response)
             },
-            idle_timeout: self.idle_timeout,
+            idle_timeout: self.transport.idle_timeout,
             pending: bytes::Bytes::new(),
         })
     }
@@ -518,7 +522,7 @@ impl PlaybackAdapter {
         if resource.kind != ResourceKind::Playlist {
             return Err(fail(Failure::InvalidInput));
         }
-        let body = tokio::time::timeout(self.control_timeout, async {
+        let body = tokio::time::timeout(self.transport.control_timeout, async {
             self.stream(auth, resource, MediaRequest::default())
                 .await?
                 .bounded_resource_body(PLAYLIST_LIMIT)
@@ -532,7 +536,7 @@ impl PlaybackAdapter {
         if resource.kind != ResourceKind::Subtitle {
             return Err(fail(Failure::InvalidInput));
         }
-        let body = tokio::time::timeout(self.control_timeout, async {
+        let body = tokio::time::timeout(self.transport.control_timeout, async {
             self.stream(auth, resource, MediaRequest::default())
                 .await?
                 .bounded_body(SUBTITLE_LIMIT)

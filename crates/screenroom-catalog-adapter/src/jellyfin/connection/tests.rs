@@ -208,6 +208,19 @@ async fn authenticated_discovery_preserves_basepath_identity_and_profile_eligibi
 async fn public_success_or_partial_permissions_never_establish_connection() {
     use tracing::instrument::WithSubscriber;
 
+    // Other probes can register the same tracing callsite without a subscriber.
+    const CHILD: &str = "SCREENROOM_ADAPTER_PROBE_LOG_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "jellyfin::connection::tests::public_success_or_partial_permissions_never_establish_connection"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+        return;
+    }
+
     #[derive(Clone, Default)]
     struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Log {
@@ -257,6 +270,7 @@ async fn public_success_or_partial_permissions_never_establish_connection() {
                 .unwrap_err(),
             Error::Unauthorized
         );
+        server.await.unwrap();
         let bytes = log.0.lock().unwrap();
         let event: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(event["fields"]["stage"], stage);
@@ -272,8 +286,6 @@ async fn public_success_or_partial_permissions_never_establish_connection() {
         ] {
             assert!(!serialized.contains(private));
         }
-        drop(bytes);
-        server.await.unwrap();
     }
 }
 

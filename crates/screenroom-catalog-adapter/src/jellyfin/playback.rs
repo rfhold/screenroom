@@ -296,6 +296,13 @@ impl Default for PlaybackTimeouts {
 
 #[derive(Clone)]
 pub struct PlaybackAdapter {
+    transport: PlaybackTransport,
+    guard: Arc<dyn DispatchGuard>,
+}
+
+/// One intent's connection pool and limits, with no dispatch authority.
+#[derive(Clone)]
+pub struct PlaybackTransport {
     admin: LiveJellyfin,
     client: Client,
     control_timeout: Duration,
@@ -303,7 +310,14 @@ pub struct PlaybackAdapter {
     idle_timeout: Duration,
     body_limit: usize,
     intent: AuthorizationIntent,
-    guard: Arc<dyn DispatchGuard>,
+}
+impl PlaybackTransport {
+    pub fn fenced(&self, guard: Arc<dyn DispatchGuard>) -> PlaybackAdapter {
+        PlaybackAdapter {
+            transport: self.clone(),
+            guard,
+        }
+    }
 }
 impl std::fmt::Debug for PlaybackAdapter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -338,20 +352,25 @@ impl LiveJellyfin {
             .build()
             .map_err(|_| fail(Failure::InvalidInput))?;
         Ok(PlaybackAdapter {
-            admin: self.clone(),
-            client,
-            control_timeout: timeouts.control,
-            header_timeout: timeouts.headers,
-            idle_timeout: timeouts.idle,
-            body_limit: self.config.max_response_bytes.min(1024 * 1024),
-            intent,
+            transport: PlaybackTransport {
+                admin: self.clone(),
+                client,
+                control_timeout: timeouts.control,
+                header_timeout: timeouts.headers,
+                idle_timeout: timeouts.idle,
+                body_limit: self.config.max_response_bytes.min(1024 * 1024),
+                intent,
+            },
             guard,
         })
     }
 }
 impl PlaybackAdapter {
+    pub fn into_transport(self) -> PlaybackTransport {
+        self.transport
+    }
     fn check_binding(&self, intent: &AuthorizationIntent) -> Result<()> {
-        if intent != &self.intent {
+        if intent != &self.transport.intent {
             return Err(fail(Failure::Identity));
         }
         Ok(())
@@ -363,9 +382,9 @@ impl PlaybackAdapter {
         play_session_id: Option<&str>,
     ) -> Result<()> {
         tokio::time::timeout(
-            self.control_timeout,
+            self.transport.control_timeout,
             self.guard.check(DispatchContext {
-                intent: &self.intent,
+                intent: &self.transport.intent,
                 purpose,
                 mutation,
                 play_session_id,
@@ -381,7 +400,8 @@ impl PlaybackAdapter {
         })
     }
     fn url(&self, segments: &[&str]) -> Result<Url> {
-        self.admin
+        self.transport
+            .admin
             .url(segments)
             .map_err(|_| fail(Failure::InvalidInput))
     }
@@ -401,6 +421,35 @@ impl PlaybackAdapter {
             header::HeaderValue::from_str(&value).map_err(|_| fail(Failure::InvalidInput))?;
         value.set_sensitive(true);
         Ok(value)
+    }
+    async fn send_read(
+        &self,
+        request: reqwest::RequestBuilder,
+        play_session: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let Some(retry) = request.try_clone() else {
+            return request.send().await.map_err(|e| remote_error(e, false));
+        };
+        // Reserve time for one fresh dispatch inside the same control deadline.
+        let first_headers = self.transport.control_timeout / 2;
+        let reason = match tokio::time::timeout(first_headers, request.send()).await {
+            Err(_) => "headers_timeout",
+            Ok(Err(e)) if e.is_connect() || e.is_request() => "transport",
+            Ok(Ok(r))
+                if matches!(r.status().as_u16(), 502..=504)
+                    && !r.headers().contains_key(header::RETRY_AFTER) =>
+            {
+                "upstream"
+            }
+            Ok(result) => return result.map_err(|e| remote_error(e, false)),
+        };
+        if reason != "headers_timeout" {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.check_dispatch(DispatchPurpose::Active, false, play_session)
+            .await?;
+        tracing::Span::current().record("screenroom.playback.retry", reason);
+        retry.send().await.map_err(|e| remote_error(e, false))
     }
     async fn control(
         &self,
@@ -422,11 +471,27 @@ impl PlaybackAdapter {
                     .map(str::to_owned)
             });
         use tracing::Instrument as _;
+        let stage = if method != Method::GET {
+            "mutation"
+        } else if url.path().ends_with("/System/Info") {
+            "server"
+        } else if url.path().ends_with("/Users/Me") {
+            "session"
+        } else if url.path().ends_with("/QuickConnect/Enabled") {
+            "quick_connect"
+        } else if url.path().ends_with("/Users") && url.query().is_none() {
+            "profiles"
+        } else {
+            "item"
+        };
         let span = tracing::info_span!(
             "provider playback", otel.kind = "client", otel.name = %method,
-            http.request.method = %method, screenroom.dependency = "jellyfin"
+            http.request.method = %method, screenroom.dependency = "jellyfin",
+            screenroom.playback.stage = stage, screenroom.playback.retry = tracing::field::Empty
         );
+        let retry_read = method == Method::GET && !effect && purpose == DispatchPurpose::Active;
         let mut request = self
+            .transport
             .client
             .request(method, url)
             .header(header::AUTHORIZATION, auth)
@@ -437,11 +502,11 @@ impl PlaybackAdapter {
         self.check_dispatch(purpose, effect, play_session.as_deref())
             .await?;
         let run = async {
-            let mut response = request
-                .send()
-                .instrument(span)
-                .await
-                .map_err(|e| remote_error(e, effect))?;
+            let mut response = if retry_read {
+                self.send_read(request, play_session.as_deref()).await?
+            } else {
+                request.send().await.map_err(|e| remote_error(e, effect))?
+            };
             let status = response.status().as_u16();
             if !(200..300).contains(&status) {
                 return Err(PlaybackError {
@@ -471,7 +536,7 @@ impl PlaybackAdapter {
             };
             if response
                 .content_length()
-                .is_some_and(|n| n > self.body_limit as u64)
+                .is_some_and(|n| n > self.transport.body_limit as u64)
             {
                 return Err(error(Failure::Bounds));
             }
@@ -481,14 +546,14 @@ impl PlaybackAdapter {
                 .await
                 .map_err(|e| remote_error(e, effect))?
             {
-                if chunk.len() > self.body_limit - bytes.len() {
+                if chunk.len() > self.transport.body_limit - bytes.len() {
                     return Err(error(Failure::Bounds));
                 }
                 bytes.extend_from_slice(&chunk);
             }
             Ok(bytes)
         };
-        tokio::time::timeout(self.control_timeout, run)
+        tokio::time::timeout(self.transport.control_timeout, run.instrument(span))
             .await
             .unwrap_or({
                 Err(PlaybackError {
@@ -523,7 +588,7 @@ impl PlaybackAdapter {
             .control(
                 Method::GET,
                 self.url(&["System", "Info"])?,
-                self.admin.authorization.clone(),
+                self.transport.admin.authorization.clone(),
                 None,
                 false,
                 purpose,
@@ -550,7 +615,7 @@ impl PlaybackAdapter {
             .control(
                 Method::GET,
                 self.url(&["Users"])?,
-                self.admin.authorization.clone(),
+                self.transport.admin.authorization.clone(),
                 None,
                 false,
                 DispatchPurpose::Active,
@@ -643,7 +708,7 @@ impl PlaybackAdapter {
             .control(
                 Method::POST,
                 url,
-                self.admin.authorization.clone(),
+                self.transport.admin.authorization.clone(),
                 None,
                 true,
                 DispatchPurpose::Active,
@@ -810,6 +875,9 @@ impl PlaybackAdapter {
         {
             return Err(fail(Failure::Unsupported));
         }
+        Self::item_position(&item)
+    }
+    fn item_position(item: &Value) -> Result<Milliseconds> {
         let ticks = item["UserData"]["PlaybackPositionTicks"]
             .as_i64()
             .ok_or_else(|| fail(Failure::InvalidResponse))?;
@@ -915,7 +983,7 @@ impl PlaybackAdapter {
         self.control(
             Method::DELETE,
             url,
-            self.admin.authorization.clone(),
+            self.transport.admin.authorization.clone(),
             None,
             true,
             DispatchPurpose::Cleanup,
@@ -940,7 +1008,7 @@ impl PlaybackAdapter {
         self.control(
             Method::DELETE,
             url,
-            self.admin.authorization.clone(),
+            self.transport.admin.authorization.clone(),
             None,
             true,
             DispatchPurpose::Cleanup,

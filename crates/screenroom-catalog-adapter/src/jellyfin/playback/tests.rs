@@ -88,6 +88,158 @@ impl DispatchGuard for SwitchGuard {
 }
 
 #[tokio::test]
+async fn stalled_get_headers_can_recover_inside_the_control_deadline() {
+    let (mut p, requests, server) = provider(
+        vec![
+            Reply {
+                delay: 650,
+                ..reply("stale response")
+            },
+            reply(ITEM),
+        ],
+        1000,
+    )
+    .await;
+    let guard = SwitchGuard::new(0);
+    p.guard = guard.clone();
+    let result = p.resume_position(&auth(), "item").await.unwrap();
+    assert_eq!(result.decimal(), "123456");
+    server.await.unwrap();
+    assert_eq!(guard.records.lock().unwrap().len(), 2);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0], requests[1]);
+}
+
+#[tokio::test]
+async fn active_get_retries_once_with_fresh_dispatch_authority() {
+    let transient = || Reply {
+        status: "503 Unavailable",
+        ..reply("")
+    };
+    for second in [reply(ITEM), transient()] {
+        let success = second.status == "200 OK";
+        let (mut p, requests, server) = provider(vec![transient(), second], 1000).await;
+        let guard = SwitchGuard::new(0);
+        p.guard = guard.clone();
+        let result = p.resume_position(&auth(), "item").await;
+        if success {
+            assert_eq!(result.unwrap().decimal(), "123456");
+        } else {
+            assert_eq!(result.unwrap_err().failure, Failure::Http(503));
+        }
+        server.await.unwrap();
+        assert_eq!(guard.records.lock().unwrap().len(), 2);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[0], requests[1]);
+    }
+    let (mut p, requests, server) = provider(vec![transient()], 1000).await;
+    let guard = SwitchGuard::new(2);
+    p.guard = guard.clone();
+    let operation = tokio::spawn(async move { p.resume_position(&auth(), "item").await });
+    tokio::time::timeout(Duration::from_secs(1), guard.arrived.notified())
+        .await
+        .unwrap();
+    guard.revoke();
+    guard.resume.notify_one();
+    assert_eq!(
+        operation.await.unwrap().unwrap_err().failure,
+        Failure::FenceDenied
+    );
+    server.await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn read_retry_respects_retry_after_and_original_deadline() {
+    for (headers, timeout, expected) in [
+        ("Retry-After: 30\r\n", 1000, Failure::Http(503)),
+        ("", 50, Failure::Deadline),
+    ] {
+        let (mut p, _, server) = provider(
+            vec![Reply {
+                status: "503 Unavailable",
+                headers: headers.into(),
+                ..reply("")
+            }],
+            timeout,
+        )
+        .await;
+        let guard = SwitchGuard::new(0);
+        p.guard = guard.clone();
+        assert_eq!(
+            p.resume_position(&auth(), "item")
+                .await
+                .unwrap_err()
+                .failure,
+            expected
+        );
+        server.await.unwrap();
+        assert_eq!(guard.records.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn transport_reuses_socket_with_new_media_guard() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert!(
+            read_request(&mut socket)
+                .await
+                .starts_with("GET /Users/personal/Items/item ")
+        );
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{ITEM}",
+                    ITEM.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            read_request(&mut socket)
+                .await
+                .starts_with("GET /Videos/item/stream.mp4")
+        );
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1\r\n\r\nx")
+            .await
+            .unwrap();
+    });
+    let admin = LiveJellyfin::from_api_key(
+        super::super::ConnectionConfig {
+            source_key: "test".into(),
+            base_url: format!("http://{address}/"),
+            timeout_ms: 1000,
+            max_response_bytes: 1024 * 1024,
+        },
+        ApiKey::new("test-owned-admin-key".into()).unwrap(),
+    )
+    .unwrap();
+    let p = test_adapter(&admin, 1000);
+    p.resume_position(&auth(), "item").await.unwrap();
+    let reference = resource(&p, "Videos/item/stream.mp4");
+    let transport = p.into_transport();
+    let guard = SwitchGuard::new(0);
+    guard.revoke();
+    let result = transport
+        .fenced(guard)
+        .stream(&auth(), &reference, MediaRequest::default())
+        .await;
+    assert_eq!(result.unwrap_err().failure, Failure::FenceDenied);
+    let mut stream = transport
+        .fenced(Arc::new(AllowTestDispatch))
+        .stream(&auth(), &reference, MediaRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(stream.next_chunk().await.unwrap().unwrap(), b"x");
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn fence_rechecks_after_discovery_before_mutation_without_followup_io() {
     let (mut p, requests, server) = provider(vec![reply(ITEM), reply("{}")], 1000).await;
     let guard = SwitchGuard::new(2);
@@ -322,13 +474,15 @@ async fn playback_deadlines_are_explicit_and_do_not_inherit_metadata_timeout() {
     let (p, _, server) = provider(Vec::new(), 3000).await;
     server.await.unwrap();
     let defaults = p
+        .transport
         .admin
         .playback_adapter_fenced(
             intent(),
             PlaybackTimeouts::default(),
             Arc::new(AllowTestDispatch),
         )
-        .unwrap();
+        .unwrap()
+        .into_transport();
     assert_eq!(defaults.admin.config.timeout_ms, 3000);
     assert_eq!(defaults.control_timeout, Duration::from_secs(10));
     assert_eq!(defaults.header_timeout, Duration::from_secs(30));
@@ -339,9 +493,11 @@ async fn playback_deadlines_are_explicit_and_do_not_inherit_metadata_timeout() {
         idle: Duration::from_millis(300),
     };
     let independent = p
+        .transport
         .admin
         .playback_adapter_fenced(intent(), explicit, Arc::new(AllowTestDispatch))
-        .unwrap();
+        .unwrap()
+        .into_transport();
     assert_eq!(independent.control_timeout, explicit.control);
     assert_eq!(independent.header_timeout, explicit.headers);
     assert_eq!(independent.idle_timeout, explicit.idle);
@@ -351,7 +507,8 @@ async fn playback_deadlines_are_explicit_and_do_not_inherit_metadata_timeout() {
         Duration::from_millis(10001),
     ] {
         assert!(
-            p.admin
+            p.transport
+                .admin
                 .playback_adapter_fenced(
                     intent(),
                     PlaybackTimeouts {
@@ -374,6 +531,7 @@ async fn admin_checks_use_playback_client_deadline_not_metadata_whole_request_de
     )
     .await;
     let playback = p
+        .transport
         .admin
         .playback_adapter_fenced(
             intent(),
@@ -384,7 +542,7 @@ async fn admin_checks_use_playback_client_deadline_not_metadata_whole_request_de
     playback.initiate(&intent()).await.unwrap();
     server.await.unwrap();
     assert_eq!(requests.lock().unwrap().len(), 4);
-    assert_eq!(playback.admin.config.timeout_ms, 1);
+    assert_eq!(playback.transport.admin.config.timeout_ms, 1);
 }
 
 #[tokio::test]
@@ -418,7 +576,7 @@ async fn streaming_header_deadline_is_independent_of_control_deadline() {
     delayed.delay = 50;
     delayed.headers = "Content-Type: video/mp4\r\n".into();
     let (mut p, requests, server) = provider(vec![delayed], 1000).await;
-    p.header_timeout = Duration::from_millis(10);
+    p.transport.header_timeout = Duration::from_millis(10);
     let error = p
         .stream(
             &auth(),
@@ -1051,6 +1209,45 @@ async fn explicit_original_and_subtitle_off_override_defaults() {
     let body: Value = serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(body["SubtitleStreamIndex"], -1);
     assert_eq!(body["MaxStreamingBitrate"], 20_000_000);
+}
+
+#[tokio::test]
+async fn resume_uses_discovery_snapshot_and_rejects_invalid_position_before_post() {
+    let request = || NegotiationRequest {
+        item_id: "item",
+        capabilities: caps(),
+        position: Milliseconds::ZERO,
+        selection: None,
+        quality: None,
+    };
+    let (p, requests, server) =
+        provider(vec![reply(ITEM), reply(negotiation(source()))], 1000).await;
+    let result = p
+        .negotiate_resuming(&auth(), request(), PlaybackDefaults::default())
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(result.start_position.decimal(), "123456");
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /jellyfin/Users/personal/Items/item?Fields="));
+        let body: Value =
+            serde_json::from_str(requests[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["StartTimeTicks"], 1234560000);
+    }
+    for ticks in [Value::Null, json!(-1), json!(101)] {
+        let mut item: Value = serde_json::from_str(ITEM).unwrap();
+        item["RunTimeTicks"] = json!(100);
+        item["UserData"]["PlaybackPositionTicks"] = ticks;
+        let (p, _, server) = provider(vec![reply(item.to_string())], 1000).await;
+        let error = p
+            .negotiate_resuming(&auth(), request(), PlaybackDefaults::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.failure, Failure::InvalidResponse);
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]

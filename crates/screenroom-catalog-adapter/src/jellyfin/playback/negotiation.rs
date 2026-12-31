@@ -330,6 +330,13 @@ impl NegotiatedPlayback {
         self.scope.check_auth(auth)
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum NegotiationMode {
+    Normal,
+    Resume,
+    Compatible,
+}
+
 impl PlaybackAdapter {
     pub async fn negotiate(
         &self,
@@ -345,7 +352,18 @@ impl PlaybackAdapter {
         request: NegotiationRequest<'_>,
         defaults: PlaybackDefaults,
     ) -> Result<NegotiatedPlayback> {
-        self.negotiate_inner(auth, request, false, defaults).await
+        self.negotiate_inner(auth, request, NegotiationMode::Normal, defaults)
+            .await
+    }
+    /// Use the live position from the same personal item snapshot as source discovery.
+    pub async fn negotiate_resuming(
+        &self,
+        auth: &SessionAuth,
+        request: NegotiationRequest<'_>,
+        defaults: PlaybackDefaults,
+    ) -> Result<NegotiatedPlayback> {
+        self.negotiate_inner(auth, request, NegotiationMode::Resume, defaults)
+            .await
     }
     pub async fn compatible_transcode(
         &self,
@@ -353,16 +371,22 @@ impl PlaybackAdapter {
         request: NegotiationRequest<'_>,
         _permit: CompatibleTranscodePermit,
     ) -> Result<NegotiatedPlayback> {
-        self.negotiate_inner(auth, request, true, PlaybackDefaults::default())
-            .await
+        self.negotiate_inner(
+            auth,
+            request,
+            NegotiationMode::Compatible,
+            PlaybackDefaults::default(),
+        )
+        .await
     }
     async fn negotiate_inner(
         &self,
         auth: &SessionAuth,
-        request: NegotiationRequest<'_>,
-        forced: bool,
+        mut request: NegotiationRequest<'_>,
+        mode: NegotiationMode,
         defaults: PlaybackDefaults,
     ) -> Result<NegotiatedPlayback> {
+        let forced = mode == NegotiationMode::Compatible;
         id(request.item_id)?;
         if !request.capabilities.video() || (forced && !request.capabilities.hls()) {
             return Err(fail(Failure::Unsupported));
@@ -396,6 +420,9 @@ impl PlaybackAdapter {
             || item["IsEncrypted"].as_bool() == Some(true)
         {
             return Err(fail(Failure::Unsupported));
+        }
+        if mode == NegotiationMode::Resume {
+            request.position = Self::item_position(&item)?;
         }
         let burn = request.selection.is_some_and(|s| s.burn_in);
         let default_bitrate = request

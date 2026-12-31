@@ -1116,6 +1116,60 @@ async fn concurrent_capacity_duplicate_and_request_receipt_conflicts() {
 
 #[tokio::test]
 #[ignore = "explicit disposable SCREENROOM_PLAYBACK_TEST_DATABASE_URL required"]
+async fn abandoned_fallback_releases_capacity_for_a_different_title() {
+    let f = Fixture::new(false).await;
+    let mut sessions = Vec::new();
+    for n in 0..2 {
+        let session = f.ready(n).await.session;
+        let auth = authority(&f, &session);
+        let update = new(f
+            .repo
+            .reserve(
+                &auth,
+                Mutation::Update {
+                    request_id: Uuid::new_v4(),
+                },
+                0,
+                &json!({"compatible_transcode_fallback": true}),
+                false,
+            )
+            .await
+            .unwrap());
+        f.repo.before_io(&update).await.unwrap();
+        f.repo
+            .finish(&update, Outcome::Confirmed(&json!({})), "ready")
+            .await
+            .unwrap();
+        let ready = f.repo.get(&auth).await.unwrap();
+        assert!((40..=45).contains(&(ready.lease_until - Utc::now()).num_seconds()));
+        sessions.push(session);
+    }
+    let playing = authority(&f, &sessions[0]);
+    f.repo
+        .accept_event(&playing, 1, 0, &event(EventKind::Started, "0"))
+        .await
+        .unwrap();
+    let active = f.repo.get(&playing).await.unwrap();
+    assert!((85..=90).contains(&(active.lease_until - Utc::now()).num_seconds()));
+    assert!(matches!(
+        f.create(2, Uuid::new_v4(), &json!({})).await,
+        Err(screenroom_backend::Error::Invalid("capacity_exhausted"))
+    ));
+    sqlx::query("UPDATE playback.sessions SET lease_until=clock_timestamp() WHERE id=$1")
+        .bind(sessions[1].id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.ready(2).await;
+    assert_eq!(f.repo.get(&playing).await.unwrap().state, "playing");
+    let abandoned = authority(&f, &sessions[1]);
+    assert_eq!(f.repo.get(&abandoned).await.unwrap().state, "expired");
+    assert!(f.repo.cleanup_status(sessions[1].id).await.unwrap().0);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "explicit disposable SCREENROOM_PLAYBACK_TEST_DATABASE_URL required"]
 async fn immediate_reuse_only_after_expiry_classifies_abandoned_work() {
     let f = Fixture::new(false).await;
     let session = f.ready(0).await.session;

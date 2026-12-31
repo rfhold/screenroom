@@ -587,6 +587,16 @@ async fn five_rpc_receipts_ranges_and_transport_revocation_with_owned_fault_prov
         .session
         .unwrap();
     assert_eq!(first.transport.as_ref().unwrap().start_position_ms, "9000");
+    assert_eq!(
+        f.provider
+            .requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, uri, _)| uri.starts_with("/Users/fixture-personal/Items/"))
+            .count(),
+        1
+    );
     let get = GetPlaybackSessionRequest {
         session_id: first.session_id.clone(),
         control_capability: first.control_capability.clone(),

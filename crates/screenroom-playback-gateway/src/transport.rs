@@ -430,17 +430,7 @@ async fn media_inner(
         diagnostic: diagnostic.clone(),
     });
     media_stage(&diagnostic, "adapter_assembly");
-    let adapter = runtime
-        .provider
-        .playback_adapter_fenced(
-            runtime.intent.clone(),
-            provider::PlaybackTimeouts::default(),
-            fence.clone(),
-        )
-        .map_err(|error| {
-            media_provider_failure(&diagnostic, &error.failure);
-            StatusCode::BAD_GATEWAY
-        })?;
+    let adapter = runtime.transport.fenced(fence.clone());
     match reference.kind() {
         provider::ResourceKind::Playlist => {
             media_stage(&diagnostic, "playlist_lock");

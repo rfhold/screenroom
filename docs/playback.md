@@ -61,7 +61,9 @@ Profile unlink/change, disabled users/sources, and connection-generation changes
 
 `PlaybackStartPolicy` accepts `resume`, `beginning`, or `position`.
 `position_ms` accompanies only `position`.
-For `resume`, the gateway reads Jellyfin's current personal position.
+For `resume`, the gateway reads Jellyfin's current personal position and media sources in one item request.
+An active control GET can retry once if response headers stall, the connection fails, or Jellyfin returns 502–504 without `Retry-After`.
+Both attempts share the original timeout. The gateway checks authority again before the retry. This rule excludes writes, cleanup and media requests.
 Catalog percentages never supply seek positions.
 
 Every public position, duration, and timeline offset uses a nonnegative decimal millisecond string.
@@ -202,6 +204,8 @@ Media preflight permits GET, HEAD, OPTIONS, Range, and If-Range.
 Media responses expose Content-Type, Content-Length, Content-Range, Accept-Ranges, ETag, and Last-Modified.
 
 Default lease: 90 seconds; Web heartbeat: 15 seconds.
+If a compatible transcode replaces the original stream before the first playback event, its initial lease is 45 seconds. An accepted event or another successful transport update restores the normal lease.
+Starting another title reclaims expired slots for the same Screenroom user on that Jellyfin profile, even before the next cleanup pass.
 Default absolute lifetime: 12 hours; maximum paused interval: 30 minutes.
 Media requests alone never extend the lease.
 Default capacity: two active sessions per connection/profile and eight per installation.

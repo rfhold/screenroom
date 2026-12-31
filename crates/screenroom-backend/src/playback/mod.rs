@@ -10,6 +10,7 @@ use serde_json::Value;
 use sqlx::{Connection, FromRow, PgConnection, PgPool, Postgres, Transaction};
 
 pub const LEASE_SECONDS: i32 = 90;
+const FALLBACK_START_SECONDS: i32 = 45;
 pub const ABSOLUTE_SECONDS: i32 = 12 * 60 * 60;
 pub const PAUSED_SECONDS: i32 = 30 * 60;
 const RESOURCE_CAPACITY: usize = 8192;
@@ -683,22 +684,23 @@ impl PlaybackRepository {
             .execute(&mut *tx)
             .await?;
         // Recheck under the row lock: a renewal that won the race must survive.
-        // No other user's lock is needed: expire only the exact duplicate.
-        let expired: Option<Uuid> = sqlx::query_scalar(
+        // Reclaim this user's expired slots even when the next Play changes title.
+        let expired: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM playback.sessions
-             WHERE connection_id=$1 AND remote_profile_id=$2 AND external_item_id=$3
+             WHERE connection_id=$1 AND remote_profile_id=$2 AND (external_item_id=$3 OR user_id=$5)
              AND state IN ('preparing','ready','playing','paused','stopping')
              AND (lease_until<=clock_timestamp() OR absolute_until<=clock_timestamp()
                   OR paused_at<=clock_timestamp()-make_interval(secs=>$4::int))
-             FOR UPDATE",
+             ORDER BY id FOR UPDATE",
         )
         .bind(item.connection_id)
         .bind(&item.remote_profile_id)
         .bind(&item.external_item_id)
         .bind(PAUSED_SECONDS)
-        .fetch_optional(&mut *tx)
+        .bind(item.user_id)
+        .fetch_all(&mut *tx)
         .await?;
-        if let Some(id) = expired {
+        for id in expired {
             abandon_operations(&mut tx, id).await?;
             revoke_in(&mut tx, id, "expired").await?;
         }
@@ -1269,8 +1271,18 @@ impl PlaybackRepository {
         if updated > 0 && effect != "unknown" {
             advance_epoch(&mut tx, &session).await?;
         }
+        // A failed decoder can disappear during fallback, before its first heartbeat.
+        let lease = if new_state == "ready"
+            && session.last_sequence == 0
+            && current.kind == "update"
+            && current.body["compatible_transcode_fallback"] == true
+        {
+            FALLBACK_START_SECONDS
+        } else {
+            LEASE_SECONDS
+        };
         sqlx::query("UPDATE playback.sessions SET state=$2,lease_until=LEAST(absolute_until,clock_timestamp()+make_interval(secs=>$3::int)),paused_at=CASE WHEN $2='paused' THEN COALESCE(paused_at,clock_timestamp()) ELSE NULL END,updated_at=clock_timestamp() WHERE id=$1")
-            .bind(session.id).bind(new_state).bind(LEASE_SECONDS).execute(&mut *tx).await?;
+            .bind(session.id).bind(new_state).bind(lease).execute(&mut *tx).await?;
         if ["stopping", "stopped", "failed", "uncertain"].contains(&new_state) {
             revoke_in(&mut tx, session.id, new_state).await?;
         }

@@ -122,7 +122,7 @@ impl PlaybackService {
             return Err(records::unavailable());
         }
         timeout_at(work.deadline, async {
-            let (_, _, guard, adapter) = self.assembly(&work.session, &work.operation).await?;
+            let (_, guard, adapter) = self.assembly(&work.session, &work.operation).await?;
             *fence = Some(guard);
             let runtime = work.runtime;
             if let Some(report) = work.report {
